@@ -22,6 +22,7 @@ rows. `Pagination` shows "Page 1 of 5" and one link. Fill them in, or start from
 ```swift
 // ui/components/pager.lyns
 func Pager(page: Int, last: Int, url: String) -> LynNode {
+    let page = clamp(page, 1, max(1, last))         // it may come from the URL
     let from = max(1, page - 2)
     let to = min(last, page + 2)
     return (

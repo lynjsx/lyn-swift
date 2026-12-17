@@ -1,7 +1,7 @@
 import XCTest
 @testable import LynSwift
 
-/// Compiles the Swift code blocks of README.md and docs/*.md, so the guides can't drift from the framework.
+/// Compiles the Swift code blocks of README.md, llms.txt and docs/*.md, so the guides can't drift from the framework.
 ///
 /// - A block whose first line is `// some/path.lyns` or `// some/path.swift` is that file of a small app. The same path
 ///   again in a guide starts a new version of the app: the files so far, with that one replaced.
@@ -15,7 +15,7 @@ final class DocsTests: XCTestCase {
     private struct App { var files: [String: String] = [:]; var fragments: [String] = [] }
 
     private static func guides() throws -> [String] {
-        ["README.md"] + (try FileManager.default.contentsOfDirectory(atPath: repo + "/docs")).filter { $0.hasSuffix(".md") }.sorted().map { "docs/" + $0 }
+        ["README.md", "llms.txt"] + (try FileManager.default.contentsOfDirectory(atPath: repo + "/docs")).filter { $0.hasSuffix(".md") }.sorted().map { "docs/" + $0 }
     }
 
     private static func read(_ guide: String) throws -> String { try String(contentsOfFile: repo + "/" + guide, encoding: .utf8) }
@@ -93,7 +93,7 @@ final class DocsTests: XCTestCase {
     }
 
     func testTheLinksOfTheGuidesLeadSomewhere() throws {
-        for guide in try Self.guides() + ["llms.txt"] {
+        for guide in try Self.guides() {
             let text = try Self.read(guide)
             let plain = text.replacingOccurrences(of: "```[\\s\\S]*?\n```", with: "", options: .regularExpression)
             for m in plain.matches(of: /\]\(([^)\s]+)\)/) {

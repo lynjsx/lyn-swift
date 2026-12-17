@@ -203,6 +203,23 @@ func Shop() -> LynNode {
 }
 ```
 
+Requests run side by side, so a global `var` is an error (`var 'hits' is not concurrency-safe because it is nonisolated global shared mutable state`). Keep
+what they share in a `Locked`:
+
+```swift
+// app/Hits.swift
+import LynSwift
+
+let hits = Locked(0)
+
+func countHit() -> Int {
+    hits.withLock { n in
+        n += 1
+        return n
+    }
+}
+```
+
 Other Swift packages can't be added: the app is compiled with the Swift standard library, Foundation and the system's frameworks, and
 Lyn. A server function can't be `async` either. See [Limits](limits.md#swift).
 

@@ -179,7 +179,8 @@ struct Entry: Codable {
 }
 
 func entries(after: Int) -> [Entry] {
-    (after + 1..<min(after + 21, 51)).map { Entry(id: $0, text: "Entry \($0)") }
+    let all = (1...50).map { Entry(id: $0, text: "Entry \($0)") }
+    return Array(all.filter { $0.id > after }.prefix(20))
 }
 
 func Log() -> LynNode {

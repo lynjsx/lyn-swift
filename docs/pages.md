@@ -165,8 +165,8 @@ An error in a page is a 500. In development the page shows the error, the reques
 Files in `public/` are served from the root: `public/app.css` is `/app.css`. They come before pages and endpoints. Names that start with a dot
 are hidden, except `.well-known/`.
 
-Files are sent without a cache lifetime. Put a version in the URL (`/app.css?v=3`) and let a [server in front](building-and-deploying.md)
-add one.
+Browsers may keep a file for 5 minutes (`Cache-Control: public, max-age=300`). Put a version in the URL, such as `/app.css?v=3`, so that visitors get
+a new file at once.
 
 ## Navigation
 

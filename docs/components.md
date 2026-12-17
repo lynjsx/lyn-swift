@@ -393,6 +393,7 @@ func Subscribe() -> LynNode {
 - It may live in any file of the app. Arguments may be given by name or by position; names may be left out (`subscribe(email)`).
 - Arguments and results travel as JSON: use `Codable` types. They are checked: a String sent for an `Int` is refused with 400
   (`Argument 'id' must be an integer`).
+- `throw` for what can go wrong. An index out of range or a `nil` unwrapped with `!` [stops the whole app](limits.md#swift).
 - Only functions that a handler, `live()` or `call()` uses can be called over the network. Others answer as a name that doesn't exist does.
 
 **Every function that a handler calls can be called by anyone** who can reach the app, with any arguments. Check the user and the input in
