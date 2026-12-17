@@ -286,7 +286,7 @@ print(theme, notice ?? .null)
 | | |
 | --- | --- |
 | Where | In the memory of the process. A restart ends all sessions, also the one after a change while developing, and a second process doesn't know them |
-| How long | 2 hours from the first request. Being active doesn't make it longer in 0.1.0 |
+| How long | 2 hours after the last request. `Session.configure(ttlSeconds: 86_400)` in the bootstrap file makes it a day |
 | The cookie | `lyn_session`, `HttpOnly`, `SameSite=Lax`, and `Secure` in production. So over plain HTTP nobody can sign in there, unless `SESSION_SECURE_COOKIE=false` |
 
 Signing in gives the session a new id. Keep users signed in over restarts, or on several servers, with tokens.

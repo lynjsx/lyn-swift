@@ -122,4 +122,19 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(people[0]["teams"]?[0]?["name"], "red")
         XCTAssertFalse(LynValue.array(posts + people).toJSONString().contains("S3CRET"), "a hidden column of a related row")
     }
+
+    func testASessionInUseGoesOnInTheBrowserToo() throws {
+        Session.configure(ttlSeconds: 6)
+        let app = LynApp()
+        app.routes.addEndpoint(EndpointRoute(pattern: "/in", name: "in") { r, _ in Auth.login(["id": 1], request: r); return Response.text("in") })
+        app.routes.addEndpoint(EndpointRoute(pattern: "/who", name: "who") { _, _ in Response.text(Auth.id() ?? "nobody") })
+        let t = AppTester(app)
+        let first = t.get("/in").header("Set-Cookie") ?? ""
+        XCTAssertTrue(first.contains("Max-Age=6"), first)
+        XCTAssertNil(t.get("/who").header("Set-Cookie"), "not with every answer")
+        Thread.sleep(forTimeInterval: 0.6)
+        let later = t.get("/who")
+        XCTAssertEqual(later.body, "1")
+        XCTAssertEqual(later.header("Set-Cookie"), first, "the same cookie, for another 6 seconds")
+    }
 }

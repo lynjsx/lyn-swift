@@ -86,7 +86,7 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 
 ## Sessions and cache
 
-- Sessions are in the memory of one process, and end 2 hours after they began, also when used (**bug**).
+- Sessions are in the memory of one process.
 - No Redis store for the cache, but [a short one to copy](cache.md#where-it-is-kept).
 
 ## Jobs and mail

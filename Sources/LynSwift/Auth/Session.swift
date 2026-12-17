@@ -14,11 +14,14 @@ public enum Session {
         public var flash: [String: LynValue]
         public var csrfToken: String
         public var expiresAt: TimeInterval
+        /// When the browser last got the cookie, which expires there by itself
+        var cookieAt: TimeInterval = Date().timeIntervalSince1970
     }
 
     private struct Store {
         var sessions: [String: Record] = [:]
         var secureCookieOverride: Bool?
+        var ttl = Session.defaultTtlSeconds
     }
 
     private static let store = Locked(Store())
@@ -28,6 +31,15 @@ public enum Session {
     public static func reset() {
         store.withLock { $0 = Store() }
         mine.clear()
+    }
+
+    /// How long a session lasts after its last use: 2 hours, unless you say otherwise.
+    public static func configure(ttlSeconds: Int) {
+        store.withLock { $0.ttl = max(1, ttlSeconds) }
+    }
+
+    private static func cookie(_ id: String, _ ttl: Int, secure: Bool) -> Cookie {
+        Cookie(name: cookieName, value: id, path: "/", maxAge: ttl, httpOnly: true, secure: secure, sameSite: "Lax")
     }
 
     public static func configureSecureCookie(_ secure: Bool?) {
@@ -56,10 +68,13 @@ public enum Session {
                 st.sessions = st.sessions.filter { $0.value.expiresAt > now }
             }
             if let sid = incomingId, var rec = st.sessions[sid], rec.expiresAt > now {
-                rec.expiresAt = now + Double(defaultTtlSeconds)
-                st.sessions[sid] = rec
+                rec.expiresAt = now + Double(st.ttl)
                 mine.current.activeId = sid
-                mine.current.pendingCookie = nil
+                // The browser's cookie goes on with the session, now and then
+                let renew = now - rec.cookieAt > Double(st.ttl) / 12
+                mine.current.pendingCookie = renew ? cookie(sid, st.ttl, secure: secure) : nil
+                if renew { rec.cookieAt = now }
+                st.sessions[sid] = rec
                 return sid
             }
             let newId = LynCrypto.randomHex(32)
@@ -68,19 +83,11 @@ public enum Session {
                 data: [:],
                 flash: [:],
                 csrfToken: LynCrypto.randomHex(32),
-                expiresAt: now + Double(defaultTtlSeconds)
+                expiresAt: now + Double(st.ttl)
             )
             st.sessions[newId] = rec
             mine.current.activeId = newId
-            mine.current.pendingCookie = Cookie(
-                name: cookieName,
-                value: newId,
-                path: "/",
-                maxAge: defaultTtlSeconds,
-                httpOnly: true,
-                secure: secure,
-                sameSite: "Lax"
-            )
+            mine.current.pendingCookie = cookie(newId, st.ttl, secure: secure)
             return newId
         }
     }
@@ -98,18 +105,10 @@ public enum Session {
                 data: [:],
                 flash: [:],
                 csrfToken: LynCrypto.randomHex(32),
-                expiresAt: now + Double(defaultTtlSeconds)
+                expiresAt: now + Double(st.ttl)
             )
             mine.current.activeId = newId
-            mine.current.pendingCookie = Cookie(
-                name: cookieName,
-                value: newId,
-                path: "/",
-                maxAge: defaultTtlSeconds,
-                httpOnly: true,
-                secure: secure,
-                sameSite: "Lax"
-            )
+            mine.current.pendingCookie = cookie(newId, st.ttl, secure: secure)
             return newId
         }
     }
@@ -169,18 +168,10 @@ public enum Session {
                 data: oldData,
                 flash: [:],
                 csrfToken: LynCrypto.randomHex(32),
-                expiresAt: now + Double(defaultTtlSeconds)
+                expiresAt: now + Double(st.ttl)
             )
             mine.current.activeId = newId
-            mine.current.pendingCookie = Cookie(
-                name: cookieName,
-                value: newId,
-                path: "/",
-                maxAge: defaultTtlSeconds,
-                httpOnly: true,
-                secure: secure,
-                sameSite: "Lax"
-            )
+            mine.current.pendingCookie = cookie(newId, st.ttl, secure: secure)
             return newId
         }
     }
