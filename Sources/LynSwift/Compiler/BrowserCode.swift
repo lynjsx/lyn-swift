@@ -9,7 +9,14 @@ struct Code {
     var type: Type
     /// A number written in the source, which is an Int or a Double as needed
     var literal = false
-    init(_ js: String, _ type: Type, literal: Bool = false) { self.js = js; self.type = type; self.literal = literal }
+    /// Where the value is in what the server sent, when it is part of that: the keys that lead to it
+    var path: [String] = []
+    var origin: Origin?
+    init(_ js: String, _ type: Type, literal: Bool = false, path: [String] = [], origin: Origin? = nil) {
+        self.js = js; self.type = type; self.literal = literal; self.path = path; self.origin = origin
+    }
+    /// other's place, for a value that is part of the same.
+    func at(_ other: Code) -> Code { var c = self; c.path = other.path; c.origin = other.origin; return c }
 }
 
 extension ComponentCompiler {
@@ -68,13 +75,13 @@ extension ComponentCompiler {
         switch v.k {
         case .state(let s):
             if dry == 0 { s.need = bdd.or(s.need, cx.phi) }
-            return Code("s[\(js(s.name))]".simplified, v.type)
+            return Code("s[\(js(s.name))]".simplified, v.type, origin: s)
         case .slot(let s):
             if dry > 0 { return Code("", v.type) }
             let c = slotCapture(s)
             try need(c, cx.phi)
-            return Code("p[\(js(c.key))]".simplified, v.type)
-        case .bound(let name): return Code(name.simplified, v.type)
+            return Code("p[\(js(c.key))]".simplified, v.type, origin: c)
+        case .bound(let name): return Code(name.simplified, v.type, path: bounds[v.id]?.path ?? [], origin: bounds[v.id]?.origin)
         case .unset, .null: return Code("null", .null)
         case .opaque(let message, let line):
             if dry > 0 { return Code("", v.type) }
@@ -91,7 +98,8 @@ extension ComponentCompiler {
             fallthrough
         case .cond:
             if dry > 0 { return Code("", v.type) }
-            return Code("\(try computed(v, cx))(s,p)", v.type)
+            let name = try computed(v, cx)
+            return Code("\(name)(s,p)", v.type, origin: valOrigins[v.id])
         }
     }
 
@@ -103,7 +111,7 @@ extension ComponentCompiler {
         switch v.k {
         case .ex(let e, let env, let site):
             let c = Cx(env: env, phi: cx.phi, site: site, handler: false, epoch: cx.epoch)
-            body = v.type == .node || isMarkup(e, env) ? try child(e, c) : try converted(code(e, c), to: v.type, e, "this local")
+            body = v.type == .node || isMarkup(e, env) ? try child(e, c) : try converted(kept(e, c, v), to: v.type, e, "this local")
         case .cond(let t, let a, let b):
             let tcx = Cx(env: t.env, phi: cx.phi, site: t.site, handler: false, epoch: cx.epoch)
             let f = formula(t.part, tcx)
@@ -131,7 +139,7 @@ extension ComponentCompiler {
         case .ex(let e): return try condition(e, cx)
         case .some(let e):
             if !client && reads(e, cx.env).isStatic { return try decided(staticBool(e, cx, notNil: true), cx) }
-            return "(\(try code(e, cx).js)!=null)"
+            return "(\(try passed(e, cx).js)!=null)"
         case .all(let parts):
             var out: [String] = []
             var c = cx
@@ -162,9 +170,53 @@ extension ComponentCompiler {
 
     // MARK: Expressions
 
+    /// A value used as a whole: shown, compared, sent to a function.
     func code(_ e: Ex, _ cx: Cx) throws -> Code {
+        let c = try part(e, cx)
+        use(c, whole: true, cx)
+        return c
+    }
+
+    /// A value whose fields are read from here on: only those are sent (see Use).
+    private func passed(_ e: Ex, _ cx: Cx) throws -> Code {
+        var c = try part(e, cx)
+        use(c, whole: false, cx)
+        c.path = []
+        c.origin = nil
+        return c
+    }
+
+    /// passed(), for a local that is all of something the server sent, or rows of it: what reads the local reads that.
+    private func kept(_ e: Ex, _ cx: Cx, _ v: Val) throws -> Code {
+        let c = try part(e, cx)
+        if c.path.isEmpty, let o = c.origin { valOrigins[v.id] = o } else { use(c, whole: false, cx) }
+        return c
+    }
+
+    private func part(_ e: Ex, _ cx: Cx) throws -> Code {
         if dry == 0 && !client, let c = try fromServer(e, cx) { return c }
         return try translated(e, cx)
+    }
+
+    /// Whether a value of this type can have fields the page doesn't read.
+    static func hasFields(_ t: Type) -> Bool {
+        switch t {
+        case .named(let n): return n != "Error"
+        case .dict, .value, .unknown: return true
+        case .optional(let x), .array(let x): return hasFields(x)
+        default: return false
+        }
+    }
+
+    private func use(_ c: Code, whole: Bool, _ cx: Cx) {
+        guard dry == 0 else { return }
+        let scalar = !Self.hasFields(c.type)
+        if c.path.isEmpty {
+            guard whole && !scalar else { return }
+            if let o = c.origin { o.whole = bdd.or(o.whole, cx.phi); return }
+        }
+        let u = Use(path: c.path, whole: whole || scalar)
+        uses[u] = bdd.or(uses[u] ?? Bdd.no, cx.phi)
     }
 
     /// A value that reads only what the server has comes from it.
@@ -195,7 +247,7 @@ extension ComponentCompiler {
         if type == .bool { return Code(try decided(staticBool(e, cx), cx), .bool) }
         let c = held(e, cx, kind: type.kindCode ?? "", hint: hint(e))
         try need(c, cx.phi)
-        return Code("p[\(js(c.key))]".simplified, type)
+        return Code("p[\(js(c.key))]".simplified, type, origin: c)
     }
 
     private func hint(_ e: Ex) -> String {
@@ -234,8 +286,8 @@ extension ComponentCompiler {
         case .bool(let b): return Code("\(b)", .bool, literal: true)
         case .null: return Code("null", .null)
         case .paren(let x):
-            let c = try code(x, cx)
-            return Code("(\(c.js))", c.type, literal: c.literal)
+            let c = try part(x, cx)
+            return Code("(\(c.js))", c.type, literal: c.literal).at(c)
         case .string(let parts):
             var out: [String] = []
             for p in parts {
@@ -267,8 +319,8 @@ extension ComponentCompiler {
         case .ternary(let c, let a, let b):
             let test = dry > 0 ? "" : try condition(c, cx)
             let f = dry > 0 ? Bdd.yes : formula(c, cx)
-            let x = try code(a, dry > 0 ? cx : after(c, f, cx))
-            let y = try code(b, dry > 0 ? cx : after(c, bdd.not(f), cx))
+            let x = try passed(a, dry > 0 ? cx : after(c, f, cx))
+            let y = try passed(b, dry > 0 ? cx : after(c, bdd.not(f), cx))
             let t = try common(x, y, e)
             return Code("(\(test)?\(try converted(x, to: t, a, "the other branch")):\(try converted(y, to: t, b, "the other branch")))", t)
         case .array(let xs):
@@ -291,10 +343,10 @@ extension ComponentCompiler {
             }
             return Code("{\(out.joined(separator: ","))}", .dict(kt, vt), literal: true)
         case .force(let x):
-            let c = try code(x, cx)
-            return Code(sw("swUnwrap", c.js), c.type.wrapped)
+            let c = try part(x, cx)
+            return Code(sw("swUnwrap", c.js), c.type.wrapped).at(c)
         case .trying(let kind, let x):
-            if kind == "try" { return try code(x, cx) }
+            if kind == "try" { return try part(x, cx) }
             if kind == "try?" && cx.handler {
                 let c = try code(x, cx)
                 return Code("(await (async()=>{try{return \(c.js)}catch(_){return null}})())", .optional(c.type.wrapped))
@@ -337,14 +389,17 @@ extension ComponentCompiler {
             return Code("(\(l)\(op)\(try condition(b, after(a, op == "&&" ? f : bdd.not(f), cx))))", .bool)
         }
         if op == "??" {
-            let l = try code(a, cx)
+            let l = try passed(a, cx)
             let nilAtom = dry > 0 ? Bdd.yes : bdd.not(formula(.some(a), cx))
-            let r = try code(b, dry > 0 ? cx : after(a, nilAtom, cx))
+            let r = try passed(b, dry > 0 ? cx : after(a, nilAtom, cx))
             let t = r.type.isOptional ? r.type : (l.type.wrapped == .null || l.type.wrapped == .unknown ? r.type : l.type.wrapped)
             return Code("(\(l.js)??\(try converted(r, to: t, b, "what it stands in for")))", t)
         }
-        var l = try code(a, cx)
-        var r = try code(b, cx)
+        // (compared with nil, or put together in one list, they stay what they are)
+        func isNil(_ x: Ex) -> Bool { if case .null = x.bare.k { return true } else { return false } }
+        let keeps = isNil(a) || isNil(b) || op == "+"
+        var l = try keeps ? passed(a, cx) : code(a, cx)
+        var r = try keeps ? passed(b, cx) : code(b, cx)
         if dry == 0 && (l.type == .unknown || r.type == .unknown) && !(["==", "!="].contains(op) && (l.type == .null || r.type == .null)) {
             throw error("The type of `\(src[(l.type == .unknown ? a : b).r].prefix(40))` isn't known here, and `\(op)` depends on it. Give it one: `let x: Int = ...`, or Int(...), Double(...), String(...)", e.r.isEmpty ? a.r.lowerBound : e.r.lowerBound)
         }
@@ -397,23 +452,33 @@ extension ComponentCompiler {
     }
 
     private func index(_ e: Ex, _ b: Ex, _ args: [Arg], _ opt: Bool, _ cx: Cx) throws -> Code {
-        let base = try code(b, cx)
+        let base = try part(b, cx)
         let i = try code(args.first?.value ?? Ex(.null, e.r), cx)
         let at = args.first?.value ?? e
         func wrap(_ f: (String) -> String) -> String { opt ? "((v)=>v==null?null:\(f("v")))(\(base.js))" : f(base.js) }
+        // `row["name"]` is a field; a key that isn't written out can be any
+        var path = base.path
+        if case .array = base.type.wrapped {} else {
+            if case .string(let p)? = args.first?.value.k, p.count == 1, case .text(let key) = p[0] { path.append(key) } else { use(base, whole: true, cx) }
+        }
+        func found(_ js: String, _ t: Type) -> Code {
+            let c = Code(js, t, path: path, origin: base.origin)
+            if !Self.hasFields(t) { use(c, whole: true, cx) }
+            return c
+        }
         switch base.type.wrapped {
         case .array(let t) where args.count == 1:
             if i.type != .int && dry == 0 { throw error("An array's index is an Int, and this is \(article(i.type))", at.r.lowerBound) }
-            return Code(wrap { sw("swAt", $0, i.js) }, opt ? .optional(t.wrapped) : t)
+            return found(wrap { sw("swAt", $0, i.js) }, opt ? .optional(t.wrapped) : t)
         case .dict(let k, let v):
             if i.type != .string && dry == 0 { throw error(k == .string ? "This dictionary's keys are Strings, and this is \(article(i.type))" : "In the browser, a dictionary's keys are Strings", at.r.lowerBound) }
             if args.count == 2, args[1].label == "default" {
-                return Code("(\(wrap { sw("swGet", $0, i.js) })??\(try converted(code(args[1].value, cx), to: v, args[1].value, "the dictionary's value")))", v)
+                return found("(\(wrap { sw("swGet", $0, i.js) })??\(try converted(code(args[1].value, cx), to: v, args[1].value, "the dictionary's value")))", v)
             }
-            return Code(wrap { sw("swGet", $0, i.js) }, .optional(v.wrapped))
-        case .value: return Code(sw("swGet", base.js, i.js), .optional(.value))
+            return found(wrap { sw("swGet", $0, i.js) }, .optional(v.wrapped))
+        case .value: return found(sw("swGet", base.js, i.js), .optional(.value))
         case .unknown:
-            if cx.handler { return Code("\(base.js)\(opt ? "?." : "")[\(i.js)]", .unknown) }
+            if cx.handler { return found("\(base.js)\(opt ? "?." : "")[\(i.js)]", .unknown) }
             if dry > 0 { return Code("", .unknown) }
             throw error("The type of `\(src[b.r].prefix(40))` isn't known here. Give it one: `var x: [String] = ...`", b.r.lowerBound)
         default: throw notTranslated(e, cx)
@@ -433,14 +498,20 @@ extension ComponentCompiler {
 
     private func member(_ e: Ex, _ b: Ex, _ n: String, _ opt: Bool, _ cx: Cx) throws -> Code {
         if cx.handler, case .id(let g) = b.k, cx.env[g] == nil, Self.browserGlobals.contains(g) { return Code("\(g).\(n)", .unknown) }
-        let base = try code(b, cx)
+        let base = try part(b, cx)
         // `a?.b`, and what follows it
         let chained = opt || chain(b)
         if base.type.isOptional && !chained && dry == 0 { throw error("This can be nil: use `?.\(n)`, or unwrap it with `??`", e.r.lowerBound) }
         func out(_ f: (String) -> String, _ t: Type) -> Code {
-            chained ? Code("((v)=>v==null?null:\(f("v")))(\(base.js))", .optional(t.wrapped)) : Code(f(base.js), t)
+            // (an element of a list is where the list is; its length is nobody's field)
+            use(base, whole: false, cx)
+            return chained ? Code("((v)=>v==null?null:\(f("v")))(\(base.js))", .optional(t.wrapped)).at(base) : Code(f(base.js), t).at(base)
         }
-        func plain(_ t: Type) -> Code { Code("\(base.js)\(chained ? "?." : ".")\(n)", chained ? .optional(t.wrapped) : t) }
+        func plain(_ t: Type) -> Code {
+            let c = Code("\(base.js)\(chained ? "?." : ".")\(n)", chained ? .optional(t.wrapped) : t, path: base.path + [n], origin: base.origin)
+            if !Self.hasFields(t) { use(c, whole: true, cx) }
+            return c
+        }
         switch base.type.wrapped {
         case .string:
             switch n {
@@ -459,6 +530,7 @@ extension ComponentCompiler {
             default: break
             }
         case .dict(let k, let v):
+            use(base, whole: true, cx)
             switch n {
             case "count": return out({ "Object.keys(\($0)).length" }, .int)
             case "isEmpty": return out({ "(Object.keys(\($0)).length===0)" }, .bool)
@@ -469,12 +541,13 @@ extension ComponentCompiler {
         case .int, .double:
             if n == "description" { return out({ (try? self.show(Code($0, base.type.wrapped), b)) ?? $0 }, .string) }
         case .value:
+            use(base, whole: n == "coercedString", cx)
             switch n {
             case "stringValue": return Code(sw("swAs", base.js, "\"string\""), .optional(.string))
             case "intValue", "int64Value": return Code(sw("swAs", base.js, "\"int\""), .optional(.int))
             case "doubleValue": return Code(sw("swAs", base.js, "\"number\""), .optional(.double))
             case "boolValue": return Code(sw("swAs", base.js, "\"boolean\""), .optional(.bool))
-            case "arrayValue": return Code(sw("swAs", base.js, "\"array\""), .optional(.array(.value)))
+            case "arrayValue": return Code(sw("swAs", base.js, "\"array\""), .optional(.array(.value))).at(base)
             case "isNull": return Code("(\(base.js)==null)", .bool)
             case "coercedString": return Code(sw("swText", base.js), .string)
             default: break
@@ -508,7 +581,7 @@ extension ComponentCompiler {
     // MARK: Calls
 
     /// A closure given to map and the like, as a JavaScript function of its parameters.
-    private func function(_ a: Arg, _ params: [Type], _ cx: Cx, markup: Bool = false) throws -> Code {
+    private func function(_ a: Arg, _ params: [Type], _ cx: Cx, of list: Code? = nil) throws -> Code {
         guard case .closure(let c) = a.value.k else {
             if case .id(let op) = a.value.k, ["<", ">"].contains(op), params.count == 2 {
                 let call = params[0] == .string ? sw("swOrder", "a", "b") : "(a-b)"
@@ -524,13 +597,18 @@ extension ComponentCompiler {
             let n = i < c.params.count ? c.params[i] : "_"
             let name = n == "_" ? "_\(i)" : "b_" + n.replacingOccurrences(of: "$", with: "$_")
             names.append(name)
-            if n != "_" { declare(n, val(.bound(name), t), &inner.env) }
+            if n != "_" {
+                let v = val(.bound(name), t)
+                if let list { bounds[v.id] = (list.path, list.origin) }
+                declare(n, v, &inner.env)
+            }
         }
         if c.params.count > params.count { throw error("This closure takes \(params.count) value\(params.count == 1 ? "" : "s")", a.value.r.lowerBound) }
         let wantsNode = isMarkup(body, inner.env)
-        let r = wantsNode ? Code(dry > 0 ? "" : try child(body, inner), .node) : try code(body, inner)
+        let r = wantsNode ? Code(dry > 0 ? "" : try child(body, inner), .node) : try part(body, inner)
         let js = r.js.hasPrefix("{") ? "(\(r.js))" : r.js
-        return Code("((\(names.joined(separator: ",")))=>\(js))", r.type)
+        if !Self.hasFields(r.type) { use(r, whole: true, inner) }
+        return Code("((\(names.joined(separator: ",")))=>\(js))", r.type).at(r)
     }
 
     private func call(_ e: Ex, _ f: Ex, _ args: [Arg], _ cx: Cx) throws -> Code {
@@ -705,11 +783,12 @@ extension ComponentCompiler {
     }
 
     private func method(_ e: Ex, _ b: Ex, _ n: String, _ opt: Bool, _ args: [Arg], _ cx: Cx) throws -> Code {
-        let base = try code(b, cx)
+        let base = try part(b, cx)
         let chained = opt || chain(b)
+        if case .array = base.type.wrapped { use(base, whole: false, cx) } else { use(base, whole: true, cx) }
         if base.type.isOptional && !chained && dry == 0 { throw error("This can be nil: use `?.\(n)()`, or unwrap it with `??`", e.r.lowerBound) }
-        func out(_ t: Type, _ f: (String) throws -> String) rethrows -> Code {
-            chained ? Code("((v)=>v==null?null:\(try f("v")))(\(base.js))", .optional(t.wrapped)) : Code(try f(base.js), t)
+        func out(_ t: Type, of part: Code? = nil, _ f: (String) throws -> String) rethrows -> Code {
+            chained ? Code("((v)=>v==null?null:\(try f("v")))(\(base.js))", .optional(t.wrapped)).at(part ?? base) : Code(try f(base.js), t).at(part ?? base)
         }
         func arg(_ i: Int, _ t: Type) throws -> String {
             guard i < args.count else { throw error("\(n)() needs an argument here", e.r.lowerBound) }
@@ -737,18 +816,20 @@ extension ComponentCompiler {
             default: break
             }
         case .array(let t):
-            func closure(_ i: Int, _ types: [Type]) throws -> Code { try function(args[i], types, cx) }
+            func closure(_ i: Int, _ types: [Type]) throws -> Code { try function(args[i], types, cx, of: base) }
+            // (compared as a whole)
+            func whole() { use(base, whole: true, cx) }
             switch n {
             case "map" where args.count == 1:
                 let (over, types) = enumerated(b, t, cx.env)
                 let f = try closure(0, types)
-                return out(.array(f.type)) { over ? "\($0).map((x)=>(\(f.js))(x[0],x[1]))" : "\($0).map((x)=>\(f.js)(x))" }
+                return out(.array(f.type), of: f) { over ? "\($0).map((x)=>(\(f.js))(x[0],x[1]))" : "\($0).map((x)=>\(f.js)(x))" }
             case "compactMap" where args.count == 1:
                 let f = try closure(0, [t])
-                return out(.array(f.type.wrapped)) { "\($0).map((x)=>\(f.js)(x)).filter((x)=>x!=null)" }
+                return out(.array(f.type.wrapped), of: f) { "\($0).map((x)=>\(f.js)(x)).filter((x)=>x!=null)" }
             case "flatMap" where args.count == 1:
                 let f = try closure(0, [t])
-                return out(f.type) { "\($0).flatMap((x)=>\(f.js)(x))" }
+                return out(f.type, of: f) { "\($0).flatMap((x)=>\(f.js)(x))" }
             case "filter" where args.count == 1:
                 let f = try predicate(closure(0, [t]), args[0])
                 return out(.array(t)) { "\($0).filter((x)=>\(f)(x))" }
@@ -760,10 +841,11 @@ extension ComponentCompiler {
                     let f = try predicate(closure(0, [t]), args[0])
                     return out(.bool) { "\($0).some((x)=>\(f)(x))" }
                 }
+                whole()
                 let x = try arg(0, t)
                 return out(.bool) { sw("swIndexOf", $0, x) + ">=0" }
             case "firstIndex" where args.count == 1:
-                if label == "of" { let x = try arg(0, t); return out(.optional(.int)) { "((i)=>i<0?null:i)(\(sw("swIndexOf", $0, x)))" } }
+                if label == "of" { whole(); let x = try arg(0, t); return out(.optional(.int)) { "((i)=>i<0?null:i)(\(sw("swIndexOf", $0, x)))" } }
                 let f = try predicate(closure(0, [t]), args[0])
                 return out(.optional(.int)) { "((i)=>i<0?null:i)(\($0).findIndex((x)=>\(f)(x)))" }
             case "first" where args.count == 1:
@@ -775,12 +857,13 @@ extension ComponentCompiler {
                 if case .id(let op) = args[1].value.k, ["+", "*"].contains(op), start == t, t.isNumber || t == .string && op == "+" {
                     return out(t) { "\($0).reduce((a,b)=>a\(op)b,\(a.js))" }
                 }
+                if Self.hasFields(t) { whole() } // (what it adds up to can be any part of them)
                 let f = try closure(1, [start, t])
                 return out(start) { "\($0).reduce((a,x)=>\(f.js)(a,x),\(a.js))" }
             case "joined" where t == .string: return try out(.string) { "\($0).join(\(args.isEmpty ? "\"\"" : try arg(0, .string)))" }
             case "sorted":
                 if args.isEmpty { return out(.array(t)) { t == .string ? "[...\($0)].sort((a,b)=>\(sw("swOrder", "a", "b")))" : "[...\($0)].sort((a,b)=>a-b)" } }
-                let f = try predicate(function(args[0], [t, t], cx), args[0])
+                let f = try predicate(function(args[0], [t, t], cx, of: base), args[0])
                 return out(.array(t)) { "[...\($0)].sort((a,b)=>\(f)(a,b)?-1:\(f)(b,a)?1:0)" }
             case "reversed" where args.isEmpty: return out(.array(t)) { "[...\($0)].reverse()" }
             case "enumerated" where args.isEmpty: return out(.array(.unknown)) { "\($0).map((x,i)=>[i,x])" }
@@ -905,7 +988,7 @@ extension ComponentCompiler {
                 var t = type.map(Type.parse)
                 var init_ = ""
                 if let value {
-                    let c = try code(value, cx)
+                    let c = try passed(value, cx)
                     init_ = "=\(try converted(c, to: t ?? c.type, value, "'\(n)'"))"
                     t = t ?? c.type
                 }
@@ -935,7 +1018,7 @@ extension ComponentCompiler {
                 out += "\(declared)if(!(\(test)))\(try block(b, other, returns: returns))"
                 cx = inner
             case .forIn(let n, let e, let b):
-                let seq = try code(e, cx)
+                let seq = try passed(e, cx)
                 guard case .array(let t) = seq.type else { throw error("A handler can loop over an array or a range, and this is \(article(seq.type))", e.r.lowerBound) }
                 var inner = cx
                 if n != "_" { declare(n, val(.bound("l_\(n)"), t), &inner.env) }
@@ -969,7 +1052,7 @@ extension ComponentCompiler {
                 tests.append(try condition(e, cx))
                 cx.phi = bdd.and(cx.phi, formula(e, cx))
             case .bind(let n, let e):
-                let v = try code(e, cx)
+                let v = try passed(e, cx)
                 cx.phi = bdd.and(cx.phi, formula(.some(e), cx))
                 // Read once, in the condition
                 let name = "l_\(n)_\(newEpoch())"
@@ -998,7 +1081,7 @@ extension ComponentCompiler {
         let t = try place(target, cx)
         var v: Code
         if op == "=" {
-            v = try code(value, cx)
+            v = try t.shared ? code(value, cx) : passed(value, cx)
         } else {
             let here = s.r.lowerBound..<s.r.lowerBound
             v = try code(Ex(.binary(String(op.dropLast()), target, value), here), cx)
@@ -1009,7 +1092,8 @@ extension ComponentCompiler {
         return t.set(v.js)
     }
 
-    private struct Place { let type: Type; let set: (String) -> String }
+    /// shared: other components read it, so it keeps all of its fields
+    private struct Place { let type: Type; var shared = false; let set: (String) -> String }
 
     private func place(_ e: Ex, _ cx: Cx) throws -> Place {
         switch e.k {
@@ -1017,26 +1101,29 @@ extension ComponentCompiler {
         case .id(let n):
             guard let v = cx.env[n] else { throw error("There is no '\(n)' to change here", e.r.lowerBound) }
             switch v.k {
-            case .state(let s): return Place(type: v.type) { "\("s[\(js(s.name))]".simplified)=\($0)" }
+            case .state(let s):
+                var shared = false
+                if case .context = s.kind { shared = true }
+                return Place(type: v.type, shared: shared) { "\("s[\(js(s.name))]".simplified)=\($0)" }
             case .bound(let name) where name.hasPrefix("l_"): return Place(type: v.type) { "\(name)=\($0)" }
             case .slot, .ex, .cond, .opaque, .unset:
                 throw error("'\(n)' isn't state, so changing it wouldn't change the page: declare it as `var \(n) = state(...)`", e.r.lowerBound)
             default: throw error("'\(n)' can't be changed", e.r.lowerBound)
             }
         case .member(let b, let f, false):
-            let base = try code(b, cx)
+            let base = try passed(b, cx)
             if base.type == .event || base.type == .target || base.type == .unknown {
-                return Place(type: try code(e, cx).type) { "\(base.js).\(f)=\($0)" }
+                return Place(type: infer(e, cx.env)) { "\(base.js).\(f)=\($0)" }
             }
             let p = try place(b, cx)
-            let t = try code(e, cx).type
-            return Place(type: t) { p.set("{...\(base.js),\(js(f)):\($0)}") }
+            let t = infer(e, cx.env)
+            return Place(type: t, shared: p.shared) { p.set("{...\(base.js),\(js(f)):\($0)}") }
         case .index(let b, let args, false) where !args.isEmpty:
-            let base = try code(b, cx)
+            let base = try passed(b, cx)
             let p = try place(b, cx)
             let i = try code(args[0].value, cx)
-            let t = try code(e, cx).type
-            return Place(type: t) { p.set(self.sw("swSet", base.js, i.js, $0)) }
+            let t = infer(e, cx.env)
+            return Place(type: t, shared: p.shared) { p.set(self.sw("swSet", base.js, i.js, $0)) }
         default: throw error("A handler can't assign to this", e.r.lowerBound)
         }
     }
@@ -1046,10 +1133,10 @@ extension ComponentCompiler {
         guard case .call(let f, let args) = e.bare.k, case .member(let on, let n, false) = f.k,
               ["append", "insert", "remove", "removeAll", "removeFirst", "removeLast", "toggle", "reverse", "sort", "removeValue"].contains(n) else { return nil }
         if case .id(let g) = root(on).k, cx.env[g] == nil { return nil }
-        let base = try code(on, cx)
+        let base = try passed(on, cx)
         if [.event, .target, .unknown].contains(base.type) { return nil }
         let p = try place(on, cx)
-        func arg(_ i: Int, _ t: Type) throws -> String { try converted(code(args[i].value, cx), to: t, args[i].value, "\(n)()'s argument") }
+        func arg(_ i: Int, _ t: Type) throws -> String { try converted(p.shared ? code(args[i].value, cx) : passed(args[i].value, cx), to: t, args[i].value, "\(n)()'s argument") }
         switch (base.type, n) {
         case (.bool, "toggle"): return p.set("!\(base.js)")
         case (.string, "append") where args.count == 1: return p.set("(\(base.js)+\(try arg(0, .string)))")
@@ -1240,7 +1327,7 @@ extension ComponentCompiler {
             switch a.value {
             case .flag: v = "true"
             case .text(let s): v = js(s)
-            case .code(let e): v = try converted(code(e, cx), to: p.type, e, "<\(j.tag)>'s '\(p.name)'")
+            case .code(let e): v = try converted(passed(e, cx), to: p.type, e, "<\(j.tag)>'s '\(p.name)'")
             case .handler: throw error("<\(j.tag)> can't take an event handler (\(a.name)): components get values. Put the handler on an element, or share state with context()", a.offset)
             }
             props.append("\(js(p.name)):\(v)")
@@ -1249,6 +1336,7 @@ extension ComponentCompiler {
             throw error("<\(j.tag)> needs '\(p.name)'", j.r.lowerBound)
         }
         try clientComponent(d, j)
+        for u in clientUses[d.name] ?? [] { uses[u] = bdd.or(uses[u] ?? Bdd.no, cx.phi) }
         return "__pe.c(C_\(d.name),{\(props.joined(separator: ","))},\(kids.isEmpty ? "undefined" : "[\(kids.joined(separator: ","))]"),\(key))"
     }
 
@@ -1257,11 +1345,14 @@ extension ComponentCompiler {
         let c = ComponentCompiler(d, symbols: symbols, client: true)
         c.clientStack = clientStack + [d.name]
         c.clientComponents = clientComponents
+        c.clientUses = clientUses
         do {
             try c.compile()
             let code = try c.clientCode()
             clientComponents = c.clientComponents
             clientComponents[d.name] = code
+            clientUses = c.clientUses
+            clientUses[d.name] = Set(c.uses.keys)
             called.formUnion(c.called)
             usesPath = usesPath || c.usesPath
         } catch let e as CompileError {

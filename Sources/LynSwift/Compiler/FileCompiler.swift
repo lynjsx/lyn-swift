@@ -55,6 +55,7 @@ public struct CallBindingSpec: Sendable {
 public struct CompiledFile: @unchecked Sendable {
     /// The server functions this file's browser code calls
     public var calledServerFunctions: [String] { Array(Set(components.flatMap(\.calledServerFunctions))).sorted() }
+    let source: Src
     public let filePath: String
     public let moduleName: String
     public let swiftCode: String
@@ -162,7 +163,7 @@ public enum FileCompiler {
         let map = SourceMapGenerator.generate(sourceFile: filePath, originalSource: source, generatedJs: js, components: components)
         let debug = js.isEmpty ? "" : js + SourceMapGenerator.inlineComment(sourceFile: filePath, sourceMapJson: map)
         return CompiledFile(
-            filePath: filePath, moduleName: moduleName, swiftCode: swift, jsCode: js, debugJsCode: debug, sourceMapJson: map,
+            source: src, filePath: filePath, moduleName: moduleName, swiftCode: swift, jsCode: js, debugJsCode: debug, sourceMapJson: map,
             functions: functions, components: components, serverFunctions: servers,
             discoveredPermissions: functions.flatMap { f in f.discoveredPermissions.map { ($0.key, $0.kind, filePath, $0.line) } },
             sourceHash: LynCrypto.sha256Hex(source)

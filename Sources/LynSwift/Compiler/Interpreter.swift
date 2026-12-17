@@ -14,8 +14,9 @@ struct Interpreter {
         var i = Interpreter(c: c, ctx: ctx)
         ctx.begin(LynPlan(
             interactive: c.isInteractive,
-            values: c.captures.filter { $0.need != Bdd.no }.map { ($0.key, $0.id, i.when($0.need)) },
-            states: c.states.filter { $0.need != Bdd.no }.map { ($0.name, i.when($0.need)) }
+            values: c.captures.filter { $0.need != Bdd.no }.map { ($0.key, $0.id, i.when($0.need), i.when($0.whole)) },
+            states: c.states.filter { $0.need != Bdd.no }.map { ($0.name, i.when($0.need), i.when($0.whole)) },
+            fields: c.uses.filter { $0.value != Bdd.no }.map { ($0.key.path, $0.key.whole, i.when($0.value)) }
         ))
         for p in c.fn.params {
             if p.name == "children" { i.nodes["children"] = LynArg.children(props) }

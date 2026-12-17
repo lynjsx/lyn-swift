@@ -82,16 +82,61 @@ public struct LynMarkup {
     }
 }
 
-/// Which of a component's values go to the browser, and when: each with the answers it needs. An answer is the id of a
+/// Which of a component's values go to the browser, and when: each with the answers it needs, and with those that need
+/// all of its fields. An answer is the id of a
 /// condition the server decided, or -id - 1 when it has to be no.
 public struct LynPlan: Sendable {
     public let interactive: Bool
-    public let values: [(key: String, id: Int, when: [[Int]])]
-    public let states: [(name: String, when: [[Int]])]
-    public init(interactive: Bool, values: [(key: String, id: Int, when: [[Int]])] = [], states: [(name: String, when: [[Int]])] = []) {
+    public let values: [(key: String, id: Int, when: [[Int]], whole: [[Int]])]
+    public let states: [(name: String, when: [[Int]], whole: [[Int]])]
+    /// The fields of the values that browser code reads: the keys that lead to one, from any value, and whether all that is
+    /// there is used. The others stay on the server.
+    public let fields: [(path: [String], whole: Bool, when: [[Int]])]
+    public init(
+        interactive: Bool, values: [(key: String, id: Int, when: [[Int]], whole: [[Int]])] = [], states: [(name: String, when: [[Int]], whole: [[Int]])] = [],
+        fields: [(path: [String], whole: Bool, when: [[Int]])] = []
+    ) {
+        self.fields = fields
         self.interactive = interactive
         self.values = values
         self.states = states
+    }
+}
+
+/// The fields a page reads, as a tree of keys.
+struct LynFields {
+    private final class Node { var kids: [String: Node] = [:]; var whole = false }
+    private let root = Node()
+
+    init(_ uses: [(path: [String], whole: Bool, when: [[Int]])]) {
+        for u in uses {
+            var n = root
+            for k in u.path {
+                let next = n.kids[k] ?? Node()
+                n.kids[k] = next
+                n = next
+            }
+            if u.whole { n.whole = true }
+        }
+    }
+
+    /// v with only the fields that are read. A value can go through a local, and be read from there, so a path can start
+    /// at any level.
+    func of(_ v: LynValue) -> LynValue { root.whole ? v : part(v, [root]) }
+
+    private func part(_ v: LynValue, _ at: [Node]) -> LynValue {
+        switch v {
+        case .array(let xs): return .array(xs.map { part($0, at) })
+        case .object(let m):
+            if at.contains(where: \.whole) { return v }
+            var out = OrderedMap()
+            for (k, x) in m {
+                let next = at.compactMap { $0.kids[k] }
+                if !next.isEmpty { out[k] = part(x, next + [root]) }
+            }
+            return .object(out)
+        default: return v
+        }
     }
 }
 
@@ -135,6 +180,7 @@ extension ComponentContext {
         let value: T
         do { value = try LynJson.decode(v) } catch { throw LynFrameworkError("context(\"\(key)\") holds \(v.toJSONString().prefix(80)), and <\(component)> reads it as \(T.self)") }
         heldState[name] = value
+        shared.insert(name)
         return value
     }
 
@@ -142,6 +188,10 @@ extension ComponentContext {
         _ name: String, _ kind: String, channel: String? = nil, rpc: String? = nil, args: () throws -> [LynValue] = { [] }, _ load: () throws -> T
     ) throws -> T {
         check(T.self, kind, "live '\(name)'")
+        // The browser asks the function again as anyone can, through its guards. They decide about the first answer too
+        if let rpc, let entry = ServerRegistry.get(rpc), entry.attributes.isGuarded || !entry.attributes.rateLimits.isEmpty, let request = RequestScope.request {
+            _ = try Attributes.callForRpc(name: rpc, attributes: entry.attributes, request: request) { .null }
+        }
         var out: T?
         if let channel {
             let v = try load()
@@ -190,13 +240,18 @@ extension ComponentContext {
     func planned(_ plan: LynPlan) throws -> (props: OrderedMap, state: OrderedMap) {
         if let failure { throw failure }
         var props = OrderedMap()
+        let read = LynFields(plan.fields.filter { isSent($0.when) })
         for v in plan.values where isSent(v.when) {
             guard let x = held[v.id] as? any Encodable else { throw LynFrameworkError("<\(component)>: the server has no value for '\(v.key)', which the browser needs (a bug in lyns)") }
-            props[v.key] = try LynJson.encodeAny(x)
+            let e = try LynJson.encodeAny(x)
+            props[v.key] = isSent(v.whole) ? e : read.of(e)
         }
         var out = OrderedMap()
         for s in plan.states where isSent(s.when) {
-            if let x = heldState[s.name] { out[s.name] = try LynJson.encodeAny(x) }
+            if let x = heldState[s.name] {
+                let v = try LynJson.encodeAny(x)
+                out[s.name] = shared.contains(s.name) || isSent(s.whole) ? v : read.of(v)
+            }
         }
         return (props, out)
     }

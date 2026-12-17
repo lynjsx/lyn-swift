@@ -152,7 +152,7 @@ public final class LynProject: @unchecked Sendable {
                 errors.append(CompileError(error.localizedDescription, file: path, line: 1, column: 1))
             }
         }
-        return errors + Self.checkTogether(files)
+        return errors + checkTogether(files)
     }
 
     private func compile(_ path: String, _ symbols: Symbols) throws -> CompiledFile {
@@ -160,7 +160,7 @@ public final class LynProject: @unchecked Sendable {
     }
 
     /// What only shows with every file compiled.
-    private static func checkTogether(_ files: [CompiledFile]) -> [CompileError] {
+    private func checkTogether(_ files: [CompiledFile]) -> [CompileError] {
         let components = Dictionary(files.flatMap(\.components).map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
         var errors: [CompileError] = []
         for f in files.flatMap(\.components) {
@@ -168,7 +168,63 @@ public final class LynProject: @unchecked Sendable {
                 errors.append(f.decl.src.error("This markup follows state or has event handlers, and it is inside <\(m.component)>, which has state of its own: the browser would look for it there. Make it a component", m.offset))
             }
         }
+        errors += guardsThatNeverRun(files)
         return errors
+    }
+
+    /// A guard that nothing would run is an error, not a comment.
+    private func guardsThatNeverRun(_ files: [CompiledFile]) -> [CompileError] {
+        var errors: [CompileError] = []
+        func at(_ f: CompiledFunction, _ names: [String]) -> (name: String, offset: Int)? {
+            for d in f.decl.directives {
+                let n = d.text.hasPrefix("@") ? String(d.text.dropFirst().prefix { $0.isLetter }) : String(d.text.dropFirst(6).prefix { $0.isLetter }).capitalized
+                if names.contains(n) || n == "Ratelimit" && names.contains("RateLimit") { return (n == "Ratelimit" ? "RateLimit" : n, d.offset) }
+            }
+            return nil
+        }
+        let plan = routePlan(files)
+        let pages = Set(plan.pages.flatMap { [$0.component.name] + $0.layouts } + [plan.rootLayout, plan.notFound].compactMap { $0 })
+        for f in files.flatMap(\.components) {
+            if let d = at(f, ["Admin", "Service"]) { errors.append(f.decl.src.error("@\(d.name) is for functions, and \(f.name) is a component", d.offset)) }
+            if let r = f.route, r.method != "GET", let d = at(f, ["Route"]) { errors.append(f.decl.src.error("A page answers GET. For \(r.method), write a function that starts with a small letter", d.offset)) }
+            if !pages.contains(f.name), let d = at(f, ["RateLimit", "Middleware"]) {
+                errors.append(f.decl.src.error("@\(d.name) guards requests, and \(f.name) is no page or layout: it would never run. Put it on the page", d.offset))
+            }
+        }
+        let called = Set(files.flatMap(\.calledServerFunctions))
+        var used: Set<String>?
+        for f in files.flatMap(\.serverFunctions) where f.route == nil && f.adminSpec == nil && f.attributes.service == nil && !called.contains(f.name) && !f.name.hasPrefix("admin_") {
+            guard let d = at(f, ["Auth", "Permission", "RateLimit", "Middleware"]) else { continue }
+            if used == nil { used = Set(files.flatMap { Self.calls($0.source) }) }
+            if used!.contains(f.name) {
+                errors.append(f.decl.src.error("@\(d.name) guards calls from the browser, and no event handler or live() calls \(f.name)(): the server's own code does, which no guard stops. Guard the page or the endpoint that shows it, or ask in the function (Auth.user(), isAllowed(...))", d.offset))
+            }
+        }
+        return errors
+    }
+
+    /// The functions a file's code calls.
+    private static func calls(_ src: Src) -> Set<String> {
+        var out: Set<String> = []
+        func look(_ r: Range<Int>) {
+            guard let toks = try? Lexer.tokens(src, r) else { return }
+            for (i, t) in toks.enumerated() {
+                if t.kind == .ident, i + 1 < toks.count, toks[i + 1].text == "(", !(i > 0 && toks[i - 1].text == "func") { out.insert(t.text) }
+                if let j = t.jsx { inside(j) }
+            }
+        }
+        func inside(_ j: JsxElement) {
+            for a in j.attributes { if case .expr(let code) = a.kind { look(a.valueOffset..<(a.valueOffset + Array(code).count)) } }
+            for k in j.children {
+                switch k {
+                case .element(let x): inside(x)
+                case .expr(let code, let o): look((o + 1)..<(o + 1 + Array(code).count))
+                case .text: break
+                }
+            }
+        }
+        look(0..<src.chars.count)
+        return out
     }
 
     /// Compiles the project when a `.lyns` file changed (files use each other's declarations, so all of them), writes
@@ -197,7 +253,7 @@ public final class LynProject: @unchecked Sendable {
             out[path] = compiled
             sources[swiftOut] = path
         }
-        if let e = Self.checkTogether(Array(out.values)).first { throw e }
+        if let e = checkTogether(Array(out.values)).first { throw e }
         let elapsed = Date().timeIntervalSince(start) * 1000.0
         state.withLock { st in
             st.compiledFiles = out
@@ -262,7 +318,8 @@ public final class LynProject: @unchecked Sendable {
     struct PlannedPage { let pattern: String; let component: CompiledFunction; let layouts: [String]; let file: String }
 
     /// The project's pages, with their layouts, outermost first.
-    func routePlan() -> (rootLayout: String?, notFound: String?, pages: [PlannedPage]) {
+    func routePlan(_ files: [CompiledFile]? = nil) -> (rootLayout: String?, notFound: String?, pages: [PlannedPage]) {
+        let compiledFiles = files?.sorted { $0.filePath < $1.filePath } ?? self.compiledFiles
         let pagesAbs: String? = config.pagesDir.map { (config.rootDir as NSString).appendingPathComponent($0) }
         func base(_ f: CompiledFile) -> String { ((f.filePath as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased() }
         func inPages(_ f: CompiledFile) -> Bool { pagesAbs.map { f.filePath.hasPrefix($0 + "/") } ?? false }
@@ -316,7 +373,8 @@ public final class LynProject: @unchecked Sendable {
                     isInteractive: comp.isInteractive,
                     permissions: comp.attributes.permissions,
                     propNames: comp.params.map(\.name),
-                    sourceFile: cf.filePath
+                    sourceFile: cf.filePath,
+                    attributes: comp.attributes
                 ))
             }
             // Functions run in the compiled app. Here a name is known, and a call is an error, unless the program has

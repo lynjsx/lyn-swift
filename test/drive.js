@@ -20,7 +20,7 @@ async function drive(page) {
     try {
       const r = await realFetch(String(new URL(url, spec.origin)), { ...init, headers: { ...init.headers, Origin: spec.origin } });
       const text = await r.text();
-      return { ok: r.ok, status: r.status, headers: r.headers, text: async () => text, json: async () => JSON.parse(text) };
+      return { ok: r.ok, status: r.status, url: r.url, headers: r.headers, text: async () => text, json: async () => JSON.parse(text) };
     } finally {
       calls--;
     }

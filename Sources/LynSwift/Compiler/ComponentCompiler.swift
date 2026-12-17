@@ -25,8 +25,14 @@ final class Slot {
     init(name: String, type: Type, at: Int, order: Int) { self.name = name; self.type = type; self.at = at; self.order = order }
 }
 
+/// What the server sends to the browser.
+class Origin {
+    /// When all of it is used, whatever fields it has
+    var whole: Bdd.F = Bdd.no
+}
+
 /// A value the server may send: a local, an expression the browser's code reads, or a condition's answer.
-final class Capture {
+final class Capture: Origin {
     let id: Int
     let key: String
     var need: Bdd.F = Bdd.no
@@ -38,7 +44,7 @@ final class Capture {
     init(id: Int, key: String) { self.id = id; self.key = key }
 }
 
-final class StateVar {
+final class StateVar: Origin {
     enum Kind { case state, context(String), live, call }
     let name: String
     let kind: Kind
@@ -59,6 +65,10 @@ final class LocalFunction {
         self.name = name; self.params = params; self.returns = returns; self.body = body; self.range = range; self.names = names
     }
 }
+
+/// What browser code reads of values with fields: the keys that lead there, from any value the server sends, and
+/// whether all of what is there is used. The server leaves the other fields out (LynPlan.fields).
+struct Use: Hashable { let path: [String]; let whole: Bool }
 
 struct Locals {
     var names: [String: Int] = [:]
@@ -192,6 +202,10 @@ final class ComponentCompiler {
     var asyncFunctions: Set<String> = []
     var clientComponents: [String: String] = [:]
     var clientStack: [String] = []
+    var uses: [Use: Bdd.F] = [:]
+    var clientUses: [String: Set<Use>] = [:]
+    var bounds: [Int: (path: [String], origin: Origin?)] = [:]
+    var valOrigins: [Int: Origin] = [:]
     /// Markup of this component inside another one's tag, which that component must not take for its own
     var markedChildren: [(component: String, offset: Int)] = []
     /// Locals the server shows as they are, by value
@@ -1359,12 +1373,15 @@ final class ComponentCompiler {
         for c in captures where c.need != Bdd.no { c.need = decided(c.need) }
         // A context is the page's, shared by every component that names it: one that reads it always gets its value
         for s in states { if case .context = s.kind, s.need != Bdd.no { s.need = Bdd.yes } else { s.need = decided(s.need) } }
-        for f in captures.map(\.need) + states.map(\.need) {
+        for (u, f) in uses { uses[u] = decided(f) }
+        for c in captures { c.whole = decided(c.whole) }
+        for s in states { s.whole = decided(s.whole) }
+        for f in captures.flatMap { [$0.need, $0.whole] } + states.flatMap { [$0.need, $0.whole] } + uses.values {
             for way in bdd.ways(f) { for (v, _) in way { wanted.insert(atoms[v]!.id) } }
         }
         wanted.formUnion(captures.filter { $0.need != Bdd.no }.map(\.id))
         // A condition the server can't answer in time matters when what is sent depends on it
-        for f in captures.map(\.need) + states.map(\.need) {
+        for f in captures.flatMap { [$0.need, $0.whole] } + states.flatMap { [$0.need, $0.whole] } + uses.values {
             for way in bdd.ways(f) { for (v, _) in way { if let p = atoms[v]?.problem { throw p } } }
         }
     }

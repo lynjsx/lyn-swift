@@ -66,9 +66,11 @@ final class SwiftEmitter {
     }
 
     private func plan(_ c: ComponentCompiler) -> String {
-        let values = c.captures.filter { $0.need != Bdd.no }.map { "(\(swiftLiteral($0.key)), \($0.id), \(c.literal($0.need)))" }
-        let states = c.states.filter { $0.need != Bdd.no }.map { "(\(swiftLiteral($0.name)), \(c.literal($0.need)))" }
-        return "LynPlan(interactive: \(c.isInteractive), values: [\(values.joined(separator: ", "))], states: [\(states.joined(separator: ", "))])"
+        let values = c.captures.filter { $0.need != Bdd.no }.map { "(\(swiftLiteral($0.key)), \($0.id), \(c.literal($0.need)), \(c.literal($0.whole)))" }
+        let states = c.states.filter { $0.need != Bdd.no }.map { "(\(swiftLiteral($0.name)), \(c.literal($0.need)), \(c.literal($0.whole)))" }
+        let fields = c.uses.filter { $0.value != Bdd.no }.sorted { ($0.key.path.count, $0.key.path.joined(separator: "."), $0.key.whole ? 1 : 0) < ($1.key.path.count, $1.key.path.joined(separator: "."), $1.key.whole ? 1 : 0) }
+            .map { "([\($0.key.path.map(swiftLiteral).joined(separator: ", "))], \($0.key.whole), \(c.literal($0.value)))" }
+        return "LynPlan(interactive: \(c.isInteractive), values: [\(values.joined(separator: ", "))], states: [\(states.joined(separator: ", "))]\(fields.isEmpty ? "" : ", fields: [\(fields.joined(separator: ", "))]"))"
     }
 
     private var throwing = false
@@ -336,7 +338,8 @@ enum Registration {
                 isInteractive: \(c.isInteractive),
                 permissions: [\(d.attributes.permissions.map(permission).joined(separator: ", "))],
                 propNames: [\(f.params.map { swiftLiteral($0.name) }.joined(separator: ", "))],
-                sourceFile: \(swiftLiteral(f.src.file))
+                sourceFile: \(swiftLiteral(f.src.file)),
+                attributes: \(attributes(d.attributes))
             ))
 
         """

@@ -6,7 +6,10 @@ enum TestPages {
 
     static var files: [String: String] {
         var out = [
-            "lyn.json": "{ \"pages\": \"ui/pages\" }",
+            "lyn.json": "{ \"pages\": \"ui/pages\", \"bootstrap\": \"app/bootstrap.swift\" }", "app/bootstrap.swift": bootstrap,
+            "ui/guards.lyns": guards, "ui/pages/staff/layout.lyns": "import LynSwift\n\n@Auth\nfunc StaffLayout(children: LynNode) -> LynNode { return (<div class=\"staff\">{children}</div>) }\n",
+            "ui/pages/staff/index.lyns": "import LynSwift\n\nfunc Staff() -> LynNode { return (<p>staff only</p>) }\n",
+            "ui/rows.lyns": rows, "ui/pages/home.lyns": home,
             "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity
         ]
         for (name, c) in conditions {
@@ -61,6 +64,112 @@ enum TestPages {
         var n = state(0)
         let goods = [Good(name: "tea", cost: 1.5)]
         return (<main><button onClick={() => n += 1}>{n}</button><ul>{goods.map { g in <li>{g.name} {n}</li> }}</ul>{n > 9 ? <b>a branch's own text</b> : nil}</main>)
+    }
+    """
+
+    static let bootstrap = """
+    import LynSwift
+
+    struct TeamOnly: MiddlewareProtocol {
+        func handle(_ request: Request, next: @escaping @Sendable (Request) throws -> Response) throws -> Response {
+            request.header("x-team") == "1" ? try next(request) : Response.text("Not in the team", status: 403)
+        }
+    }
+
+    func bootstrap(_ app: LynApp) throws {
+        Attributes.registerMiddleware("Team", TeamOnly())
+        Live.channel("people") { _, _ in true }
+        app.routes.addEndpoint(EndpointRoute(pattern: "/signin", name: "signin", params: [RpcParamSpec("may", type: .string)]) { request, args in
+            Auth.login(["id": "7", "name": "Ann", "permissions": .array([args["may"] ?? ""])], request: request)
+            return Response.text("in")
+        })
+    }
+    """
+
+    /// One of everything, with each guard.
+    static let guards: String = {
+        var out = "import LynSwift\n\n"
+        for (name, guardText) in [("auth", "@Auth"), ("perm", "@Permission(\"p.see\")"), ("rate", "@RateLimit(max: 2, decaySeconds: 600)"), ("team", "@Middleware(\"Team\")")] {
+            out += "\(guardText)\nfunc call_\(name)() -> String { return \"through\" }\n"
+            out += "@Route(\"GET\", \"/api/g/\(name)\")\n\(guardText)\nfunc url_\(name)() -> String { return \"through\" }\n"
+            out += "@Route(\"/g/\(name)\")\n\(guardText)\nfunc Page_\(name)() -> LynNode { return (<p>through</p>) }\n"
+        }
+        out += """
+        @Auth
+        func MemberPart() -> LynNode { return (<i>member's part</i>) }
+        @Permission("p.see")
+        func SeePart() -> LynNode { return (<i>see part</i>) }
+        @Auth
+        func salaries() -> [String] { return ["ann 100"] }
+
+        @Route("/g/parts")
+        func Parts_g() -> LynNode { return (<main>here<MemberPart /><SeePart /></main>) }
+        @Route("/g/live")
+        func Live_g() -> LynNode {
+            var rows: [String] = live(salaries())
+            return (<ul>{rows.map { r in <li>{r}</li> }}</ul>)
+        }
+        @Route("/g/calls")
+        func Calls_g() -> LynNode {
+            var out = state("")
+            return (<main>{out}
+                <button onClick={() => out = call_auth()}>a</button><button onClick={() => out = call_perm()}>b</button>
+                <button onClick={() => out = call_rate()}>c</button><button onClick={() => out = call_team()}>d</button>
+            </main>)
+        }
+        """
+        return out
+    }()
+
+    /// Rows with more than the page shows.
+    static let hash = "pbk" + "df2-of-ann"
+    static let rows: String = {
+        func page(_ name: String, _ body: String, _ list: String) -> String {
+            """
+
+            @Route("/rows/\(name)")
+            func Rows_\(name)(admin: Bool = false) -> LynNode {
+                var n = state(0)
+            \(body)
+                return (<main><button id="inc" onClick={() => n += 1}>{n}</button><ul id="label">\(list)</ul></main>)
+            }
+
+            """
+        }
+        return """
+        import LynSwift
+
+        struct Person: Codable { let name: String; let age: Int; let hash: String; let boss: Boss }
+        struct Boss: Codable { let name: String; let hash: String }
+        func ph() -> String { return ["pbk", "df2-of-ann"].joined() }
+        func people() -> [Person] { return [Person(name: "Ann", age: 31, hash: ph(), boss: Boss(name: "Bo", hash: ph()))] }
+        func table() -> [[String: LynValue]] { return [["name": "Ann", "age": 31, "hash": .string(ph()), "boss": ["name": "Bo", "hash": .string(ph())]]] }
+        func json() -> LynValue { return ["rows": .array(table().map { .object($0) }), "hash": .string(ph())] }
+        func PersonRow(p: Person, n: Int) -> LynNode { return (<li>{p.name} {n}</li>) }
+
+        """
+        + page("direct", "    let all = people()", "{all.map { p in <li>{p.name} {n}</li> }}")
+        + page("local", "    let all = people()\n    let some = all.filter { $0.age > n }.sorted { $0.name < $1.name }", "{some.map { p in <li>{p.name} {n}</li> }}")
+        + page("nested", "    let all = people()", "{all.map { p in <li>{p.boss.name == \"Bo\" ? p.name : \"?\"} {n}</li> }}")
+        + page("cond", "    let all = people()", "{all.map { p in <li>{p.name} {n}{admin ? p.hash : \"\"}</li> }}")
+        + page("first", "    let all = people()", "{n >= 0 ? all.first?.name ?? \"\" : \"\"} {n}")
+        + page("stated", "    var all = state(people())", "{all.map { p in <li>{p.name} {n}</li> }}")
+        + page("lived", "    var all = live(people())", "{all.map { p in <li>{p.name} {n}</li> }}")
+        + page("child", "    let all = people()", "{all.map { p in <PersonRow p={p} n={n} /> }}")
+        + page("dict", "    let all = table()", "{all.map { p in <li>{p[\"name\"]?.stringValue ?? \"\"} {n}</li> }}")
+        + page("dictlocal", "    let all = table()\n    let one = n >= 0 ? all[0] : all[0]", "{one[\"name\"]} {n}")
+        + page("value", "    let all = json()", "{(all[\"rows\"]?.arrayValue ?? []).map { p in <li>{p[\"name\"]} {n}</li> }}")
+    }()
+
+    static let home = """
+    import LynSwift
+
+    func Home() -> LynNode { return (<main><p>All static.</p><a id="link" href="/counted">go</a></main>) }
+
+    @Route("/counted")
+    func Counted() -> LynNode {
+        var count = state(0)
+        return (<main><button id="inc" onClick={() => count += 1}>more</button><p id="label">{count} items</p>{count > 1 ? <b id="block">{count} of them, many</b> : <b id="block">{count} of them</b>}</main>)
     }
     """
 

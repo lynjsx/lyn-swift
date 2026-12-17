@@ -31,8 +31,12 @@ final class PerRequest<Value>: @unchecked Sendable {
 enum RequestScope {
     private static let depth = PerRequest(0)
     static var isActive: Bool { depth.current > 0 }
+    private static let asked = PerRequest<Request?>(nil)
+    /// The request, while the app answers it.
+    static var request: Request? { isActive ? asked.current : nil }
 
-    static func run<R>(_ body: () throws -> R) rethrows -> R {
+    static func run<R>(_ request: Request? = nil, _ body: () throws -> R) rethrows -> R {
+        if let request { asked.current = request }
         if depth.current == 0 {
             Auth.clearRequest()
             Context.clearRequest()

@@ -393,7 +393,7 @@ public final class RouteTable: @unchecked Sendable {
                 componentName: nf,
                 props: [:],
                 layouts: layouts,
-                attributes: HandlerAttributes(),
+                attributes: ComponentRegistry.get(nf)?.attributes ?? HandlerAttributes(),
                 request: request,
                 defaultStatus: 404,
                 hmrPath: hmrPath,
@@ -448,12 +448,13 @@ public final class RouteTable: @unchecked Sendable {
         ComponentRegistry.beginRenderSession()
 
         do {
-            return try Attributes.wrapHttp(
-                scope: componentName,
-                attributes: attributes,
-                request: request,
-                isPage: true
-            ) { _ in
+            // The guards of its layouts, the outermost first, then the page's
+            let guards = layouts.compactMap { name in ComponentRegistry.get(name).map { (name, $0.attributes) } } + [(componentName, attributes)]
+            @Sendable func pass(_ i: Int, _ req: Request, _ render: @escaping @Sendable (Request) throws -> Response) throws -> Response {
+                if i == guards.count { return try render(req) }
+                return try Attributes.wrapHttp(scope: guards[i].0, attributes: guards[i].1, request: req, isPage: true) { try pass(i + 1, $0, render) }
+            }
+            return try pass(0, request) { _ in
                 var html = try Page.withLayer(0) {
                     try ComponentRegistry.render(componentName, props: props)
                 }

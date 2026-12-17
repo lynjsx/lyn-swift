@@ -19,6 +19,8 @@ public final class ComponentContext: @unchecked Sendable {
     var held: [Int: Any] = [:]
     var heldState: [String: any Encodable] = [:]
     var failure: LynFrameworkError?
+    /// The state that other components share, which keeps all of its fields
+    var shared: Set<String> = []
 
     public init(id: String, component: String, plain: Bool = false) {
         self.id = id
@@ -176,7 +178,12 @@ public final class ComponentContext: @unchecked Sendable {
     private func wrapPlain(_ html: String) throws -> String {
         if heldState.isEmpty { return html }
         var all = OrderedMap()
-        for (k, v) in heldState { all[k] = try LynJson.encodeAny(v) }
+        // (which of them its code reads can change with its props, so all; of a row, only the fields any of it reads)
+        let read = LynFields(plan?.fields ?? [])
+        for (k, v) in heldState {
+            let x = try LynJson.encodeAny(v)
+            all[k] = shared.contains(k) || plan?.states.contains { $0.name == k && !$0.whole.isEmpty } ?? false ? x : read.of(x)
+        }
         let value = LynValue.object(all)
         try value.assertBrowserSafe()
         return inject(" data-pe-s=\"\(Html.escape(value.toJSONString()))\"", into: html)
@@ -283,6 +290,8 @@ public enum ComponentRegistry {
         public let debugJs: String?
         public let isInteractive: Bool
         public let permissions: [PermissionSpec]
+        /// Its guards: @Auth hides it from others wherever it is; those of a page or a layout decide about the page
+        public let attributes: HandlerAttributes
         public let propNames: [String]
         public let sourceFile: String?
 
@@ -294,8 +303,10 @@ public enum ComponentRegistry {
             isInteractive: Bool = false,
             permissions: [PermissionSpec] = [],
             propNames: [String] = [],
-            sourceFile: String? = nil
+            sourceFile: String? = nil,
+            attributes: HandlerAttributes = HandlerAttributes()
         ) {
+            self.attributes = attributes
             self.name = name
             self.renderer = renderer
             self.minifiedJs = minifiedJs
@@ -382,6 +393,10 @@ public enum ComponentRegistry {
             if !Permissions.allowed(perm.key) {
                 return perm.fallback
             }
+        }
+        if entry.attributes.authRequired {
+            guard let user = Auth.user() else { return "" }
+            if let ability = entry.attributes.authAbility, !Auth.can(ability, user: user) { return "" }
         }
         let id = session.withLock { st -> String in
             let next = "\(st.idPrefix)\(st.idCounter)"

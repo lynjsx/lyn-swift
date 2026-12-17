@@ -249,10 +249,74 @@ final class CompiledAppTests: XCTestCase {
         }
     }
 
+    func testOfARowOnlyTheFieldsThePageReadsAreSent() throws {
+        let names = ["direct", "local", "nested", "cond", "first", "stated", "lived", "child", "dict", "dictlocal", "value"]
+        let pages = try drive(names.map { ("/rows/\($0)", ["#inc"]) } + [("/rows/cond?admin=true", ["#inc"])])
+        for n in names {
+            let p = pages["/rows/\(n)"]!
+            XCTAssertEqual(p.errors, [], n)
+            XCTAssertEqual(p.seen.map(\.label), ["Ann 0", "Ann 1"], n)
+            XCTAssertFalse(p.source.contains(TestPages.hash), "\(n): the page has a field it doesn't show")
+        }
+        XCTAssertEqual(pages["/rows/cond?admin=true"]!.seen.map(\.label), ["Ann 0" + TestPages.hash, "Ann 1" + TestPages.hash])
+    }
+
+    // MARK: Guards
+
+    func testEveryGuardRuns() throws {
+        func cookie(_ may: String) throws -> [String: String] {
+            let out = Locked<String>("")
+            let done = DispatchSemaphore(value: 0)
+            let config = URLSessionConfiguration.ephemeral
+            URLSession(configuration: config).dataTask(with: URL(string: try app().origin + "/signin?may=\(may)")!) { _, r, _ in
+                out.current = ((r as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie") ?? "").components(separatedBy: ";")[0]
+                done.signal()
+            }.resume()
+            done.wait()
+            return ["Cookie": out.current]
+        }
+        let ann = try cookie("nothing"), seer = try cookie("p.see"), team = ["X-Team": "1"]
+        func through(_ name: String, _ headers: [String: String]) throws -> [Bool] {
+            [
+                try request("/g/\(name)", "GET", nil, headers).body.contains("through"),
+                try request("/api/g/\(name)", "GET", nil, headers).body.contains("through"),
+                try request("/_lyn/rpc", "POST", "{\"fn\":\"call_\(name)\",\"args\":[]}", headers.merging(["X-Lyn-Rpc": "1"]) { $1 }).body.contains("through")
+            ]
+        }
+        let no = [false, false, false], yes = [true, true, true]
+        XCTAssertEqual(try through("auth", [:]), no)
+        XCTAssertEqual(try through("auth", ann), yes)
+        XCTAssertEqual(try through("perm", ann), no)
+        XCTAssertEqual(try through("perm", seer), yes)
+        XCTAssertEqual(try through("team", [:]), no)
+        XCTAssertEqual(try through("team", team), yes)
+        XCTAssertEqual([try through("rate", [:]), try through("rate", [:]), try through("rate", [:])], [yes, yes, no])
+        // A layout's guard is its pages'
+        XCTAssertFalse(try request("/staff").body.contains("staff only"))
+        XCTAssertTrue(try request("/staff", "GET", nil, ann).body.contains("staff only"))
+        // A component's hides it
+        func parts(_ h: [String: String]) throws -> [Bool] { let b = try request("/g/parts", "GET", nil, h).body; return ["here", "member", "see part"].map(b.contains) }
+        XCTAssertEqual(try parts([:]), [true, false, false])
+        XCTAssertEqual(try parts(ann), [true, true, false])
+        XCTAssertEqual(try parts(seer), [true, true, true])
+        // live() loads what its function guards
+        XCTAssertFalse(try request("/g/live").body.contains("ann 100"))
+        XCTAssertTrue(try request("/g/live", "GET", nil, ann).body.contains("ann 100"))
+    }
+
+    func testALinkFromAStaticPageToAnInteractiveOneAndTextAfterAValue() throws {
+        let pages = try drive([("/home", ["#link", "#inc", "#inc"]), ("/counted", ["#inc", "#inc"])])
+        XCTAssertFalse(pages["/home"]!.source.contains("data-lyn-components"), "the first page has no code of its own")
+        XCTAssertEqual(pages["/home"]!.errors, [])
+        XCTAssertEqual(pages["/home"]!.seen.map(\.label), [nil, "0 items", "1 items", "2 items"])
+        XCTAssertEqual(pages["/counted"]!.seen.map(\.label), ["0 items", "1 items", "2 items"])
+        XCTAssertTrue(pages["/counted"]!.seen[1].html.contains("1 of them</b>"))
+        XCTAssertTrue(pages["/counted"]!.seen[2].html.contains("2 of them, many</b>"))
+    }
+
     /// What the page still gets, as the docs say.
-    func testWholeValuesOfWhatIsShownAreSent() throws {
+    func testTheTextOfEveryBranchIsInThePagesCode() throws {
         let source = try request("/whole").body
-        XCTAssertTrue(source.contains("\"cost\""), "a list the browser makes rows of is sent whole")
         XCTAssertTrue(source.contains("a branch's own text"), "the text of every branch is in the page's code")
     }
 }
