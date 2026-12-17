@@ -197,7 +197,9 @@ public enum Queue {
         let staleBefore = now - Int64(max(1, leaseSeconds))
         let workerId = state.withLock { $0.workerId }
 
-        return try Db.transaction(immediate: true) {
+        while true { if let found = try next() { return found.job } }
+        /// The next job there is; nil when the one found was given up, and there may be another
+        func next() throws -> (job: ClaimedJob?, Void)? { try Db.transaction(immediate: true) {
             let candidates = try Db.select("""
                 SELECT * FROM _lyn_jobs
                 WHERE queue = ? AND available_at <= ? AND (reserved_at IS NULL OR reserved_at <= ?)
@@ -208,7 +210,7 @@ public enum Queue {
             guard let row = candidates.first,
                   let id = row["id"]?.int64Value,
                   let name = row["name"]?.stringValue
-            else { return nil }
+            else { return (nil, ()) }
 
             let nextAttempts = (row["attempts"]?.intValue ?? 0) + 1
             let maxAttempts = row["max_attempts"]?.intValue ?? 3
@@ -217,6 +219,14 @@ public enum Queue {
             let payloadRaw = row["payload"]?.stringValue ?? "{}"
             let payload = (try? LynValue.parseJSON(payloadRaw).dictionaryValue) ?? [:]
 
+            // Its worker stopped in the middle of the last try: the job itself may be what stops them
+            if nextAttempts > maxAttempts {
+                let last = JobContext(id: id, queue: queue, name: name, attempts: nextAttempts - 1, reservedBy: row["reserved_by"]?.stringValue ?? "", owner: owner)
+                let gone = LynFrameworkError("The worker stopped while the job ran, \(maxAttempts) time\(maxAttempts == 1 ? "" : "s")")
+                try giveUp(ClaimedJob(context: last, payload: payload, maxAttempts: maxAttempts, uniqueKey: uniqueKey), gone)
+                return nil
+            }
+
             _ = try Db.table("_lyn_jobs").where("id", "=", .int(id)).update([
                 "attempts": .int(Int64(nextAttempts)),
                 "reserved_at": .int(now),
@@ -224,8 +234,8 @@ public enum Queue {
             ])
             let ctx = JobContext(id: id, queue: queue, name: name, attempts: nextAttempts, reservedBy: workerId, owner: owner)
             updateProgress(jobId: id, status: "running", progress: 0, message: "Started", result: nil, error: nil, owner: owner)
-            return ClaimedJob(context: ctx, payload: payload, maxAttempts: maxAttempts, uniqueKey: uniqueKey)
-        }
+            return (ClaimedJob(context: ctx, payload: payload, maxAttempts: maxAttempts, uniqueKey: uniqueKey), ())
+        } }
     }
 
     private static func executeJob(_ claimed: ClaimedJob) {
@@ -262,28 +272,10 @@ public enum Queue {
         let ctx = claimed.context
         let now = Int64(Date().timeIntervalSince1970)
         let errMsg = error.localizedDescription
+        ErrorLog.report(error, at: "job \(ctx.name) (#\(ctx.id), try \(ctx.attempts) of \(claimed.maxAttempts))")
         _ = try? Db.transaction(immediate: true) {
             if ctx.attempts >= claimed.maxAttempts {
-                let deleted = try Db.execute(
-                    "DELETE FROM _lyn_jobs WHERE id = ? AND attempts = ? AND reserved_by = ?",
-                    bindings: [.int(ctx.id), .int(Int64(ctx.attempts)), .string(ctx.reservedBy)]
-                )
-                if deleted > 0 {
-                    if let uq = claimed.uniqueKey {
-                        _ = try Db.table("_lyn_job_unique_keys").where("queue", "=", .string(ctx.queue)).where("unique_key", "=", .string(uq)).delete()
-                    }
-                    _ = try Db.table("_lyn_failed_jobs").insert([
-                        "queue": .string(ctx.queue),
-                        "name": .string(ctx.name),
-                        "payload": .string(LynValue.object(claimed.payload).toJSONString()),
-                        "attempts": .int(Int64(ctx.attempts)),
-                        "exception_class": .string(String(describing: type(of: error))),
-                        "error_message": .string(errMsg),
-                        "trace": .string(""),
-                        "failed_at": .int(now)
-                    ])
-                    updateProgress(jobId: ctx.id, status: "failed", progress: 0, message: "Failed", result: nil, error: errMsg, owner: ctx.owner)
-                }
+                try giveUp(claimed, error)
             } else {
                 // Exponential backoff: min(3600, 5 * 2^(attempts-1))
                 let backoff = min(3600, 5 * (1 << min(10, max(0, ctx.attempts - 1))))
@@ -293,6 +285,32 @@ public enum Queue {
                 )
             }
         }
+    }
+
+    /// From the jobs to the failed ones.
+    private static func giveUp(_ claimed: ClaimedJob, _ error: any Error) throws {
+        let ctx = claimed.context
+        let deleted = try Db.execute(
+            "DELETE FROM _lyn_jobs WHERE id = ? AND attempts = ? AND reserved_by = ?",
+            bindings: [.int(ctx.id), .int(Int64(ctx.attempts)), .string(ctx.reservedBy)]
+        )
+        guard deleted > 0 else { return }
+        if let uq = claimed.uniqueKey {
+            _ = try Db.table("_lyn_job_unique_keys").where("queue", "=", .string(ctx.queue)).where("unique_key", "=", .string(uq)).delete()
+        }
+        _ = try Db.table("_lyn_failed_jobs").insert([
+            "queue": .string(ctx.queue),
+            "name": .string(ctx.name),
+            "payload": .string(LynValue.object(claimed.payload).toJSONString()),
+            "attempts": .int(Int64(ctx.attempts)),
+            "exception_class": .string(String(describing: type(of: error))),
+            "error_message": .string(error.localizedDescription),
+            "trace": .string(""),
+            "failed_at": .int(Int64(Date().timeIntervalSince1970))
+        ])
+        // (pages show this one: what the job says itself, and no more)
+        let said = (error as? RpcError)?.message ?? (error as? ValidationError)?.message ?? "The job failed"
+        updateProgress(jobId: ctx.id, status: "failed", progress: 0, message: "Failed", result: nil, error: said, owner: ctx.owner)
     }
 
     public static func extendLease(job: JobContext) {

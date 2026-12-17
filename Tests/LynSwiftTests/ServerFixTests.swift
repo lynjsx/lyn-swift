@@ -436,4 +436,62 @@ final class ServerFixTests: ServerTestCase {
         }
         XCTAssertEqual(logged.current.filter { $0.contains("secret_table") }.count, answers.filter { $0.status == 500 }.count, "\(logged.current)")
     }
+
+    /// A job that takes its worker down with it is tried again by the next one, but not for ever.
+    func testAJobWhoseWorkerDiesIsGivenUpInTheEnd() throws {
+        ErrorLog.use { _, _ in }
+        defer { ErrorLog.use(nil) }
+        try Db.connect("sqlite::memory:")
+        let ran = Locked(0)
+        Queue.register("crash") { _, _ in ran.withLock { $0 += 1 } }
+        Queue.register("fine") { _, _ in ran.withLock { $0 += 100 } }
+        let id = try Queue.dispatch("crash", payload: ["a": 1], maxAttempts: 2, uniqueKey: "u")
+        // A worker that had it, and died long ago
+        func died(_ attempts: Int) throws { try Db.execute("UPDATE _lyn_jobs SET attempts = ?, reserved_by = 'dead', reserved_at = 5 WHERE id = ?", [.int(Int64(attempts)), .int(id)]) }
+        try died(1)
+        XCTAssertEqual(try Queue.work(), 1, "the second try")
+        XCTAssertEqual(ran.current, 1)
+        let again = try Queue.dispatch("crash", payload: ["a": 1], maxAttempts: 2, uniqueKey: "u")
+        XCTAssertNotEqual(again, id)
+        try Db.execute("UPDATE _lyn_jobs SET attempts = 2, reserved_by = 'dead', reserved_at = 5")
+        try Queue.dispatch("fine")
+        XCTAssertEqual(try Queue.work(), 1, "only the next job")
+        XCTAssertEqual(ran.current, 101)
+        XCTAssertEqual(Queue.failed().first?["error_message"], "The worker stopped while the job ran, 2 times")
+        XCTAssertEqual(Queue.failed().first?["payload"], "{\"a\":1}")
+        XCTAssertEqual(jobProgress(again)?["status"], "failed")
+        XCTAssertNotEqual(try Queue.dispatch("crash", uniqueKey: "u"), again, "its key is free")
+    }
+
+    func testAJobsProgressTellsNoSecrets() throws {
+        let logged = Locked<[String]>([])
+        ErrorLog.use { e, place in logged.withLock { $0.append("\(place) \(e.localizedDescription)") } }
+        defer { ErrorLog.use(nil) }
+        try Db.connect("sqlite::memory:")
+        Queue.register("sql") { _, _ in _ = try Db.table("secret_table").get() }
+        Queue.register("said") { _, _ in throw RpcError("The file is empty") }
+        let a = try Queue.dispatch("sql", maxAttempts: 1), b = try Queue.dispatch("said", maxAttempts: 1)
+        try Queue.work()
+        XCTAssertEqual(jobProgress(a)?["error"], "The job failed")
+        XCTAssertEqual(jobProgress(b)?["error"], "The file is empty")
+        XCTAssertTrue(Queue.failed().contains { $0["error_message"]?.stringValue?.contains("secret_table") ?? false })
+        XCTAssertTrue(logged.current[0].contains("job sql (#\(a), try 1 of 1)") && logged.current[0].contains("secret_table"), logged.current[0])
+    }
+
+    /// A channel is closed until a rule opens it, for this user, every time.
+    func testALiveChannelWithARuleIsOnlyForThoseItLetsIn() throws {
+        Live.channel("orders") { user, _ in user?["role"] == "staff" }
+        Live.channel("inbox:{id}") { user, p in user?["id"]?.coercedString == p["id"] }
+        let app = LynApp()
+        func ask(_ channels: [String], _ user: [String: LynValue]?) -> Int {
+            let t = AppTester(app)
+            if let user { t.actingAs(user) }
+            return t.live(channels: channels).status
+        }
+        let staff: [String: LynValue] = ["id": 1, "role": "staff"], ann: [String: LynValue] = ["id": 7, "role": "member"]
+        XCTAssertEqual([ask(["orders"], nil), ask(["orders"], ann), ask(["orders"], staff)], [403, 403, 200])
+        XCTAssertEqual([ask(["inbox:7"], nil), ask(["inbox:7"], ann), ask(["inbox:8"], ann)], [403, 200, 403])
+        for c in ["orders:5", "Orders", "orders ", "xorders", "inbox:7:8", "inbox:", "inbox:7,orders", "_lyn_jobs", "job:1", "*", "%6frders"] { XCTAssertEqual(ask([c], ann), 403, c) }
+        XCTAssertEqual(AppTester(app).actingAs(ann).get("/_lyn/live?channels=inbox:7,orders&stream=1").status, 403)
+    }
 }
