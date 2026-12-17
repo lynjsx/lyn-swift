@@ -480,6 +480,7 @@ extension ComponentCompiler {
             }
         case .event: return Code("\(base.js).\(n)", Self.eventTypes[n] ?? .unknown)
         case .target: return Code("\(base.js).\(n)", Self.targetTypes[n] ?? .unknown)
+        case .named("Error") where n == "localizedDescription": return Code("\(base.js).message", .string)
         case .named(let name):
             if let d = symbols.types[name] {
                 if let t = d.field(n) { return plain(t) }

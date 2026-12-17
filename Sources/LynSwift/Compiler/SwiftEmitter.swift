@@ -368,7 +368,7 @@ enum Registration {
             routes.addEndpoint(EndpointRoute(
                 method: \(swiftLiteral(r.method)), pattern: \(swiftLiteral(r.path)), name: \(swiftLiteral(f.name)), params: \(params(f)),
                 attributes: \(attributes(d.attributes)), acceptsRawRequestOrUpload: \(f.params.contains { $0.typeText == "Request" }), sourceFile: \(swiftLiteral(f.src.file))
-            ) { request, args in \(run) })
+            ) { request, given in let args = try LynArg.endpoint(given, \(params(f)), request); \(run) })
 
         """
     }

@@ -814,11 +814,13 @@ final class ComponentCompiler {
         if kind == "call" { try callHook(s, names, args, value, &f); return }
         guard names.count == 1 else { throw error("\(kind)() gives one value: `var x = \(kind)(...)`", s.r.lowerBound) }
         let name = names[0]
+        var tryWord = "try "
+        var value = value
+        if case .trying = value.k { tryWord = ""; value = value.bare }
         switch kind {
         case "state":
             guard args.count == 1 else { throw error("state() takes one argument, the first value", value.r.lowerBound) }
             let e = args[0].value
-            if reads(e, f.env).reactive { throw error("state() gets its first value on the server, so that can't read state: compute it from what that state starts with", e.r.lowerBound) }
             let t = type ?? infer(e, f.env)
             try add(name, .state, t, e)
             edits.replaced.append((callee.r, "__lyn.state"))
@@ -833,7 +835,7 @@ final class ComponentCompiler {
             guard args.count == 2 else { throw error("context() takes a key and the value to start with", value.r.lowerBound) }
             let t = type ?? infer(args[1].value, f.env)
             try add(name, .context(key), t, args[1].value)
-            edits.replaced.append((callee.r, "__lyn.context"))
+            edits.replaced.append((callee.r, tryWord + "__lyn.context"))
             edits.after.append((first.value.r.lowerBound, "\(swiftLiteral(name)), \(swiftLiteral(t.kindCode ?? "")), ", nil))
         default:
             guard args.count == 1 || args.count == 2 else { throw error("live() requires at least 1 argument", value.r.lowerBound) }
@@ -848,7 +850,7 @@ final class ComponentCompiler {
                 called.insert(fnName)
                 code += "rpc: \(swiftLiteral(fnName)), args: { [\(rpcArgs.map { "try LynJson.encode(\(src[$0.value.r]))" }.joined(separator: ", "))] }, "
             }
-            edits.replaced.append((value.r.lowerBound..<e.r.lowerBound, "try " + code + "{ try "))
+            edits.replaced.append((value.r.lowerBound..<e.r.lowerBound, tryWord + code + "{ try "))
             edits.replaced.append((e.r.upperBound..<value.r.upperBound, " })"))
         }
     }

@@ -247,6 +247,19 @@ public enum LynArg {
         guard let v = try value(args, name, as: type) else { throw RpcError("Missing '\(name)'", status: 400) }
         return v
     }
+    /// An endpoint's arguments: the URL and forms only have text, which becomes what the parameter is.
+    public static func endpoint(_ args: [String: LynValue], _ params: [RpcParamSpec], _ request: Request) throws -> [String: LynValue] {
+        var out = args
+        for p in params {
+            let text: String
+            if let q = request.query[p.name], args[p.name] == .string(q) { text = q }
+            else if args[p.name] == nil, let f = request.formFields[p.name] { text = f }
+            else { continue }
+            guard let v = RouteTable.castUrlParam(text, type: p.type) else { throw RpcError("'\(p.name)' must be \(p.type == .int ? "an integer" : p.type == .double ? "a number" : "true or false")", status: 400) }
+            out[p.name] = v
+        }
+        return out
+    }
     /// What a page puts in its layout.
     public static func children(_ props: [String: LynValue]) -> LynNode { props["children"]?.stringValue.map { .raw($0) } ?? .empty }
 

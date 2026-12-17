@@ -254,7 +254,7 @@ struct FileScan {
         var j = k
         while toks[j].kind != .end {
             let x = toks[j]
-            if depth == 0 && (x.text == "," || x.text == ")" || x.text == "=" || x.text == "{" || x.text == "}" || (j > k && x.newline) || x.text == "where") { break }
+            if depth == 0 && (x.text == "," || x.text == ";" || x.text == ")" || x.text == "=" || x.text == "{" || x.text == "}" || (j > k && x.newline) || x.text == "where") { break }
             if "([<".contains(x.text) && !x.text.isEmpty { depth += 1 }
             if ")]>".contains(x.text) && !x.text.isEmpty { depth -= 1 }
             j += 1
