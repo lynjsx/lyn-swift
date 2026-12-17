@@ -29,7 +29,7 @@ public struct Request: Sendable {
     private static let proxyConfig = Locked(ProxyConfig())
 
     @TaskLocal public static var meshClientIp: String? = nil
-    private static let meshClientBox = Locked<String?>(nil)
+    private static let meshClientBox = PerRequest<String?>(nil)
 
     public static func setMeshClient(_ ip: String?) {
         meshClientBox.current = ip

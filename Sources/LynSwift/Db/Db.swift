@@ -292,18 +292,18 @@ public enum Db {
     private struct Store {
         var connections: [String: DbConnection] = [:]
         var lazyFactories: [String: @Sendable () throws -> DbConnection] = [:]
-        var queryListener: (@Sendable (SqlQueryLog) -> Void)?
     }
 
     private static let store = Locked(Store())
+    private static let queryListener = PerRequest<(@Sendable (SqlQueryLog) -> Void)?>(nil)
 
     public static func reset() {
         store.withLock { st in
             for c in st.connections.values { c.close() }
             st.connections.removeAll()
             st.lazyFactories.removeAll()
-            st.queryListener = nil
         }
+        queryListener.clear()
     }
 
     @discardableResult
@@ -345,11 +345,11 @@ public enum Db {
     }
 
     public static func setQueryListener(_ listener: (@Sendable (SqlQueryLog) -> Void)?) {
-        store.withLock { $0.queryListener = listener }
+        queryListener.current = listener
     }
 
     public static func recordQueryLog(_ log: SqlQueryLog) {
-        store.withLock { $0.queryListener }?(log)
+        queryListener.current?(log)
     }
 
     public static func table(_ tableName: String, connection name: String = "default") -> QueryBuilder {

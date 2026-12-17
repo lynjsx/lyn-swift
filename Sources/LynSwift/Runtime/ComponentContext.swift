@@ -310,6 +310,9 @@ public enum ComponentRegistry {
     private struct Store {
         var entries: [String: Entry] = [:]
         var debugFlag: Bool = false
+    }
+    /// What the page being rendered has used so far
+    private struct Session {
         var idCounter: Int = 0
         var idPrefix: String = "pe-"
         var usedScripts: [String] = []
@@ -319,9 +322,11 @@ public enum ComponentRegistry {
     }
 
     private static let store = Locked(Store())
+    private static let session = PerRequest(Session())
 
     public static func reset() {
         store.withLock { $0 = Store() }
+        session.clear()
     }
 
     public static func configure(debug: Bool) {
@@ -334,7 +339,7 @@ public enum ComponentRegistry {
     }
 
     public static func beginRenderSession(prefix: String? = nil) {
-        store.withLock { st in
+        session.withLock { st in
             st.idCounter = 0
             st.idPrefix = prefix ?? "pe-\(LynCrypto.randomHex(3))-"
             st.usedScripts.removeAll()
@@ -378,7 +383,7 @@ public enum ComponentRegistry {
                 return perm.fallback
             }
         }
-        let id = store.withLock { st -> String in
+        let id = session.withLock { st -> String in
             let next = "\(st.idPrefix)\(st.idCounter)"
             st.idCounter += 1
             return next
@@ -390,7 +395,7 @@ public enum ComponentRegistry {
 
         if !plain && (ctx.isInteractive || entry.isInteractive) {
             let debugMode = isDebug()
-            store.withLock { st in
+            session.withLock { st in
                 st.hadInteractive = true
                 if !ctx.liveEntries.isEmpty { st.hadLive = true }
                 if !st.usedComponents.contains(entry.name) {
@@ -405,7 +410,7 @@ public enum ComponentRegistry {
 
     public static func collectRenderedAssets() -> (script: String, hasInteractive: Bool, hasLive: Bool) {
         let debugMode = isDebug()
-        return store.withLock { st in
+        return session.withLock { st in
             var fullScript = st.usedScripts.joined(separator: "\n")
             if debugMode && st.hadInteractive {
                 fullScript += "\nwindow.__lyn&&(window.__lyn.islands=()=>Array.from(document.querySelectorAll('[data-pe-id]')).map(el=>({id:el.getAttribute('data-pe-id'),component:el.getAttribute('data-pe-comp'),element:el})));"

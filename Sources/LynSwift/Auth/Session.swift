@@ -18,15 +18,16 @@ public enum Session {
 
     private struct Store {
         var sessions: [String: Record] = [:]
-        var activeId: String?
         var secureCookieOverride: Bool?
-        var pendingCookie: Cookie?
     }
 
     private static let store = Locked(Store())
+    /// This request's session, and the cookie its response sets
+    private static let mine = PerRequest<(activeId: String?, pendingCookie: Cookie?)>((nil, nil))
 
     public static func reset() {
         store.withLock { $0 = Store() }
+        mine.clear()
     }
 
     public static func configureSecureCookie(_ secure: Bool?) {
@@ -57,8 +58,8 @@ public enum Session {
             if let sid = incomingId, var rec = st.sessions[sid], rec.expiresAt > now {
                 rec.expiresAt = now + Double(defaultTtlSeconds)
                 st.sessions[sid] = rec
-                st.activeId = sid
-                st.pendingCookie = nil
+                mine.current.activeId = sid
+                mine.current.pendingCookie = nil
                 return sid
             }
             let newId = LynCrypto.randomHex(32)
@@ -70,8 +71,8 @@ public enum Session {
                 expiresAt: now + Double(defaultTtlSeconds)
             )
             st.sessions[newId] = rec
-            st.activeId = newId
-            st.pendingCookie = Cookie(
+            mine.current.activeId = newId
+            mine.current.pendingCookie = Cookie(
                 name: cookieName,
                 value: newId,
                 path: "/",
@@ -88,7 +89,7 @@ public enum Session {
         let now = Date().timeIntervalSince1970
         let secure = isSecureCookie()
         return store.withLock { st in
-            if let id = st.activeId, let rec = st.sessions[id], rec.expiresAt > now {
+            if let id = mine.current.activeId, let rec = st.sessions[id], rec.expiresAt > now {
                 return id
             }
             let newId = LynCrypto.randomHex(32)
@@ -99,8 +100,8 @@ public enum Session {
                 csrfToken: LynCrypto.randomHex(32),
                 expiresAt: now + Double(defaultTtlSeconds)
             )
-            st.activeId = newId
-            st.pendingCookie = Cookie(
+            mine.current.activeId = newId
+            mine.current.pendingCookie = Cookie(
                 name: cookieName,
                 value: newId,
                 path: "/",
@@ -170,8 +171,8 @@ public enum Session {
                 csrfToken: LynCrypto.randomHex(32),
                 expiresAt: now + Double(defaultTtlSeconds)
             )
-            st.activeId = newId
-            st.pendingCookie = Cookie(
+            mine.current.activeId = newId
+            mine.current.pendingCookie = Cookie(
                 name: cookieName,
                 value: newId,
                 path: "/",
@@ -188,11 +189,11 @@ public enum Session {
     public static func invalidate(request: Request? = nil) {
         let secure = isSecureCookie(for: request)
         store.withLock { st in
-            if let oldId = st.activeId {
+            if let oldId = mine.current.activeId {
                 st.sessions.removeValue(forKey: oldId)
             }
-            st.activeId = nil
-            st.pendingCookie = Cookie(
+            mine.current.activeId = nil
+            mine.current.pendingCookie = Cookie(
                 name: cookieName,
                 value: "",
                 path: "/",
@@ -206,11 +207,11 @@ public enum Session {
 
     /// Attaches any pending `Set-Cookie` header to an outgoing response.
     public static func applyPendingCookie(to response: Response) -> Response {
-        guard let cookie = store.withLock({ st -> Cookie? in
-            let c = st.pendingCookie
-            st.pendingCookie = nil
+        guard let cookie = { () -> Cookie? in
+            let c = mine.current.pendingCookie
+            mine.current.pendingCookie = nil
             return c
-        }) else {
+        }() else {
             return response
         }
         return response.withCookie(cookie)

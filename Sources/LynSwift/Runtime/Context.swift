@@ -30,6 +30,9 @@ public enum Context {
     }
 
     private static let state = Locked(State())
+    /// What this request set or computed: one visitor's values are not the next one's
+    private static let mine = PerRequest<[String: LynValue]>([:])
+    static func clearRequest() { mine.clear() }
 
     public static func strict(_ enabled: Bool) {
         state.withLock { $0.strictMode = enabled }
@@ -48,7 +51,7 @@ public enum Context {
         readonly: Bool = false
     ) {
         state.withLock { st in
-            st.values[key] = value
+            if RequestScope.isActive { mine.current[key] = value } else { st.values[key] = value }
             st.policies[key] = Policy(serverOnly: serverOnly, allow: allow, guardFn: guardFn, readonly: readonly)
         }
     }
@@ -68,7 +71,7 @@ public enum Context {
     }
 
     public static func has(_ key: String) -> Bool {
-        state.withLock { $0.values[key] != nil || $0.resolvers[key] != nil }
+        mine.current[key] != nil || state.withLock { $0.values[key] != nil || $0.resolvers[key] != nil }
     }
 
     public static func isReadonly(_ key: String) -> Bool {
@@ -86,7 +89,7 @@ public enum Context {
 
     public static func assertAccess(_ key: String, component: String = "", forBrowser: Bool = false) throws {
         let (policy, knownKeys, strictMode, exists) = state.withLock { st in
-            (st.policies[key], Array(Set(st.values.keys).union(st.resolvers.keys)).sorted(), st.strictMode, st.values[key] != nil || st.resolvers[key] != nil)
+            (st.policies[key], Array(Set(st.values.keys).union(st.resolvers.keys)).sorted(), st.strictMode, st.values[key] != nil || st.resolvers[key] != nil || mine.current[key] != nil)
         }
         if strictMode && !exists {
             var hint = ""
@@ -128,17 +131,19 @@ public enum Context {
 
     private static func resolve(_ key: String, defaultValue: LynValue, component: String, forBrowser: Bool) throws -> LynValue {
         try assertAccess(key, component: component, forBrowser: forBrowser)
+        if let v = mine.current[key] { return v }
         let (existing, resolver) = state.withLock { ($0.values[key], $0.resolvers[key]) }
         if let existing { return existing }
         if let resolver {
             let computed = try resolver()
-            state.withLock { $0.values[key] = computed }
+            if RequestScope.isActive { mine.current[key] = computed } else { state.withLock { $0.values[key] = computed } }
             return computed
         }
         return defaultValue
     }
 
     public static func forget(_ key: String) {
+        mine.current[key] = nil
         state.withLock { st in
             st.values.removeValue(forKey: key)
             st.resolvers.removeValue(forKey: key)
@@ -148,11 +153,13 @@ public enum Context {
 
     /// Clears per-request values while keeping `define()` resolvers and policies.
     public static func reset() {
+        mine.clear()
         state.withLock { $0.values.removeAll() }
     }
 
     /// Clears everything including definitions and strict mode (for tests).
     public static func resetAll() {
+        mine.clear()
         state.withLock { $0 = State() }
     }
 
@@ -160,7 +167,7 @@ public enum Context {
     public static func snapshot() -> [String: LynValue] {
         state.withLock { st in
             var out: [String: LynValue] = [:]
-            for (k, v) in st.values {
+            for (k, v) in st.values.merging(mine.current, uniquingKeysWith: { $1 }) {
                 if st.policies[k]?.serverOnly == true { continue }
                 out[k] = v
             }

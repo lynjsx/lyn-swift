@@ -241,11 +241,10 @@ public enum Live {
         var rules: [ChannelRule] = []
         var watchedTables: Set<String> = []
         var transport: any LiveTransportProtocol = DefaultLiveTransport()
-        var trackingReads: Bool = false
-        var trackedChannels: [String] = []
     }
 
     private static let state = Locked(State())
+    private static let reads = PerRequest<(tracking: Bool, channels: [String])>((false, []))
 
     public static func reset() {
         state.withLock { $0 = State() }
@@ -331,24 +330,20 @@ public enum Live {
 
     /// Tracks queried DB tables & row IDs during SSR for zero-channel `live(list_orders())`.
     public static func trackReads<T>(_ body: () throws -> T) throws -> (T, [String]) {
-        state.withLock { st in
-            st.trackingReads = true
-            st.trackedChannels = []
-        }
-        defer { state.withLock { $0.trackingReads = false } }
+        let outer = reads.current
+        reads.current = (true, [])
+        defer { reads.current = outer }
         let value = try body()
-        let channels = state.withLock { Array(Set($0.trackedChannels)).sorted() }
+        let channels = Array(Set(reads.current.channels)).sorted()
         return (value, channels)
     }
 
     public static func recordTableRead(table: String, rowId: String?) {
-        state.withLock { st in
-            guard st.trackingReads else { return }
-            if let rid = rowId, !rid.isEmpty {
-                st.trackedChannels.append("\(table):\(rid)")
-            } else {
-                st.trackedChannels.append(table)
-            }
+        guard reads.current.tracking else { return }
+        if let rid = rowId, !rid.isEmpty {
+            reads.current.channels.append("\(table):\(rid)")
+        } else {
+            reads.current.channels.append(table)
         }
     }
 

@@ -259,12 +259,6 @@
       }
       return (Object.is(n, -0) ? '-' : '') + (Math.abs(n) >= 1e21 ? BigInt(n).toString() + (d ? '.' + '0'.repeat(d) : '') : n.toFixed(d));
     },
-    swNumber(n, decimals) {
-      const d = Math.max(0, Math.min(20, decimals));
-      const [whole, part] = php.swFixed(n, d).split('.');
-      const out = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-      return part === undefined ? out : out + '.' + part;
-    },
     swFormat(format, ...args) {
       let i = 0;
       return format.replace(/%(?:%|(0?)(\d*)(?:\.(\d+))?l?([dfxX@]))/g, (m, zero, width, digits, kind) => {
@@ -547,12 +541,11 @@
       return toStr(s).padEnd(Math.max(0, Math.trunc(toNum(width))), toStr(ch) || ' ');
     },
     formatNumber(n, decimals = 0, decSep = '.', thousandsSep = ',') {
-      const num = toNum(n);
+      if (typeof n === 'number' && !Number.isFinite(n)) return php.swDouble(n);
       const d = Math.max(0, Math.min(20, Math.trunc(toNum(decimals))));
-      const fixed = num.toFixed(d);
-      const parts = fixed.split('.');
-      parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
-      return parts.length > 1 ? parts[0] + decSep + parts[1] : parts[0];
+      const [whole, part] = php.swFixed(toNum(n), d).split('.');
+      const out = whole.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
+      return part === undefined ? out : out + decSep + part;
     },
     number_format(n, decimals = 0, decSep = '.', thousandsSep = ',') {
       return php.formatNumber(n, decimals, decSep, thousandsSep);

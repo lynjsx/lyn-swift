@@ -50,7 +50,7 @@ extension ComponentCompiler {
     private func article(_ t: Type) -> String {
         switch t {
         case .event, .target: return t.name
-        case .unknown: return "of a type the compiler doesn't know"
+        case _ where !t.isKnown: return "of a type the compiler doesn't know"
         case .null: return "nil"
         default: return ("AEIO".contains(t.name.first ?? "x") ? "an " : "a ") + t.name
         }
@@ -171,7 +171,7 @@ extension ComponentCompiler {
     private func fromServer(_ e: Ex, _ cx: Cx) throws -> Code? {
         if e.r.isEmpty { return nil }
         switch e.k {
-        case .int, .double, .bool, .null, .closure, .dot, .array, .dict, .paren: return nil
+        case .int, .double, .bool, .null, .closure, .dot, .array, .dict, .paren, .jsx: return nil
         case .string(let parts) where parts.allSatisfy({ if case .text = $0 { return true } else { return false } }): return nil
         case .id(let n):
             if cx.env[n] != nil || (cx.handler && Self.browserGlobals.contains(n)) { return nil }
@@ -179,7 +179,7 @@ extension ComponentCompiler {
             if cx.handler, case .id(let n) = root(b).k, cx.env[n] == nil, Self.browserGlobals.contains(n) { return nil }
         default: break
         }
-        guard reads(e, cx.env).isStatic, !Reads.names(e).isEmpty || !isTotal(e) else { return nil }
+        guard reads(e, cx.env).isStatic, !Reads.names(e).isEmpty || !isTotal(e), !isMarkup(e, cx.env) else { return nil }
         if cx.handler, case .call(let f, _) = e.k {
             // Calls in handlers happen then
             if case .id(let n) = f.k, symbols.functions[n] != nil || ["print", "navigate"].contains(n) { return nil }
@@ -574,7 +574,7 @@ extension ComponentCompiler {
             let t = all.contains { $0.type == .double } ? Type.double : all[0].type
             if t == .string && dry == 0 { throw notTranslated(e, cx) }
             for i in all.indices { all[i].js = try converted(all[i], to: t, args[i].value, "the other argument") }
-            return Code("Math.\(n)(\(all.map(\.js).joined(separator: ",")))", t, literal: all.allSatisfy(\.literal))
+            return Code(sw(n, all.map(\.js).joined(separator: ",")), t, literal: all.allSatisfy(\.literal))
         case "abs":
             let c = try arg(0)
             if !c.type.isNumber && dry == 0 { throw error("abs() needs a number", e.r.lowerBound) }
@@ -612,7 +612,7 @@ extension ComponentCompiler {
         case "formatNumber":
             let c = try arg(0)
             if !c.type.isNumber && dry == 0 { throw error("formatNumber() needs a number", e.r.lowerBound) }
-            return Code(sw("swNumber", c.js, args.count > 1 ? try arg(1).js : "0"), .string)
+            return Code(sw("formatNumber", c.js, args.count > 1 ? try arg(1).js : "0"), .string)
         case "floor", "ceil", "sqrt": return Code("Math.\(n)(\(try number(0)))", .double)
         case "round": return Code(sw("swRound", try number(0)), .double)
         case "pow": return Code("Math.pow(\(try number(0)),\(try number(1)))", .double)

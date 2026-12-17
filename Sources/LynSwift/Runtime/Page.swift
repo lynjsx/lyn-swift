@@ -69,7 +69,7 @@ public enum Page {
         public var routeLookup: (@Sendable (String, [String: LynValue]) -> String?)?
     }
 
-    private static let store = Locked(PageState())
+    private static let store = PerRequest(PageState())
 
     public static func beginRequest(path: String, host: String?, routeLookup: (@Sendable (String, [String: LynValue]) -> String?)? = nil) {
         store.withLock {

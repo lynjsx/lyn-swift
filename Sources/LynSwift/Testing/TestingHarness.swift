@@ -159,11 +159,13 @@ public final class AppTester: @unchecked Sendable {
         for (k, v) in headers { merged[k] = v }
 
         let prevUser = Auth.user()
-        if let u = actingUser { Auth.setPropagatedUser(u) }
         defer { Auth.setPropagatedUser(prevUser) }
 
         let req = Request(method: method, uri: uri, headers: merged, body: body, remoteAddr: remoteAddr)
-        let res = app.handle(req)
+        let res = RequestScope.run {
+            if let u = actingUser { Auth.setPropagatedUser(u) }
+            return app.handle(req)
+        }
 
         // Persist Set-Cookie values across requests in the same tester session
         for sc in res.allHeaders("Set-Cookie") {

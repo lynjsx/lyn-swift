@@ -75,18 +75,17 @@ public enum SourceMapGenerator {
         sourceFile: String,
         originalSource: String,
         generatedJs: String,
-        redactServerFunctions: [CompiledFunction]
+        components: [CompiledFunction]
     ) -> String {
-        // Redact server function bodies in sourcesContent so backend secrets/SQL never leak to browser DevTools
-        var lines = originalSource.components(separatedBy: "\n")
-        for fn in redactServerFunctions {
-            let startIdx = max(0, fn.sourceLine - 1)
-            let bodyLineCount = max(1, fn.bodySource.components(separatedBy: "\n").count + 1)
-            let endIdx = min(lines.count, startIdx + bodyLineCount)
-            for idx in startIdx..<endIdx {
-                lines[idx] = String(repeating: " ", count: lines[idx].count)
-            }
+        // Only components are the browser's: server functions, constants and types stay out of its developer tools
+        let source = originalSource.replacingOccurrences(of: "\r\n", with: "\n")
+        var lines = source.components(separatedBy: "\n")
+        var shown = Set<Int>()
+        for f in components {
+            let first = f.sourceLine
+            shown.formUnion(first...(first + f.bodySource.components(separatedBy: "\n").count))
         }
+        for i in lines.indices where !shown.contains(i + 1) { lines[i] = "" }
         let redacted = lines.joined(separator: "\n")
         let mapObj = OrderedMap([
             ("version", .int(3)),
@@ -160,7 +159,7 @@ public enum FileCompiler {
         let components = functions.filter(\.isComponent)
         let servers = functions.filter { !$0.isComponent }
         let js = components.map(\.minifiedJs).filter { !$0.isEmpty }.joined(separator: "\n")
-        let map = SourceMapGenerator.generate(sourceFile: filePath, originalSource: source, generatedJs: js, redactServerFunctions: servers)
+        let map = SourceMapGenerator.generate(sourceFile: filePath, originalSource: source, generatedJs: js, components: components)
         let debug = js.isEmpty ? "" : js + SourceMapGenerator.inlineComment(sourceFile: filePath, sourceMapJson: map)
         return CompiledFile(
             filePath: filePath, moduleName: moduleName, swiftCode: swift, jsCode: js, debugJsCode: debug, sourceMapJson: map,

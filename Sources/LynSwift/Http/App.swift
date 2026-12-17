@@ -107,6 +107,10 @@ public final class LynApp: @unchecked Sendable {
 
     /// Dispatches a single HTTP `Request` through the complete Lyn-Swift lifecycle.
     public func handle(_ request: Request) -> Response {
+        RequestScope.run { handleInScope(request) }
+    }
+
+    private func handleInScope(_ request: Request) -> Response {
         let start = Date()
         Mesh.bootFromEnvIfNeeded()
         _ = Session.start(from: request)
