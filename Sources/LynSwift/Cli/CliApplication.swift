@@ -297,70 +297,26 @@ public enum CliApplication {
 
     private static func cmdServe(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
-        let host = flagValue("--host", in: args) ?? "127.0.0.1"
-        let port = UInt16(flagValue("--port", in: args) ?? "8080") ?? 8080
-        let enableAdmin = args.contains("--admin")
-        let noHot = args.contains("--no-hot")
-        if let svc = flagValue("--service", in: args) {
-            Env.set("LYN_SERVICE", svc)
-        }
-
         let project = LynProject(rootDir: dir)
         guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
-        let detectedDemo = DemoBootstrap.detect(projectDir: project.rootDir)
-        if detectedDemo == nil {
-            // The project's own app, compiled
-            var rest = ["--host", host, "--port", flagValue("--port", in: args) ?? "8080"]
-            if let s = flagValue("--service", in: args) { rest += ["--service", s] }
-            rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
-            return try AppBuilder(project: project, release: Env.isProduction()).serve(rest)
-        }
-        _ = try project.refresh(force: true)
-
-        let app = LynApp(project: project)
-        if let demo = detectedDemo {
-            print("  Demo:   \(demo.rawValue) (full SQLite-backed showcase runtime enabled)")
-        }
-        if !Env.isProduction() {
-            if !noHot { _ = try app.hot() }
-            _ = try app.enableStudio()
-        }
-        if enableAdmin {
-            _ = try app.enableAdmin(AdminPanelConfig(requireLogin: Env.isProduction()))
-        }
-
-        print("Lyn-Swift serving \(project.rootDir) at http://\(host):\(port)")
-        if app.studio != nil { print("  Studio: http://\(host):\(port)\(Studio.prefix)") }
-        if app.adminPanel != nil { print("  Admin:  http://\(host):\(port)\(AdminPanel.defaultPrefix)") }
-        _ = try app.serve(host: host, port: port, blocking: true)
-        return 0
+        var rest = ["--host", flagValue("--host", in: args) ?? "127.0.0.1", "--port", flagValue("--port", in: args) ?? "8080"]
+        if let s = flagValue("--service", in: args) { rest += ["--service", s] }
+        rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
+        return try AppBuilder(project: project, release: Env.isProduction()).serve(rest)
     }
 
     private static func cmdBuild(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
         let outDir = flagValue("--out", in: args) ?? (dir as NSString).appendingPathComponent("dist")
         let project = LynProject(rootDir: dir)
-        if DemoBootstrap.detect(projectDir: project.rootDir) == nil {
-            print("Building \(project.rootDir) (optimized: this takes a minute or two the first time)")
-            let exe = try AppBuilder(project: project, release: true).build()
-            try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
-            let dest = (outDir as NSString).appendingPathComponent("app")
-            try? FileManager.default.removeItem(atPath: dest)
-            try FileManager.default.copyItem(atPath: exe, toPath: dest)
-            print("Built \(dest). Run it in the project's folder, or with --dir: LYN_ENV=production \(dest) --port 8080")
-            return 0
-        }
-        // A showcase app, whose code is in this CLI: its first page
-        _ = try project.refresh(force: true)
+        guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
+        print("Building \(project.rootDir) (optimized: this takes a minute or two the first time)")
+        let exe = try AppBuilder(project: project, release: true).build()
         try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
-
-        let app = LynApp(project: project)
-        let html = app.handle(Request(method: "GET", uri: "/")).bodyString
-        try html.write(toFile: (outDir as NSString).appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
-        if let lynJs = BrowserRuntime.source(for: "lyn") {
-            try lynJs.write(toFile: (outDir as NSString).appendingPathComponent("lyn.js"), atomically: true, encoding: .utf8)
-        }
-        print("Built static bundle into \(outDir)")
+        let dest = (outDir as NSString).appendingPathComponent("app")
+        try? FileManager.default.removeItem(atPath: dest)
+        try FileManager.default.copyItem(atPath: exe, toPath: dest)
+        print("Built \(dest). Run it in the project's folder, or with --dir: LYN_ENV=production \(dest) --port 8080")
         return 0
     }
 

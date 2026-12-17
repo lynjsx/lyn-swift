@@ -70,14 +70,14 @@ cd my-app
 ../bin/lyns build
 ```
 
-Run any of the 4 standard full-stack showcase apps immediately (their Swift is part of the `lyns` program, so they start without a build):
+Four example apps show it at work. They are apps like yours, compiled when you serve them (the first start takes a minute or two):
 
-| Showcase App | Command | Highlights |
+| App | Command | Highlights |
 | --- | --- | --- |
-| **Koto Tea & Craft** (`examples/site`) | `./bin/lyns serve examples/site --admin --port 8080` | Multi-page storefront, 0-byte-JS About page, Cart RPC, Custom 404, Store KPIs Admin |
-| **SprintFlow** (`examples/kanban`) | `./bin/lyns serve examples/kanban --admin --port 8080` | HTML5 Drag-and-Drop Kanban, `call()` upload `$progress`, `@Service("analytics")`, CSV Import Admin, RBAC |
-| **ShiftGrid** (`examples/roster`) | `./bin/lyns serve examples/roster --admin --port 8080` | Hospital Shift Roster, unit filters, open-shift claiming, 0-byte-JS Staff Directory |
-| **BayaniCoop** (`examples/coop`) | `./bin/lyns serve examples/coop --admin --port 8080` | Credit & savings cooperative portal, CBU deposits, Loan calculator, RBAC Approvals Queue |
+| **Tea shop** (`examples/site`) | `./bin/lyns serve examples/site` | Pages with typed parameters, a cart in shared `context()`, an About page with no JavaScript |
+| **SprintFlow** (`examples/kanban`) | `./bin/lyns serve examples/kanban` | Drag-and-drop board, uploads with progress, jobs, schedules, mail, roles, 13 admin panels |
+| **ShiftGrid** (`examples/roster`) | `./bin/lyns serve examples/roster` | A shift roster with its rules, open shifts, swaps and time off, payroll export |
+| **BayaniCoop** (`examples/coop`) | `./bin/lyns serve examples/coop` | A savings and loans cooperative: accounts, approvals by role, store, raffles, REST and CSV |
 
 ---
 
