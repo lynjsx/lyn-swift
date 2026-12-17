@@ -161,9 +161,14 @@ public final class AppBuilder {
         let plain = output.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
         var out: [CompileError] = []
         for l in plain.split(separator: "\n") {
-            guard let m = l.firstMatch(of: /^(.+?):(\d+):(\d+): error: (.+)$/), let line = Int(m.2) else { continue }
-            let message = String(m.4).replacingOccurrences(of: "\u{1B}.*", with: "", options: .regularExpression)
-            let e = CompileError(message, file: String(m.1), line: line, column: 1)
+            // `file:5:1: error: text` or, from newer tools, `error: file:5:1 text`
+            let (file, at, text): (Substring, Substring, Substring)
+            if let m = l.firstMatch(of: /^(.+?):(\d+):(\d+): error: (.+)$/) { (file, at, text) = (m.1, m.2, m.4) }
+            else if let m = l.firstMatch(of: /^error: (\/.+?):(\d+):(\d+):? (.+)$/), !m.4.contains("FixIt(") || m.4.contains(": FixIt(") { (file, at, text) = (m.1, m.2, m.4.firstRange(of: ": FixIt(").map { m.4[..<$0.lowerBound] } ?? m.4) }
+            else { continue }
+            guard let line = Int(at) else { continue }
+            let message = String(text).replacingOccurrences(of: "\u{1B}.*", with: "", options: .regularExpression)
+            let e = CompileError(message, file: String(file), line: line, column: 1)
             if !out.contains(where: { $0.file == e.file && $0.line == e.line && $0.message == e.message }) { out.append(e) }
         }
         return out
