@@ -411,7 +411,7 @@ In `catch`, `error.localizedDescription` is:
 Status and data aren't available in a handler. If the page must tell cases apart, return a value that says so:
 see [Form with errors per field](snippets.md#form-with-errors-per-field). An error that isn't caught goes to the browser's console.
 
-The server doesn't log errors. To see them, see [Logging errors](auth-and-middleware.md#logging-errors).
+Unexpected errors are in the terminal or the log of the app: see [Logging errors](auth-and-middleware.md#logging-errors).
 
 ## Requests with call()
 

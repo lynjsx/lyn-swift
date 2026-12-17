@@ -325,4 +325,115 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(try lyns("ui:export", "ui/components/Card.lyns", "--out=card.json").status, 0)
         XCTAssertTrue(files.fileExists(atPath: "card.json"))
     }
+
+    // MARK: Access Control in the console
+
+    private func console(_ config: AdminPanelConfig = AdminPanelConfig()) throws -> (as: ([String: LynValue]) -> AppTester, call: (AppTester, String, String, LynValue) -> TestResponse) {
+        let app = LynApp()
+        try app.enableAdmin(config)
+        let h = [AdminPanel.headerName: "1"]
+        return (as: { user in
+            let t = AppTester(app)
+            app.routes.addEndpoint(EndpointRoute(method: "POST", pattern: "/sign-in", name: "sign_in") { r, args in
+                Auth.login(args, request: r); Session.put(AdminPanel.sessionAuthKey, .object(args)); return Response.text("in")
+            })
+            _ = t.postJson("/sign-in", .object(user))
+            return t
+        }, call: { t, method, path, body in t.request(method: method, uri: "/_lyn/admin/api/" + path, headers: h.merging(["Content-Type": "application/json"]) { $1 }, body: method == "GET" ? Data() : body.toJSONData()) })
+    }
+
+    /// Getting into the console is one thing, deciding who may do what another: nobody hands out what they don't hold.
+    func testNobodyGivesThemselvesPermissions() throws {
+        try Db.connect("sqlite::memory:")
+        let support = try Permissions.createRole(name: "Support", permissions: ["support.console", "orders.view"])
+        let manager = try Permissions.createRole(name: "Manager", permissions: ["support.console", "admin.rbac", "orders.*"])
+        let boss = try Permissions.createRole(name: "Boss", permissions: ["*"])
+        let bosses = try Permissions.createUserGroup(name: "Bosses", roleIds: [boss.id], memberIds: ["1"])
+        let c = try console(AdminPanelConfig(ability: "support.console"))
+        let ann = c.as(["id": 7, "role": "support"]), max = c.as(["id": 8, "role": "manager"]), root = c.as(["id": 1, "role": "boss"]), admin = c.as(["id": 9, "role": "admin", "permissions": ["support.console"]])
+        // In the console, and no more
+        XCTAssertEqual(c.call(ann, "GET", "schema", nil).status, 200)
+        XCTAssertEqual(try c.call(ann, "GET", "schema", nil).json()["rbac"], false)
+        for (method, path, body) in [
+            ("GET", "rbac", nil), ("GET", "rbac/inspect?userId=1", nil), ("POST", "rbac/roles", ["name": "Mine", "permissions": ["*"]]), ("POST", "rbac/roles", ["id": .int(Int64(support.id)), "name": "Support", "permissions": ["*"]]),
+            ("POST", "rbac/roles", ["name": "Empty", "permissions": []]), ("POST", "rbac/groups", ["name": "G", "roleIds": [.int(Int64(boss.id))], "memberIds": ["7"]]), ("DELETE", "rbac/roles", ["id": .int(Int64(boss.id))]), ("POST", "rbac/permissions", ["key": "x.y"])
+        ] as [(String, String, LynValue)] { XCTAssertEqual(c.call(ann, method, path, body).status, 403, "\(method) \(path)") }
+        XCTAssertEqual(Set(Permissions.allRoles().map(\.name)), ["Support", "Manager", "Boss"])
+        XCTAssertFalse(Permissions.allowed("orders.delete", user: ["id": 7, "role": "support"]))
+        // admin.rbac: within what they hold themselves
+        XCTAssertEqual(c.call(max, "GET", "rbac", nil).status, 200)
+        XCTAssertEqual(c.call(max, "POST", "rbac/roles", ["name": "Clerk", "permissions": ["orders.view", "orders.edit"]]).status, 200)
+        for (path, body) in [
+            ("rbac/roles", ["name": "All", "permissions": ["*"]]), ("rbac/roles", ["name": "Or", "permissions": ["orders.view|billing.pay"]]), ("rbac/roles", ["id": .int(Int64(manager.id)), "name": "Manager", "permissions": ["admin.rbac", "billing.*"]]),
+            ("rbac/roles", ["id": .int(Int64(boss.id)), "name": "Boss", "permissions": []]), ("rbac/groups", ["name": "Us", "roleIds": [.int(Int64(boss.id))], "memberIds": ["8"]]), ("rbac/groups", ["id": .int(Int64(bosses.id)), "name": "Bosses", "roleIds": [], "memberIds": ["8"]])
+        ] as [(String, LynValue)] { XCTAssertEqual(c.call(max, "POST", path, body).status, 403, "\(body)") }
+        // A name that is taken isn't a way in either
+        XCTAssertEqual(c.call(max, "POST", "rbac/roles", ["name": "Boss", "permissions": ["orders.view"]]).status, 422)
+        XCTAssertEqual(c.call(max, "POST", "rbac/groups", ["name": "Bosses", "roleIds": [], "memberIds": ["8"]]).status, 422)
+        for path in ["rbac/roles", "rbac/groups"] { XCTAssertEqual(c.call(max, "DELETE", path, ["id": .int(Int64(path == "rbac/roles" ? boss.id : bosses.id))]).status, 403, path) }
+        XCTAssertEqual(Permissions.allRoles().first { $0.id == boss.id }?.permissions, ["*"])
+        XCTAssertEqual(Permissions.allGroups().first?.memberIds, ["1"])
+        // Full access: everything, and an admin's role
+        XCTAssertEqual(c.call(root, "POST", "rbac/roles", ["name": "Second boss", "permissions": ["*"]]).status, 200)
+        XCTAssertEqual(c.call(admin, "POST", "rbac/groups", ["name": "Staff", "roleIds": [.int(Int64(boss.id))], "memberIds": []]).status, 200)
+        XCTAssertEqual(c.call(admin, "GET", "rbac/roles", nil).status, 405)
+    }
+
+    func testTheInspectorShowsWhoSomebodyIsAndNoMore() throws {
+        try Db.connect("sqlite::memory:")
+        try Db.connection().executeScript("CREATE TABLE users (id INTEGER, name TEXT, email TEXT, password TEXT, role TEXT, api_token TEXT); INSERT INTO users VALUES (5, 'Ann', 'ann@example.com', 'hash', 'member', 'S3CRET');")
+        let c = try console()
+        let r = c.call(c.as(["id": 1, "role": "admin"]), "GET", "rbac/inspect?userId=5", nil)
+        XCTAssertEqual(try r.json()["user"]?["email"], "ann@example.com")
+        XCTAssertFalse(r.body.contains("S3CRET"))
+    }
+
+    /// Behind a web server each visitor has a counter of their own, which a header of theirs doesn't change.
+    func testSignInsAreCountedByVisitor() throws {
+        let app = LynApp()
+        Env.set("LYN_ADMIN_PASSWORD", "right")
+        try app.enableAdmin()
+        func signIn(_ password: String, _ forwarded: String) -> Int {
+            AppTester(app).fromIp("10.0.0.1").postJson("/_lyn/admin/api/login", ["username": "admin", "password": .string(password)], headers: [AdminPanel.headerName: "1", "X-Forwarded-For": forwarded]).status
+        }
+        Request.trustProxies(["10.0.0.0/8"])
+        for i in 0..<10 { XCTAssertEqual(signIn("wrong", "1.2.3.\(i), 203.0.113.9"), 401) }
+        XCTAssertEqual(signIn("right", "203.0.113.9"), 429)
+        XCTAssertEqual(signIn("right", "203.0.113.10"), 200, "somebody else")
+        // Without trust the header says nothing
+        Request.resetTrustedProxies()
+        for i in 0..<10 { XCTAssertEqual(signIn("wrong", "1.2.3.\(i)"), 401) }
+        XCTAssertEqual(signIn("right", "1.2.3.99"), 429)
+    }
+
+    // MARK: What visitors are told
+
+    func testInternalErrorsStayInside() throws {
+        try Db.connect("sqlite::memory:")
+        let logged = Locked<[String]>([])
+        ErrorLog.use { e, place in logged.withLock { $0.append("\(place): \(e.localizedDescription)") } }
+        defer { ErrorLog.use(nil) }
+        let app = LynApp()
+        let fail: @Sendable () throws -> LynValue = { .array(try Db.table("secret_table").get().map { .object($0) }) }
+        ServerRegistry.register(ServerRegistry.Entry(name: "f") { _, _ in try fail() })
+        app.routes.addEndpoint(EndpointRoute(pattern: "/api/f", name: "e") { _, _ in Response.json(try fail()) })
+        ComponentRegistry.register(ComponentRegistry.Entry(name: "P", renderer: { _, _ in "\(try fail())" }))
+        app.routes.addPage(PageRoute(pattern: "/p", componentName: "P"))
+        struct Broken: MiddlewareProtocol { func handle(_ r: Request, next: @escaping @Sendable (Request) throws -> Response) throws -> Response { r.path == "/m" ? Response.json(.array(try Db.table("secret_table").get().map { .object($0) })) : try next(r) } }
+        app.use(Broken())
+        Admin.register("i") { _, _ in try fail() }
+        Admin.registerCompiled(id: "f", spec: AdminSpec(title: "f"), params: [], attributes: HandlerAttributes())
+        Env.set("LYN_ADMIN_PASSWORD", "pw")
+        Env.set("LYN_ENV", "production")
+        Env.set("SESSION_SECURE_COOKIE", "false")
+        try app.enableAdmin()
+        let t = AppTester(app), h = [AdminPanel.headerName: "1"]
+        try t.postJson("/_lyn/admin/api/login", ["username": "admin", "password": "pw"], headers: h).assertOk()
+        let answers = [t.rpc("f"), t.get("/api/f"), t.get("/p"), t.get("/m"), t.postJson("/_lyn/admin/api/invoke", ["id": "i"], headers: h), t.postJson("/_lyn/admin/api/invoke", ["id": "f"], headers: h)]
+        for (i, a) in answers.enumerated() where i != 0 || a.status != 404 {
+            XCTAssertEqual(a.status, 500, "\(i)")
+            XCTAssertFalse(a.body.contains("secret_table") || a.body.contains("SQL"), a.body)
+        }
+        XCTAssertEqual(logged.current.filter { $0.contains("secret_table") }.count, answers.filter { $0.status == 500 }.count, "\(logged.current)")
+    }
 }

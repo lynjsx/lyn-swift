@@ -146,7 +146,7 @@ In production the app doesn't start with the console on and none of the first fo
 Other settings: `title`, `prefix: "/back-office"`, `builtInLogin: false` (no sign-in page), and `allowedHosts`, or `LYN_ADMIN_HOSTS`, for the host names it answers to.
 
 Abilities, of the console and of items, are asked of everyone, also of those who sign in with `LYN_ADMIN_PASSWORD`: without the role `Admin` above they see
-`Your account does not hold the required ability 'admin.access'`. Someone who is in may use every item without an `ability`, and manage roles. So they can give themselves any permission.
+`Your account does not hold the required ability 'admin.access'`. Someone who is in may use every item without an `ability`. Roles are [another matter](#who-may-change-roles).
 
 ### Signing in
 
@@ -183,6 +183,17 @@ A Permission Object is a permission key the app knows, with a label and a catego
 
 Roles, groups and who is in them are in tables of the default database, whose names start with `lyn_`. A user also has the role whose slug is their column `role`. The same in code is in
 [Permissions](auth-and-middleware.md#permissions).
+
+### Who may change roles
+
+Getting into the console isn't enough for Access Control, or a support account could give itself every permission.
+
+| | May |
+| --- | --- |
+| An admin: `role` is `admin`, `super`, `superadmin`, `super_admin` or `owner`, or the user holds `*` | Change everything |
+| Whoever the console's `guard` let in without a user, or `authenticate` returned without a role | Change everything |
+| Somebody with the permission `admin.rbac` | Change roles and groups, but only give, take away and edit what they hold themselves |
+| Others | Nothing. The tab isn't there, and the API answers 403 |
 
 What the keys allow is up to your code: `isAllowed("orders.delete")`, `@Permission("orders.delete")`.
 

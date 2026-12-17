@@ -756,7 +756,7 @@ public enum ServerRegistry {
             if let mapped = store.withLock({ $0.exceptionMapper?(error) }) {
                 return InvocationResult(ok: false, status: mapped.status, result: .null, error: mapped.message, data: mapped.data)
             }
-            store.withLock { $0.errorReporter?(error, entry.name) }
+            if let report = store.withLock({ $0.errorReporter }) { report(error, entry.name) } else { ErrorLog.report(error, at: "\(entry.name)()") }
             let msg = isDebug() ? "\(entry.name)(): \(error.localizedDescription)" : "Server function \(entry.name)() failed"
             return InvocationResult(ok: false, status: 500, result: .null, error: msg, data: nil)
         }

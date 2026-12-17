@@ -151,6 +151,7 @@ public final class LynApp: @unchecked Sendable {
             }
         } catch {
             errMsg = error.localizedDescription
+            if !(error is CompileError) { ErrorLog.report(error, at: "\(request.method) \(request.path)") } // (lyns serve printed those)
             if hmr != nil && !Env.isProduction() {
                 response = ErrorPage.render(error: error, project: project, request: request, queries: capturedQueries.current)
             } else {

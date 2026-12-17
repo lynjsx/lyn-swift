@@ -743,7 +743,7 @@ public enum Permissions {
         return "General"
     }
 
-    private static func slugify(_ raw: String) -> String {
+    static func slugify(_ raw: String) -> String {
         let lower = raw.lowercased()
         var out = ""
         var prevDash = false

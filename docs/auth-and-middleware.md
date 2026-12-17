@@ -226,7 +226,6 @@ func bootstrap(_ app: LynApp) throws {
         return try next(request)
     })
     app.use(LogRequests())
-    ServerRegistry.configure(report: { error, name in print("[error] \(name)(): \(error)") })
 }
 ```
 
@@ -258,17 +257,19 @@ On a function called from a handler, `next` gives an empty answer, not the resul
 
 ### Logging errors
 
-Errors aren't logged by themselves. `ServerRegistry.configure(report:)`, as above, gets those of functions that handlers call. An error in a page or an
-endpoint is already an answer with status 500 when a middleware of `app.use` sees it. One with a name sees the error itself:
+Errors that nobody expected, so all but `RpcError` and `ValidationError`, are written to standard error, with the place where they happened. Visitors only read that something went wrong:
 
-```swift
-let logErrors = ClosureMiddleware { request, next in
-    do { return try next(request) } catch { print("[error] \(request.path): \(error)"); throw error }
-}
-Attributes.registerMiddleware("LogErrors", logErrors)
+```text
+[error] notes(): SQL prepare failed: no such table: notes [SQL: SELECT * FROM "notes"]
 ```
 
-Put `@Middleware("LogErrors")` on the layout, and it stands around all its pages.
+To send them elsewhere, say so in the bootstrap file. The function gets pages, endpoints, functions and items of the admin console:
+
+```swift
+ErrorLog.use { error, place in
+    print("[error] \(place): \(error)")
+}
+```
 
 ## Sessions
 

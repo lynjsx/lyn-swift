@@ -284,11 +284,7 @@ public final class AdminPanel: @unchecked Sendable {
             switch action {
             case "schema": return adminResponse(apiSchema())
             case "invoke": return adminResponse(apiInvoke(request))
-            case "rbac": return adminResponse(apiRbacState())
-            case "rbac/permissions": return adminResponse(apiRbacPermissions(request))
-            case "rbac/roles": return adminResponse(apiRbacRoles(request))
-            case "rbac/groups": return adminResponse(apiRbacGroups(request))
-            case "rbac/inspect": return adminResponse(apiRbacInspect(request))
+            case "rbac", "rbac/permissions", "rbac/roles", "rbac/groups", "rbac/inspect": return adminResponse(apiRbac(action, request))
             default: return adminResponse(Response.json(["error": .string("Unknown admin API '\(action)'")], status: 404))
             }
         }
@@ -726,6 +722,7 @@ public final class AdminPanel: @unchecked Sendable {
             "loggedIn": .bool(user != nil),
             "loginAvailable": .bool(config.builtInLogin),
             "user": user.map { .object($0) } ?? .null,
+            "rbac": .bool((try? rbacAccess()) != nil),
             "rbacSummary": .object([
                 ("permissions", .int(Int64(permsCount))),
                 ("roles", .int(Int64(rolesCount))),
@@ -782,11 +779,70 @@ public final class AdminPanel: @unchecked Sendable {
             if let d = err.data { out["data"] = .object(d) }
             return Response.json(out, status: err.status)
         } catch {
-            return Response.json(["error": .string(error.localizedDescription)], status: 500)
+            return Response.json(["error": .string(ErrorLog.text(error, at: "admin item \(item.id)"))], status: 500)
         }
     }
 
     // MARK: - Granular RBAC API (1:1 phpeir schema)
+
+    /// The permission to manage roles, for somebody who is no admin.
+    public static let rbacAbility = "admin.rbac"
+
+    /// What the caller may change in Access Control. Getting into the console isn't enough for it: a support account could
+    /// give itself every permission. Who has no full access can't give, take away or edit what they don't hold themselves.
+    private struct RbacAccess {
+        let user: [String: LynValue]?
+        let full: Bool
+
+        func require(_ permissions: [String]) throws {
+            for key in full ? [] : permissions.flatMap(Permissions.splitKeys) where !Permissions.allowed(key, user: user) {
+                throw RpcError("You don't hold the permission '\(key)' yourself", status: 403)
+            }
+        }
+        func require(role id: Int) throws {
+            if full { return }
+            guard let role = Permissions.allRoles().first(where: { $0.id == id }) else { throw RpcError("There is no role \(id)", status: 403) }
+            try require(role.permissions)
+        }
+        func require(group id: Int) throws {
+            if full { return }
+            guard let group = Permissions.allGroups().first(where: { $0.id == id }) else { throw RpcError("There is no group \(id)", status: 403) }
+            for role in group.roleIds { try require(role: role) }
+        }
+    }
+
+    private func rbacAccess() throws -> RbacAccess {
+        guard let user = currentAdminUser() else {
+            // The app's own guard let in somebody that it doesn't name
+            if config.guardFn != nil { return RbacAccess(user: nil, full: true) }
+            throw RpcError("Unauthenticated", status: 401)
+        }
+        let role = (user["role"]?.stringValue ?? "").lowercased()
+        // `authenticate` vouches for its users when it doesn't tell them apart by role
+        let vouched = config.authenticate != nil && config.ability == nil && config.guardFn == nil && role.isEmpty
+        let full = Self.adminRoles.contains(role) || vouched || Permissions.allowed("*", user: user)
+        guard full || Permissions.allowed(Self.rbacAbility, user: user) else {
+            throw RpcError("Access Control needs an admin's role or the permission '\(Self.rbacAbility)'", status: 403)
+        }
+        return RbacAccess(user: user, full: full)
+    }
+
+    private func apiRbac(_ action: String, _ request: Request) -> Response {
+        do {
+            let access = try rbacAccess()
+            switch action {
+            case "rbac": return apiRbacState()
+            case "rbac/permissions": return try apiRbacPermissions(request, access)
+            case "rbac/roles": return try apiRbacRoles(request, access)
+            case "rbac/groups": return try apiRbacGroups(request, access)
+            default: return apiRbacInspect(request)
+            }
+        } catch let e as RpcError {
+            return Response.json(["ok": .bool(false), "error": .string(e.message)], status: e.status)
+        } catch {
+            return Response.json(["ok": .bool(false), "error": .string(ErrorLog.text(error, at: "admin \(action)"))], status: 500)
+        }
+    }
 
     private func serializeRole(_ r: RoleRecord, groups: [UserGroupRecord]) -> LynValue {
         let gCount = groups.filter { $0.roleIds.contains(r.id) }.count
@@ -861,10 +917,11 @@ public final class AdminPanel: @unchecked Sendable {
         ])
     }
 
-    private func apiRbacPermissions(_ request: Request) -> Response {
-        let body = (try? request.json()) ?? .object([:])
+    private func apiRbacPermissions(_ request: Request, _ access: RbacAccess) throws -> Response {
+        let body = try change(request)
         if request.method == "DELETE" {
             let key = body["key"]?.stringValue ?? request.query["key"] ?? ""
+            try access.require([key])
             Permissions.deleteCustomPermission(key)
             return Response.json(["ok": .bool(true), "deleted": .bool(true)])
         }
@@ -879,61 +936,75 @@ public final class AdminPanel: @unchecked Sendable {
         return Response.json(["ok": .bool(true), "permission": .object([("key", .string(Permissions.normalizeKey(key))), ("label", .string(label)), ("category", .string(category)), ("description", .string(desc))])])
     }
 
-    private func apiRbacRoles(_ request: Request) -> Response {
-        let body = (try? request.json()) ?? .object([:])
+    /// The body of a POST or DELETE: a GET changes nothing.
+    private func change(_ request: Request) throws -> LynValue {
+        guard ["POST", "DELETE"].contains(request.method) else { throw RpcError("Method not allowed", status: 405) }
+        return request.body.isEmpty ? .object([:]) : try request.json()
+    }
+
+    private func id(_ body: LynValue, _ request: Request) throws -> Int {
+        guard let id = body["id"]?.intValue ?? request.query["id"].flatMap(Int.init), id > 0 else { throw RpcError("Missing id", status: 400) }
+        return id
+    }
+
+    private func apiRbacRoles(_ request: Request, _ access: RbacAccess) throws -> Response {
+        let body = try change(request)
         if request.method == "DELETE" {
-            guard let id = body["id"]?.intValue ?? request.query["id"].flatMap(Int.init) else {
-                return Response.json(["ok": .bool(false), "error": .string("Missing role id")], status: 400)
-            }
-            try? Permissions.deleteRole(id: id)
+            let id = try id(body, request)
+            try access.require(role: id)
+            try Permissions.deleteRole(id: id)
             return Response.json(["ok": .bool(true), "deleted": .bool(true)])
         }
         let name = (body["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return Response.json(["ok": .bool(false), "error": .string("Role name is required")], status: 422) }
-        let slug = body["slug"]?.stringValue
+        let slug = body["slug"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         let desc = body["description"]?.stringValue ?? ""
         let perms = body["permissions"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        do {
-            let r: RoleRecord
-            if let id = body["id"]?.intValue, id > 0 {
-                r = try Permissions.updateRole(id: id, name: name, description: desc, permissions: perms, slug: slug)
-            } else {
-                r = try Permissions.createRole(name: name, slug: slug, description: desc, permissions: perms)
-            }
-            return Response.json(["ok": .bool(true), "id": .int(Int64(r.id)), "slug": .string(r.slug), "role": serializeRole(r, groups: Permissions.allGroups())])
-        } catch {
-            return Response.json(["ok": .bool(false), "error": .string(error.localizedDescription)], status: 400)
+        try access.require(perms)
+        let there = Permissions.allRoles()
+        let r: RoleRecord
+        if let id = body["id"]?.intValue, id > 0 {
+            guard there.contains(where: { $0.id == id }) else { throw RpcError("There is no role \(id)", status: 404) }
+            try access.require(role: id)
+            if let slug, there.contains(where: { $0.slug == Permissions.slugify(slug) && $0.id != id }) { throw RpcError("Another role is called '\(slug)'", status: 422) }
+            r = try Permissions.updateRole(id: id, name: name, description: desc, permissions: perms, slug: slug)
+        } else {
+            // (createRole() would change a role with this name)
+            if there.contains(where: { $0.slug == Permissions.slugify(slug ?? name) }) { throw RpcError("There is a role '\(slug ?? name)' already", status: 422) }
+            r = try Permissions.createRole(name: name, slug: slug, description: desc, permissions: perms)
         }
+        return Response.json(["ok": .bool(true), "id": .int(Int64(r.id)), "slug": .string(r.slug), "role": serializeRole(r, groups: Permissions.allGroups())])
     }
 
-    private func apiRbacGroups(_ request: Request) -> Response {
-        let body = (try? request.json()) ?? .object([:])
+    private func apiRbacGroups(_ request: Request, _ access: RbacAccess) throws -> Response {
+        let body = try change(request)
         if request.method == "DELETE" {
-            guard let id = body["id"]?.intValue ?? request.query["id"].flatMap(Int.init) else {
-                return Response.json(["ok": .bool(false), "error": .string("Missing group id")], status: 400)
-            }
-            try? Permissions.deleteUserGroup(id: id)
+            let id = try id(body, request)
+            try access.require(group: id)
+            try Permissions.deleteUserGroup(id: id)
             return Response.json(["ok": .bool(true), "deleted": .bool(true)])
         }
         let name = (body["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return Response.json(["ok": .bool(false), "error": .string("Group name is required")], status: 422) }
-        let slug = body["slug"]?.stringValue
+        let slug = body["slug"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         let desc = body["description"]?.stringValue ?? ""
         let roleIds = body["roleIds"]?.arrayValue?.compactMap(\.intValue) ?? []
         let memberIds = body["memberIds"]?.arrayValue?.map(\.coercedString) ?? []
-        do {
-            let g: UserGroupRecord
-            if let id = body["id"]?.intValue, id > 0 {
-                g = try Permissions.updateUserGroup(id: id, name: name, description: desc, roleIds: roleIds, memberIds: memberIds, slug: slug)
-            } else {
-                g = try Permissions.createUserGroup(name: name, slug: slug, description: desc, roleIds: roleIds, memberIds: memberIds)
-            }
-            var rolesById: [Int: RoleRecord] = [:]
-            for r in Permissions.allRoles() { rolesById[r.id] = r }
-            return Response.json(["ok": .bool(true), "id": .int(Int64(g.id)), "slug": .string(g.slug), "group": serializeGroup(g, rolesById: rolesById)])
-        } catch {
-            return Response.json(["ok": .bool(false), "error": .string(error.localizedDescription)], status: 400)
+        for role in roleIds { try access.require(role: role) }
+        let there = Permissions.allGroups()
+        let g: UserGroupRecord
+        if let id = body["id"]?.intValue, id > 0 {
+            guard there.contains(where: { $0.id == id }) else { throw RpcError("There is no group \(id)", status: 404) }
+            try access.require(group: id)
+            if let slug, there.contains(where: { $0.slug == Permissions.slugify(slug) && $0.id != id }) { throw RpcError("Another group is called '\(slug)'", status: 422) }
+            g = try Permissions.updateUserGroup(id: id, name: name, description: desc, roleIds: roleIds, memberIds: memberIds, slug: slug)
+        } else {
+            if there.contains(where: { $0.slug == Permissions.slugify(slug ?? name) }) { throw RpcError("There is a group '\(slug ?? name)' already", status: 422) }
+            g = try Permissions.createUserGroup(name: name, slug: slug, description: desc, roleIds: roleIds, memberIds: memberIds)
         }
+        var rolesById: [Int: RoleRecord] = [:]
+        for r in Permissions.allRoles() { rolesById[r.id] = r }
+        return Response.json(["ok": .bool(true), "id": .int(Int64(g.id)), "slug": .string(g.slug), "group": serializeGroup(g, rolesById: rolesById)])
     }
 
     private func apiRbacInspect(_ request: Request) -> Response {
@@ -943,7 +1014,8 @@ public final class AdminPanel: @unchecked Sendable {
         let effPerms = info["effectivePermissions"] ?? .array([])
         var out: [String: LynValue] = [
             "ok": .bool(true),
-            "user": info["user"] ?? .object(["id": .string(uid)]),
+            // (who it is, not all of the row: there may be tokens in it)
+            "user": .object(OrderedMap((info["user"]?.objectValue ?? OrderedMap()).filter { ["id", "name", "username", "email", "role"].contains($0.0) })),
             "groups": info["groups"] ?? .array([]),
             "roles": info["roles"] ?? .array([]),
             "permissions": effPerms,
