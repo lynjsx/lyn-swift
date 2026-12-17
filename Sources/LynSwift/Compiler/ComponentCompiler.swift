@@ -266,7 +266,11 @@ final class ComponentCompiler {
         var isStatic = true
         var reactive = false
         Reads.visit(e, bound: [], handlers: false) { n, _ in
-            guard let v = env[n] else { if self.client { isStatic = false }; return }
+            guard let v = env[n] else {
+                // (`window` in a handler: the browser's, so the server can't decide it)
+                if self.client || self.handlerDepth > 0 && Self.browserGlobals.contains(n) { isStatic = false }
+                return
+            }
             if case .slot = v.k { return }
             if case .null = v.k { return }
             isStatic = false

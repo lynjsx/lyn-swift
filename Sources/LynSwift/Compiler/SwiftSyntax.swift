@@ -223,6 +223,9 @@ final class Ex {
     }
 }
 
+/// `catch { }`, `catch let e { }`, or `catch let e as RpcError { }`: what the server answered, not what went wrong in the browser
+struct Catch { let name: String; let onlyServer: Bool; let body: [Stmt] }
+
 final class Handler {
     let param: String?
     let body: [Stmt]
@@ -258,7 +261,7 @@ final class Stmt {
         case expr(Ex)
         case function(name: String, params: [(name: String, type: String)], ret: String?, body: [Stmt])
         case forIn(String, Ex, [Stmt])
-        case doCatch([Stmt], [Stmt])
+        case doCatch([Stmt], [Catch])
         case other(names: [String], changed: [String], returns: Bool)
     }
     let k: K
@@ -576,13 +579,22 @@ struct SwiftParser {
             case "do":
                 i += 1
                 let (body, _) = try block()
-                var handler: [Stmt] = []
-                if skip("catch") {
+                var handlers: [Catch] = []
+                while skip("catch") {
+                    var name = "error", server = false
+                    if skip("let") {
+                        guard t.kind == .ident else { throw Unknown() }
+                        name = t.text
+                        i += 1
+                        if skip("as") {
+                            guard skip("RpcError") else { throw Unknown() }
+                            server = true
+                        }
+                    }
                     guard isPunct("{") else { throw Unknown() }
-                    handler = try block().0
-                    if isWord("catch") { throw Unknown() }
+                    handlers.append(Catch(name: name, onlyServer: server, body: try block().0))
                 }
-                return Stmt(.doCatch(body, handler), start..<last)
+                return Stmt(.doCatch(body, handlers), start..<last)
             case "switch", "while", "repeat", "defer", "throw", "break", "continue", "fallthrough", "struct", "class", "enum",
                  "typealias", "import", "extension", "#if", "lazy", "weak", "static", "private":
                 throw Unknown()
@@ -1091,7 +1103,7 @@ enum Reads {
             case .forIn(let n, let e, let b): go(e); visit(b, bound: bound.union([n]), handlers: handlers, see)
             case .doCatch(let a, let b):
                 visit(a, bound: bound, handlers: handlers, see)
-                visit(b, bound: bound.union(["error"]), handlers: handlers, see)
+                for c in b { visit(c.body, bound: bound.union([c.name]), handlers: handlers, see) }
             case .other(let names, _, _): names.filter { !bound.contains($0) }.forEach { see($0, Ex(.bad(names: names), s.r)) }
             }
         }
@@ -1147,7 +1159,7 @@ enum Reads {
             case .expr(let e): f(e)
             case .function(_, _, _, let b): eachEx(b, f)
             case .forIn(_, let e, let b): f(e); eachEx(b, f)
-            case .doCatch(let a, let b): eachEx(a, f); eachEx(b, f)
+            case .doCatch(let a, let b): eachEx(a, f); b.forEach { eachEx($0.body, f) }
             case .other: break
             }
         }

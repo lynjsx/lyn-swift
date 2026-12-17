@@ -270,6 +270,9 @@ extension ComponentCompiler {
         "setTimeout", "clearTimeout"
     ]
 
+    /// The browser's own functions, and what they give.
+    private static let browserFunctions: [String: Type] = ["alert": .void, "confirm": .bool, "prompt": .optional(.string), "setTimeout": .unknown, "clearTimeout": .void]
+
     private func notTranslated(_ e: Ex, _ cx: Cx) -> CompileError {
         let text = src[e.r].replacingOccurrences(of: "\n", with: " ").prefix(60)
         return error(cx.handler
@@ -556,7 +559,10 @@ extension ComponentCompiler {
             }
         case .event: return Code("\(base.js).\(n)", Self.eventTypes[n] ?? .unknown)
         case .target: return Code("\(base.js).\(n)", Self.targetTypes[n] ?? .unknown)
-        case .named("Error") where n == "localizedDescription": return Code("\(base.js).message", .string)
+        // What a server function threw, with RpcError's status and data; status is nil for an error of the browser's own
+        case .named("Error") where ["localizedDescription", "message"].contains(n): return Code("\(base.js).message", .string)
+        case .named("Error") where n == "status": return Code("(\(base.js).status||null)", .optional(.int))
+        case .named("Error") where n == "data": return Code("(\(base.js).data??null)", .value)
         case .named(let name):
             if let d = symbols.types[name] {
                 if d.codesItself && dry == 0 { throw error("\(name) has its own CodingKeys or encode(to:), so the compiler can't tell what '\(n)' is in its JSON. Compute it in a `let`, or make rows of another struct", e.r.lowerBound) }
@@ -655,13 +661,14 @@ extension ComponentCompiler {
                 if dry > 0 { return Code("", t) }
                 throw error("\(n)() is in a .swift file, so only the server has it. Compute it in a `let` that reads no state, or call it in a function of a .lyns file, which an event handler can call", e.r.lowerBound)
             }
+            if cx.handler, let t = Self.browserFunctions[n] { return Code("\(n)(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", t) }
             return try builtin(e, n, args, arg, cx)
         case .member(let b, let n, let opt):
             if case .id("Page") = b.k { return try page(e, n, args, cx) }
             if cx.handler, case .id(let g) = root(b).k, cx.env[g] == nil, Self.browserGlobals.contains(g) {
                 let base = try code(b, cx).js
                 // (a closure given to the browser runs when its event does)
-                return Code("\(base).\(n)(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", .unknown)
+                return Code("\(base).\(n)(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", Self.browserFunctions[n] ?? .unknown)
             }
             return try method(e, b, n, opt, args, cx)
         case .dot(let n):
@@ -1074,10 +1081,17 @@ extension ComponentCompiler {
                 var inner = cx
                 if n != "_" { declare(n, val(.bound("l_\(n)"), t), &inner.env) }
                 out += "for(const \(n == "_" ? "_x" : "l_\(n)") of \(seq.js))\(try block(b, inner, returns: returns))"
-            case .doCatch(let a, let b):
-                var inner = cx
-                declare("error", val(.bound("l_error"), .named("Error")), &inner.env)
-                out += "try\(try block(a, cx, returns: returns))catch(l_error)\(try block(b, inner, returns: returns))"
+            case .doCatch(let a, let catches):
+                out += "try\(try block(a, cx, returns: returns))"
+                if catches.isEmpty { out += "finally{}"; continue }
+                var rest = "throw l_error;"
+                for c in catches.reversed() {
+                    var inner = cx
+                    declare(c.name, val(.bound("l_\(c.name)"), .named("Error")), &inner.env)
+                    let body = "\(c.name == "error" ? "" : "const l_\(c.name)=l_error;")\(try block(c.body, inner, returns: returns))"
+                    rest = c.onlyServer ? "if(l_error.name===\"LynServerError\"){\(body)}else{\(rest)}" : body
+                }
+                out += "catch(l_error){\(rest)}"
             case .function: throw error("Write this function at the top of the component, or as a server function", s.r.lowerBound)
             case .other: throw notTranslated(Ex(.null, s.r), cx)
             }

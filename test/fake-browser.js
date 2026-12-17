@@ -124,6 +124,7 @@ function installBrowser(pages, startUrl, origin) {
   let index = 0;
 
   global.window = global;
+  global.confirm = () => true;
   global.Node = FakeNode;
   global.NodeFilter = { SHOW_COMMENT: 128 };
   global.CSS = { escape: (s) => s };
