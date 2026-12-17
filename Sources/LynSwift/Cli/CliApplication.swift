@@ -122,6 +122,7 @@ public enum CliApplication {
         .env.*
         !.env.example
         .lyn-cache/
+        dist/
         *.sqlite
         *.db
         *.pem

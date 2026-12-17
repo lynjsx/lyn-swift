@@ -1,6 +1,8 @@
 # Lyn-Swift Documentation
 
 - **Overview & Quickstart**: [`../README.md`](../README.md)
+- **Components**: [`components.md`](components.md) — what runs where, `if`, what the page still gets, Swift in the browser
+- **Your app, compiled**: [`apps.md`](apps.md) — `lyns serve`, `lyns build`, your own `.swift` files, the bootstrap, what can be called from outside
 - **LLM & AI Reference**: [`../llms.txt`](../llms.txt)
 - **Security Hardening Baseline (H-01 – H-35)**: [`../feedback/hardening-baseline.md`](../feedback/hardening-baseline.md)
 - **Security Policy**: [`../SECURITY.md`](../SECURITY.md)
