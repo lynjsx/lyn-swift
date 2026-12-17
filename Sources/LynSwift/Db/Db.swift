@@ -157,71 +157,59 @@ public final class DbConnection: @unchecked Sendable {
     }
 
     /// Transaction with `BEGIN IMMEDIATE`, nested `SAVEPOINT lyn_sp_N`, retry on SQLITE_BUSY/LOCKED, and `afterCommit` promotion.
+    /// The connection is this thread's until it ends: what another request writes waits, and is never part of it.
     public func transaction<T>(immediate: Bool = true, attempts: Int = 3, _ body: () throws -> T) throws -> T {
         let maxAttempts = max(1, attempts)
-        var lastError: Error?
         for attempt in 1...maxAttempts {
             do {
-                return try runTransactionOnce(immediate: immediate, body)
+                let (result, hooks) = try runTransactionOnce(immediate: immediate, body)
+                for hook in hooks { hook() }
+                return result
             } catch {
-                lastError = error
                 let msg = error.localizedDescription.lowercased()
                 let retryable = msg.contains("busy") || msg.contains("locked") || msg.contains("deadlock")
-                if !retryable || attempt == maxAttempts || txDepth > 0 {
-                    throw error
-                }
+                if !retryable || attempt == maxAttempts || inTransaction() { throw error }
                 Thread.sleep(forTimeInterval: Double(attempt) * 0.02)
             }
         }
-        throw lastError ?? LynFrameworkError("Transaction failed")
+        throw LynFrameworkError("Transaction failed")
     }
 
-    private func runTransactionOnce<T>(immediate: Bool, _ body: () throws -> T) throws -> T {
+    private func runTransactionOnce<T>(immediate: Bool, _ body: () throws -> T) throws -> (T, [@Sendable () -> Void]) {
         lock.lock()
-        let isOuter = txDepth == 0
-        let spName: String?
-        if isOuter {
-            spName = nil
+        defer { lock.unlock() }
+        let savepoint: String?
+        if txDepth == 0 {
+            savepoint = nil
             try executeRaw(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
         } else {
             savepointCounter += 1
-            let sp = "lyn_sp_\(savepointCounter)"
-            spName = sp
-            try executeRaw("SAVEPOINT \(sp)")
+            savepoint = "lyn_sp_\(savepointCounter)"
+            try executeRaw("SAVEPOINT \(savepoint!)")
         }
         txDepth += 1
         let hookMark = afterCommitHooks.count
-        lock.unlock()
-
         do {
             let result = try body()
-            var toFire: [@Sendable () -> Void] = []
-            lock.lock()
-            txDepth = max(0, txDepth - 1)
-            if let sp = spName {
-                try executeRaw("RELEASE SAVEPOINT \(sp)")
-            } else {
-                try executeRaw("COMMIT")
-                toFire = afterCommitHooks
-                afterCommitHooks.removeAll()
+            if let savepoint {
+                try executeRaw("RELEASE SAVEPOINT \(savepoint)")
+                txDepth -= 1
+                return (result, [])
             }
-            lock.unlock()
-            for hook in toFire { hook() }
-            return result
+            try executeRaw("COMMIT")
+            txDepth -= 1
+            let hooks = afterCommitHooks
+            afterCommitHooks.removeAll()
+            return (result, hooks)
         } catch {
-            lock.lock()
-            txDepth = max(0, txDepth - 1)
-            if afterCommitHooks.count > hookMark {
-                afterCommitHooks.removeSubrange(hookMark..<afterCommitHooks.count)
-            }
-            if let sp = spName {
-                _ = try? executeRaw("ROLLBACK TO SAVEPOINT \(sp)")
-                _ = try? executeRaw("RELEASE SAVEPOINT \(sp)")
+            txDepth -= 1
+            afterCommitHooks.removeSubrange(min(hookMark, afterCommitHooks.count)...)
+            if let savepoint {
+                _ = try? executeRaw("ROLLBACK TO SAVEPOINT \(savepoint)")
+                _ = try? executeRaw("RELEASE SAVEPOINT \(savepoint)")
             } else {
                 _ = try? executeRaw("ROLLBACK")
-                afterCommitHooks.removeAll()
             }
-            lock.unlock()
             throw error
         }
     }
@@ -437,6 +425,16 @@ public enum Db {
     }
 }
 
+/// A value a column can be compared with.
+public protocol LynScalar { var lynScalar: LynValue { get } }
+extension String: LynScalar { public var lynScalar: LynValue { .string(self) } }
+extension Substring: LynScalar { public var lynScalar: LynValue { .string(String(self)) } }
+extension Int: LynScalar { public var lynScalar: LynValue { .int(Int64(self)) } }
+extension Int64: LynScalar { public var lynScalar: LynValue { .int(self) } }
+extension Int32: LynScalar { public var lynScalar: LynValue { .int(Int64(self)) } }
+extension Double: LynScalar { public var lynScalar: LynValue { .double(self) } }
+extension Bool: LynScalar { public var lynScalar: LynValue { .bool(self) } }
+
 /// Global helper matching `phpeir`'s `db('table')`.
 public func db(_ table: String) -> QueryBuilder {
     Db.table(table)
@@ -477,9 +475,17 @@ public final class QueryBuilder: @unchecked Sendable {
         return self
     }
 
+    /// What can't be part of the query, which then fails: a filter left out would read, change or delete other rows.
+    private var failure: LynFrameworkError?
+    private func fail(_ message: String) -> QueryBuilder {
+        if failure == nil { failure = LynFrameworkError(message) }
+        return self
+    }
+
+    /// `column = value`, for any value, whatever it says: an operator is the three-argument form's. nil is NULL.
     @discardableResult
-    public func `where`(_ column: String, _ opOrValue: Any? = nil, _ value: LynValue? = nil) -> QueryBuilder {
-        return addWhere(conj: "AND", column: column, opOrValue: opOrValue, value: value)
+    public func `where`<T: LynScalar>(_ column: String, _ value: T?) -> QueryBuilder {
+        addWhere(conj: "AND", column: column, op: "=", value: value?.lynScalar ?? .null)
     }
 
     @discardableResult
@@ -488,8 +494,18 @@ public final class QueryBuilder: @unchecked Sendable {
     }
 
     @discardableResult
+    public func `where`<T: LynScalar>(_ column: String, _ op: String, _ value: T?) -> QueryBuilder {
+        addWhere(conj: "AND", column: column, op: op, value: value?.lynScalar ?? .null)
+    }
+
+    @discardableResult
     public func `where`(_ column: String, _ op: String, _ value: LynValue) -> QueryBuilder {
         return addWhere(conj: "AND", column: column, op: op, value: value)
+    }
+
+    @discardableResult
+    public func orWhere<T: LynScalar>(_ column: String, _ op: String, _ value: T?) -> QueryBuilder {
+        addWhere(conj: "OR", column: column, op: op, value: value?.lynScalar ?? .null)
     }
 
     @discardableResult
@@ -497,28 +513,17 @@ public final class QueryBuilder: @unchecked Sendable {
         return addWhere(conj: "OR", column: column, op: op, value: value)
     }
 
-    private func addWhere(conj: String, column: String, opOrValue: Any?, value: LynValue?) -> QueryBuilder {
-        if let v = value, let op = opOrValue as? String {
-            return addWhere(conj: conj, column: column, op: op, value: v)
-        }
-        if let lv = opOrValue as? LynValue {
-            return addWhere(conj: conj, column: column, op: "=", value: lv)
-        }
-        return self
-    }
-
     private func addWhere(conj: String, column: String, op: String, value: LynValue) -> QueryBuilder {
         let upperOp = op.trimmingCharacters(in: .whitespaces).uppercased()
         guard Self.allowedOperators.contains(upperOp) else {
-            wheres.append((conj, "1 = 0 /* invalid operator */", [], nil))
-            return self
+            return fail("'\(op)' isn't an operator: \(Self.allowedOperators.sorted().joined(separator: " "))")
         }
         guard let qCol = try? Db.quoteIdentifier(column) else {
-            wheres.append((conj, "1 = 0 /* invalid ident */", [], nil))
-            return self
+            return fail("'\(column)' isn't a column's name")
         }
         if value.isNull {
-            let nullSql = (upperOp == "=" || upperOp == "IS") ? "\(qCol) IS NULL" : "\(qCol) IS NOT NULL"
+            // (nothing is less than NULL, or like it)
+            let nullSql = upperOp == "=" ? "\(qCol) IS NULL" : ["!=", "<>"].contains(upperOp) ? "\(qCol) IS NOT NULL" : "1 = 0"
             wheres.append((conj, nullSql, [], nil))
         } else {
             let rowHint = (column == "id" && upperOp == "=") ? value.coercedString : nil
@@ -529,7 +534,7 @@ public final class QueryBuilder: @unchecked Sendable {
 
     @discardableResult
     public func whereIn(_ column: String, _ values: [LynValue]) -> QueryBuilder {
-        guard let qCol = try? Db.quoteIdentifier(column) else { return self }
+        guard let qCol = try? Db.quoteIdentifier(column) else { return fail("'\(column)' isn't a column's name") }
         if values.isEmpty {
             wheres.append(("AND", "1 = 0", [], nil))
             return self
@@ -541,7 +546,7 @@ public final class QueryBuilder: @unchecked Sendable {
 
     @discardableResult
     public func whereNotIn(_ column: String, _ values: [LynValue]) -> QueryBuilder {
-        guard let qCol = try? Db.quoteIdentifier(column) else { return self }
+        guard let qCol = try? Db.quoteIdentifier(column) else { return fail("'\(column)' isn't a column's name") }
         if values.isEmpty {
             wheres.append(("AND", "1 = 1", [], nil))
             return self
@@ -553,26 +558,23 @@ public final class QueryBuilder: @unchecked Sendable {
 
     @discardableResult
     public func whereNull(_ column: String) -> QueryBuilder {
-        if let qCol = try? Db.quoteIdentifier(column) {
-            wheres.append(("AND", "\(qCol) IS NULL", [], nil))
-        }
+        guard let qCol = try? Db.quoteIdentifier(column) else { return fail("'\(column)' isn't a column's name") }
+        wheres.append(("AND", "\(qCol) IS NULL", [], nil))
         return self
     }
 
     @discardableResult
     public func whereNotNull(_ column: String) -> QueryBuilder {
-        if let qCol = try? Db.quoteIdentifier(column) {
-            wheres.append(("AND", "\(qCol) IS NOT NULL", [], nil))
-        }
+        guard let qCol = try? Db.quoteIdentifier(column) else { return fail("'\(column)' isn't a column's name") }
+        wheres.append(("AND", "\(qCol) IS NOT NULL", [], nil))
         return self
     }
 
     @discardableResult
     public func join(_ table: String, _ first: String, _ op: String, _ second: String, type: String = "INNER") -> QueryBuilder {
         let t = type.uppercased()
-        if Self.allowedJoins.contains(t) && Self.allowedOperators.contains(op.uppercased()) {
-            joins.append((t, table, first, op.uppercased(), second))
-        }
+        guard Self.allowedJoins.contains(t), Self.allowedOperators.contains(op.uppercased()) else { return fail("Can't join with '\(type)' and '\(op)'") }
+        joins.append((t, table, first, op.uppercased(), second))
         return self
     }
 
@@ -618,7 +620,8 @@ public final class QueryBuilder: @unchecked Sendable {
         return self
     }
 
-    private func buildWhereSql() -> (String, [LynValue]) {
+    private func buildWhereSql() throws -> (String, [LynValue]) {
+        if let failure { throw failure }
         guard !wheres.isEmpty else { return ("", []) }
         var sql = " WHERE "
         var binds: [LynValue] = []
@@ -640,7 +643,7 @@ public final class QueryBuilder: @unchecked Sendable {
             let js = try Db.quoteIdentifier(j.second, dialect: dialect)
             sql += " \(j.type) JOIN \(jt) ON \(jf) \(j.op) \(js)"
         }
-        let (whereSql, binds) = buildWhereSql()
+        let (whereSql, binds) = try buildWhereSql()
         sql += whereSql
         if !groupCols.isEmpty {
             let gq = try groupCols.map { try Db.quoteIdentifier($0, dialect: dialect) }.joined(separator: ", ")
@@ -673,7 +676,7 @@ public final class QueryBuilder: @unchecked Sendable {
     public func count() throws -> Int {
         let conn = try Db.connection(connectionName)
         let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
-        let (whereSql, binds) = buildWhereSql()
+        let (whereSql, binds) = try buildWhereSql()
         let rows = try conn.query("SELECT COUNT(*) AS cnt FROM \(qTable)\(whereSql)", binds)
         return rows.first?["cnt"]?.intValue ?? 0
     }
@@ -715,7 +718,7 @@ public final class QueryBuilder: @unchecked Sendable {
         let keys = values.keys.sorted()
         let sets = try keys.map { "\(try Db.quoteIdentifier($0, dialect: conn.dialect)) = ?" }.joined(separator: ", ")
         var binds = keys.map { values[$0] ?? .null }
-        let (whereSql, whereBinds) = buildWhereSql()
+        let (whereSql, whereBinds) = try buildWhereSql()
         binds.append(contentsOf: whereBinds)
         let affected = try conn.execute("UPDATE \(qTable) SET \(sets)\(whereSql)", binds)
         Live.notifyTableWrite(table: tableName, event: "update", rowId: wheres.compactMap(\.rowIdHint).first, connection: conn)
@@ -750,7 +753,7 @@ public final class QueryBuilder: @unchecked Sendable {
         let conn = try Db.connection(connectionName)
         let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
         let qCol = try Db.quoteIdentifier(column, dialect: conn.dialect)
-        let (whereSql, whereBinds) = buildWhereSql()
+        let (whereSql, whereBinds) = try buildWhereSql()
         let affected = try conn.execute("UPDATE \(qTable) SET \(qCol) = \(qCol) + ?\(whereSql)", [.int(amount)] + whereBinds)
         Live.notifyTableWrite(table: tableName, event: "update", rowId: wheres.compactMap(\.rowIdHint).first, connection: conn)
         return affected
@@ -765,7 +768,7 @@ public final class QueryBuilder: @unchecked Sendable {
     public func delete() throws -> Int {
         let conn = try Db.connection(connectionName)
         let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
-        let (whereSql, binds) = buildWhereSql()
+        let (whereSql, binds) = try buildWhereSql()
         let affected = try conn.execute("DELETE FROM \(qTable)\(whereSql)", binds)
         Live.notifyTableWrite(table: tableName, event: "delete", rowId: wheres.compactMap(\.rowIdHint).first, connection: conn)
         return affected

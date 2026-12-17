@@ -46,7 +46,7 @@ public final class Studio: @unchecked Sendable {
             if !g(request) {
                 return studioResponse(Response.json(["error": .string("Studio access denied")], status: 403))
             }
-        } else if !Request.isLoopbackIp(request.remoteAddr) {
+        } else if !Request.isLoopbackIp(request.remoteAddr) || request.isProxied {
             return studioResponse(Response.json(["error": .string("Lyn Studio only accepts loopback connections")], status: 403))
         }
         if let err = hostError(for: request) {

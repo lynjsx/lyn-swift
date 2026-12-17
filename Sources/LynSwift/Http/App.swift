@@ -126,7 +126,7 @@ public final class LynApp: @unchecked Sendable {
             }
             if studio == nil {
                 // Enforce baseline H-01 check on HMR even if Studio wasn't explicitly enabled
-                if Env.isProduction() || !Request.isLoopbackIp(request.remoteAddr) || request.isCrossSite() {
+                if Env.isProduction() || !request.isLocal || request.isCrossSite() {
                     return Response.text("Forbidden", status: 403)
                 }
             }

@@ -187,6 +187,18 @@ public struct Request: Sendable {
         header("host") ?? "localhost"
     }
 
+    /// Whether a proxy passed it on: then the peer is the proxy, even on this machine, and not the visitor.
+    public var isProxied: Bool {
+        ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip", "forwarded", "via", "cf-connecting-ip", "true-client-ip"]
+            .contains { header($0) != nil }
+    }
+
+    /// Whether it comes from a browser on this machine: what the tools of development trust.
+    public var isLocal: Bool {
+        guard Self.isLoopbackIp(remoteAddr), !isProxied, let name = Self.hostOnly(host) else { return false }
+        return name == "localhost" || name.hasSuffix(".localhost") || Self.bareIp(name).map(Self.isLoopbackIp) ?? false
+    }
+
     public var contentType: String {
         header("content-type") ?? ""
     }

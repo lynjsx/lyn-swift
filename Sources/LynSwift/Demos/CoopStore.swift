@@ -1484,12 +1484,12 @@ public enum CoopDemo {
                 "balanceSheet": .object(balanceSheetData(db))
             ])
         })
-        Admin.registerEndpoint(id: "endpoint:GET:/api/v1/summary", method: "GET", path: "/api/v1/summary", fn: "coop_summary", spec: AdminSpec(group: "Cooperative", type: .stats, title: "BayaniCoop Summary", order: 1), source: "ui/api/v1.lyns")
+        Admin.registerEndpoint(id: "endpoint:GET:/api/v1/summary", method: "GET", path: "/api/v1/summary", fn: "coop_summary", spec: AdminSpec(group: "Cooperative", type: .stats, title: "BayaniCoop Summary", order: 1), source: "ui/api/v1.lyns", isPublic: true)
 
         routes.addEndpoint(EndpointRoute(method: "GET", pattern: "/api/v1/loan-configs", name: "coop_loan_configs", sourceFile: "ui/api/v1.lyns") { _, _ in
             Response.json(loadDb()["loanConfigs"] ?? .array([]))
         })
-        Admin.registerEndpoint(id: "endpoint:GET:/api/v1/loan-configs", method: "GET", path: "/api/v1/loan-configs", fn: "coop_loan_configs", spec: AdminSpec(group: "Cooperative", type: .table, title: "Loan Products", order: 2, columns: ["code", "name", "annualRate", "interestMethod", "maxAmount"]), source: "ui/api/v1.lyns")
+        Admin.registerEndpoint(id: "endpoint:GET:/api/v1/loan-configs", method: "GET", path: "/api/v1/loan-configs", fn: "coop_loan_configs", spec: AdminSpec(group: "Cooperative", type: .table, title: "Loan Products", order: 2, columns: ["code", "name", "annualRate", "interestMethod", "maxAmount"]), source: "ui/api/v1.lyns", isPublic: true)
 
         routes.addEndpoint(EndpointRoute(method: "GET", pattern: "/api/v1/loan-quote", name: "coop_loan_quote", sourceFile: "ui/api/v1.lyns") { _, args in
             let cid = DemoBootstrap.asInt(args["configId"], default: 1)
@@ -1503,7 +1503,7 @@ public enum CoopDemo {
         routes.addEndpoint(EndpointRoute(method: "GET", pattern: "/api/v1/store/products", name: "coop_store_products", sourceFile: "ui/api/v1.lyns") { _, _ in
             Response.json(loadDb()["storeProducts"] ?? .array([]))
         })
-        Admin.registerEndpoint(id: "endpoint:GET:/api/v1/store/products", method: "GET", path: "/api/v1/store/products", fn: "coop_store_products", spec: AdminSpec(group: "Cooperative", type: .table, title: "Coop Mart Inventory", order: 3, columns: ["sku", "name", "category", "memberPrice", "stock"]), source: "ui/api/v1.lyns")
+        Admin.registerEndpoint(id: "endpoint:GET:/api/v1/store/products", method: "GET", path: "/api/v1/store/products", fn: "coop_store_products", spec: AdminSpec(group: "Cooperative", type: .table, title: "Coop Mart Inventory", order: 3, columns: ["sku", "name", "category", "memberPrice", "stock"]), source: "ui/api/v1.lyns", isPublic: true)
 
         routes.addEndpoint(EndpointRoute(method: "GET", pattern: "/api/v1/raffles", name: "coop_raffles", sourceFile: "ui/api/v1.lyns") { _, _ in
             let rawRaffles = loadDb()["raffles"]?.arrayValue ?? []

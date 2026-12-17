@@ -53,6 +53,8 @@ public struct RegisteredAdminItem: Sendable {
     public let discovery: String // "attribute" | "convention" | "registered"
     public let source: String
     public let handler: (@Sendable ([String: LynValue], Request) throws -> LynValue)?
+    /// Whether everyone may use its URL too (a health check that the console also shows)
+    public let isPublic: Bool
 
     public init(
         id: String,
@@ -66,8 +68,10 @@ public struct RegisteredAdminItem: Sendable {
         attributes: HandlerAttributes = HandlerAttributes(),
         discovery: String = "registered",
         source: String = "",
-        handler: (@Sendable ([String: LynValue], Request) throws -> LynValue)? = nil
+        handler: (@Sendable ([String: LynValue], Request) throws -> LynValue)? = nil,
+        isPublic: Bool = false
     ) {
+        self.isPublic = isPublic
         self.id = id
         self.kind = kind
         self.fn = fn ?? id
@@ -143,7 +147,8 @@ public enum Admin {
         params: [RpcParamSpec] = [],
         fields: [AdminFieldSpec] = [],
         attributes: HandlerAttributes = HandlerAttributes(),
-        source: String = ""
+        source: String = "",
+        isPublic: Bool = false
     ) {
         var fMap: [String: AdminFieldSpec] = [:]
         for f in fields { fMap[f.name] = f }
@@ -151,7 +156,7 @@ public enum Admin {
             $0.items[id] = RegisteredAdminItem(
                 id: id, kind: "endpoint", fn: fn, method: method.uppercased(), path: path,
                 spec: spec, params: params, fieldSpecs: fMap, attributes: attributes,
-                discovery: "attribute", source: source, handler: nil
+                discovery: "attribute", source: source, handler: nil, isPublic: isPublic
             )
         }
     }
@@ -169,6 +174,16 @@ public enum Admin {
     }
 
     public static func allGroups() -> [String: AdminGroupMeta] { state.withLock { $0.groups } }
+    /// Whether a function is the console's alone: an admin item without a guard of its own. Elsewhere, only who signed in
+    /// at the console may run it.
+    static func isPrivate(_ fn: String, _ attributes: HandlerAttributes) -> Bool {
+        guard !attributes.isGuarded else { return false }
+        let name = fn.lowercased()
+        return state.withLock { $0.items.values.contains { $0.fn.lowercased() == name && !$0.isPublic } }
+    }
+    static var isSignedIn: Bool { Session.get(AdminPanel.sessionAuthKey) != nil }
+    static func refuses(_ fn: String, _ attributes: HandlerAttributes) -> Bool { isPrivate(fn, attributes) && !isSignedIn }
+
     public static func allItems() -> [RegisteredAdminItem] { state.withLock { Array($0.items.values) } }
 }
 
@@ -226,10 +241,7 @@ public final class AdminPanel: @unchecked Sendable {
     public let project: LynProject?
 
     public init(config: AdminPanelConfig = AdminPanelConfig(), routes: RouteTable, project: LynProject? = nil) throws {
-        let hasEnvPassword = !(Env.get("LYN_ADMIN_PASSWORD") ?? "").isEmpty
-            || !(Env.get("LYN_ADMIN_PASSWORD_HASH") ?? "").isEmpty
-            || !(Env.get("ADMIN_PASSWORD") ?? "").isEmpty
-            || !(Env.get("ADMIN_PASSWORD_HASH") ?? "").isEmpty
+        let hasEnvPassword = Self.envPassword
         if Env.isProduction() && config.guardFn == nil && config.ability == nil && config.authenticate == nil && !hasEnvPassword {
             throw LynFrameworkError("AdminPanel refuses to boot in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD[_HASH]")
         }
@@ -256,7 +268,7 @@ public final class AdminPanel: @unchecked Sendable {
         let sub = String(request.path.dropFirst(config.prefix.count))
 
         if sub == "/login" && (request.method == "GET" || request.method == "HEAD") {
-            return adminResponse(Response.html(renderLoginHtml(rawPeerIp: rawPeerIp)))
+            return adminResponse(Response.html(renderLoginHtml(request)))
         }
 
         if sub.hasPrefix("/api/") {
@@ -265,7 +277,7 @@ public final class AdminPanel: @unchecked Sendable {
             switch action {
             case "login": return adminResponse(apiLogin(request))
             case "logout": return adminResponse(apiLogout(request))
-            case "dev-login": return adminResponse(apiDevLogin(request, rawPeerIp: rawPeerIp))
+            case "dev-login": return adminResponse(apiDevLogin(request))
             default: break
             }
             if let authErr = authorizeAdmin(request, isApi: true) { return adminResponse(authErr) }
@@ -284,7 +296,7 @@ public final class AdminPanel: @unchecked Sendable {
         if sub.isEmpty || sub == "/" {
             if let authErr = authorizeAdmin(request, isApi: false) {
                 if authErr.status == 401 && config.builtInLogin {
-                    return adminResponse(Response.html(renderLoginHtml(rawPeerIp: rawPeerIp), status: 200))
+                    return adminResponse(Response.html(renderLoginHtml(request), status: 200))
                 }
                 return adminResponse(authErr)
             }
@@ -319,12 +331,25 @@ public final class AdminPanel: @unchecked Sendable {
         return nil
     }
 
-    private func canUseQuickDevLogin(rawPeerIp: String) -> Bool {
-        !Env.isProduction() && Request.isLoopbackIp(rawPeerIp)
+    private static var envPassword: Bool {
+        ["LYN_ADMIN_PASSWORD", "LYN_ADMIN_PASSWORD_HASH", "ADMIN_PASSWORD", "ADMIN_PASSWORD_HASH"].contains { !(Env.get($0) ?? "").isEmpty }
+    }
+    private var hasPassword: Bool { Self.envPassword }
+
+    private static let adminRoles: Set<String> = ["admin", "super", "superadmin", "super_admin", "owner"]
+
+    /// Whether an account of the app may sign in here: it has the console's ability or, without one, an admin's role.
+    private func isAdminAccount(_ user: [String: LynValue]) -> Bool {
+        if let ability = config.ability, !ability.isEmpty { return Auth.can(ability, user: user) }
+        return Self.adminRoles.contains((user["role"]?.stringValue ?? "").lowercased())
     }
 
-    private func devAdminAccounts(rawPeerIp: String) -> [[String: LynValue]] {
-        guard canUseQuickDevLogin(rawPeerIp: rawPeerIp) else { return [] }
+    private func canUseQuickDevLogin(_ request: Request) -> Bool {
+        !Env.isProduction() && request.isLocal
+    }
+
+    private func devAdminAccounts(_ request: Request) -> [[String: LynValue]] {
+        guard canUseQuickDevLogin(request) else { return [] }
         let adminRoles: Set<String> = ["admin", "super", "superadmin", "super_admin", "owner"]
         let real = Auth.impersonatableAccounts(limit: 50).filter {
             adminRoles.contains(($0["role"]?.stringValue ?? "").lowercased())
@@ -352,8 +377,20 @@ public final class AdminPanel: @unchecked Sendable {
             }
             return nil
         }
+        // Who signed in at the console (or used the sign-in of development). A user of the app is not an admin for being
+        // signed in: only an ability, when the console asks for one, can say so
+        let console = Session.get(Self.sessionAuthKey)?.dictionaryValue
+        if config.ability?.isEmpty ?? true {
+            if console != nil { return nil }
+            if !config.requireLogin && !hasPassword && config.authenticate == nil && !Env.isProduction() && request.isLocal {
+                // The console opens by itself on this machine: who uses it is signed in as its local admin
+                Session.put(Self.sessionAuthKey, .object(["id": "dev-admin", "name": "Local Dev Admin", "email": "admin@localhost", "role": "admin"]))
+                return nil
+            }
+            return isApi ? Response.json(["error": .string("Unauthenticated")], status: 401) : Response.text("Unauthenticated", status: 401)
+        }
         let user = currentAdminUser()
-        if config.requireLogin && user == nil {
+        if user == nil {
             return isApi ? Response.json(["error": .string("Unauthenticated")], status: 401) : Response.text("Unauthenticated", status: 401)
         }
         if let ability = config.ability, !ability.isEmpty {
@@ -392,7 +429,7 @@ public final class AdminPanel: @unchecked Sendable {
                 return finishAdminLogin(["id": .string("admin"), "email": .string(envUser), "name": .string("Administrator"), "role": .string("admin")], request: request)
             }
         }
-        if let dbUser = Auth.attempt(identifier: identity, password: password, request: request) {
+        if config.authenticate == nil, let dbUser = Auth.attempt(identifier: identity, password: password, request: request), isAdminAccount(dbUser) {
             return finishAdminLogin(dbUser, request: request)
         }
         return Response.json(["error": .string("Invalid credentials")], status: 401)
@@ -413,9 +450,9 @@ public final class AdminPanel: @unchecked Sendable {
         return Response.json(["ok": .bool(true)])
     }
 
-    private func apiDevLogin(_ request: Request, rawPeerIp: String) -> Response {
+    private func apiDevLogin(_ request: Request) -> Response {
         guard request.method == "POST" else { return Response.json(["error": .string("Method not allowed")], status: 405) }
-        guard canUseQuickDevLogin(rawPeerIp: rawPeerIp) else {
+        guard canUseQuickDevLogin(request) else {
             return Response.json(["error": .string("Quick dev login is only available on loopback in development")], status: 403)
         }
         let body = (try? request.json()) ?? .object([:])
@@ -935,14 +972,14 @@ public final class AdminPanel: @unchecked Sendable {
         return "<!doctype html><html><body><h1>\(titleEsc)</h1><p>Admin UI resource missing.</p></body></html>"
     }
 
-    private func renderLoginHtml(rawPeerIp: String) -> String {
+    private func renderLoginHtml(_ request: Request) -> String {
         let baseJson = LynValue.string(config.prefix).toJSONString(htmlSafe: true)
         let titleEsc = Html.escape(config.title)
         let prefixEsc = Html.escape(config.prefix)
         let extSvg = "<svg class=\"ico\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\"/><polyline points=\"15 3 21 3 21 9\"/><line x1=\"10\" y1=\"14\" x2=\"21\" y2=\"3\"/></svg>"
         let studioLink = (config.studioUrl.map { !$0.isEmpty ? "<a class=\"pill\" href=\"\(Html.escape($0))\"><span>Studio</span>\(extSvg)</a>" : "" }) ?? ""
 
-        let devAccounts = devAdminAccounts(rawPeerIp: rawPeerIp)
+        let devAccounts = devAdminAccounts(request)
         var devPickerHtml = ""
         if !devAccounts.isEmpty {
             let shieldSvg = "<svg class=\"ico\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/></svg>"

@@ -689,6 +689,9 @@ public enum ServerRegistry {
         if fromBrowser, let entry, !entry.exposed {
             return InvocationResult(ok: false, status: 404, result: .null, error: "Unknown server function '\(fn)'", data: nil)
         }
+        if fromBrowser, let entry, Admin.refuses(entry.name, entry.attributes) {
+            return InvocationResult(ok: false, status: 403, result: .null, error: "\(entry.name)() is for the admin console. To call it from a page, give it a guard of its own (@Auth, @Permission)", data: nil)
+        }
         let canonicalName = entry?.name ?? fn
 
         if let guardFn = store.withLock({ $0.guardFn }) {

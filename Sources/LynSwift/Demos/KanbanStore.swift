@@ -1273,7 +1273,7 @@ public enum KanbanDemo {
         Admin.registerEndpoint(
             id: "endpoint:GET:/api/health", method: "GET", path: "/api/health", fn: "health",
             spec: AdminSpec(group: "Dashboard", type: .stats, title: "Workspace Health", description: "Live counts of projects, tasks, users, and pending jobs.", order: 1),
-            source: "ui/api/endpoints.lyns"
+            source: "ui/api/endpoints.lyns", isPublic: true
         )
 
         // 2. GET /api/projects/metrics (Admin: Dashboard / STATS / 2)
@@ -1289,7 +1289,7 @@ public enum KanbanDemo {
             spec: AdminSpec(group: "Dashboard", type: .stats, title: "Project Metrics & WIP", description: "Story points, completion %, overdue tasks, and column WIP limits.", order: 2),
             params: [RpcParamSpec("project", type: .string, optional: true, defaultValue: .string("SFL"))],
             fields: [AdminFieldSpec(name: "project", label: "Project", input: "select", options: ["SFL", "API", "MOB"], defaultValue: .string("SFL"))],
-            source: "ui/api/endpoints.lyns"
+            source: "ui/api/endpoints.lyns", isPublic: true
         )
 
         // 3. POST /api/tasks/{taskId}/attachments (multipart upload)

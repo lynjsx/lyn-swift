@@ -272,6 +272,10 @@ public final class RouteTable: @unchecked Sendable {
                 continue
             }
 
+            if Admin.refuses(ep.name, ep.attributes) {
+                return Response.json(["error": .string("This is for the admin console. To open its URL to others, give it a guard of its own (@Auth, @Permission)")], status: 403)
+            }
+
             // H-06 body size checks (50MB for multipart, 1MB for JSON)
             let isMultipart = request.baseContentType == "multipart/form-data"
             let maxBytes = isMultipart ? Request.defaultMaxUploadBytes : ServerRegistry.maxBodyBytes

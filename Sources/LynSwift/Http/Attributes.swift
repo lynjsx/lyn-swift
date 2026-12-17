@@ -82,6 +82,11 @@ public struct HandlerAttributes: Sendable {
     public var middlewares: [any MiddlewareProtocol]
     public var service: String?
 
+    /// Whether something decides who may pass (a rate limit only says how often).
+    public var isGuarded: Bool {
+        authRequired || permissions.contains(where: \.enforce) || !middlewareNames.isEmpty || !middlewares.isEmpty
+    }
+
     public init(
         authRequired: Bool = false,
         authAbility: String? = nil,

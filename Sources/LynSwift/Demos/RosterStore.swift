@@ -1134,7 +1134,7 @@ public enum RosterDemo {
                 "shifts": .int(Int64((try? Db.table("shifts").count()) ?? 0))
             ])
         })
-        Admin.registerEndpoint(id: "endpoint:GET:/api/health", method: "GET", path: "/api/health", fn: "health", spec: AdminSpec(group: "Roster Overview", type: .stats, title: "ShiftGrid Health", order: 1), source: "ui/api/endpoints.lyns")
+        Admin.registerEndpoint(id: "endpoint:GET:/api/health", method: "GET", path: "/api/health", fn: "health", spec: AdminSpec(group: "Roster Overview", type: .stats, title: "ShiftGrid Health", order: 1), source: "ui/api/endpoints.lyns", isPublic: true)
 
         routes.addEndpoint(EndpointRoute(method: "GET", pattern: "/api/holidays", name: "holidays", sourceFile: "ui/api/endpoints.lyns") { _, args in
             let year = DemoBootstrap.asInt(args["year"])
@@ -1144,7 +1144,7 @@ public enum RosterDemo {
         routes.addEndpoint(EndpointRoute(method: "GET", pattern: "/api/roster/forecast", name: "roster_forecast", sourceFile: "ui/api/endpoints.lyns") { _, args in
             Response.json(forecastData(week: args["week"]?.stringValue ?? ""))
         })
-        Admin.registerEndpoint(id: "endpoint:GET:/api/roster/forecast", method: "GET", path: "/api/roster/forecast", fn: "roster_forecast", spec: AdminSpec(group: "Roster Overview", type: .stats, title: "Weekly Budget Forecast", order: 2), source: "ui/api/endpoints.lyns")
+        Admin.registerEndpoint(id: "endpoint:GET:/api/roster/forecast", method: "GET", path: "/api/roster/forecast", fn: "roster_forecast", spec: AdminSpec(group: "Roster Overview", type: .stats, title: "Weekly Budget Forecast", order: 2), source: "ui/api/endpoints.lyns", isPublic: true)
 
         routes.addEndpoint(EndpointRoute(method: "GET", pattern: "/api/payroll/{jobId}/download", name: "download_payroll", params: [RpcParamSpec("jobId", type: .int)], sourceFile: "ui/api/endpoints.lyns") { _, args in
             let jid = DemoBootstrap.asInt(args["jobId"])
