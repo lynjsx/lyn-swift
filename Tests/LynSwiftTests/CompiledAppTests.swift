@@ -39,9 +39,9 @@ final class CompiledAppTests: XCTestCase {
         probe.stop()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = ["--dir", dir, "--port", "\(port)"]
+        p.arguments = ["--dir", dir, "--port", "\(port)", "--admin"]
         p.standardOutput = FileHandle.nullDevice
-        p.environment = ProcessInfo.processInfo.environment.merging(["LYN_ENV": "development"]) { $1 }
+        p.environment = ProcessInfo.processInfo.environment.merging(["LYN_ENV": "development", "ADMIN_PASSWORD": "sesame"]) { $1 }
         try p.run()
         let origin = "http://127.0.0.1:\(port)"
         for _ in 0..<100 {
@@ -127,11 +127,12 @@ final class CompiledAppTests: XCTestCase {
     // MARK: The server runs the app's own code
 
     func testTheServerRunsTheAppsOwnSwift() throws {
-        let pages = try drive([("/own", ["#rpc"])])
+        let pages = try drive([("/own", ["#rpc", "#fetch"])])
         let p = pages["/own"]!
         XCTAssertEqual(p.errors, [])
         XCTAssertTrue(p.source.contains("<h1>mine 42 of 2</h1>"), "a value a component computes")
-        XCTAssertEqual(p.seen.map(\.label), ["", "HEARD HEY"])
+        XCTAssertEqual(p.seen.map(\.label), ["", "HEARD HEY", "HEARD HEY"])
+        XCTAssertTrue(p.seen[2].html.contains("<p id=\"fetched\"><!--pe:t:2-->6") || p.seen[2].html.contains(">6<"), "call() with a function of the app")
         XCTAssertEqual(try rpc("shout", "[\"straße\"]").body, "{\"ok\":true,\"result\":\"HEARD STRASSE\"}")
         // Arguments are the types the function takes, and errors are the function's own
         XCTAssertEqual(try rpc("shout", "[5]").status, 400)
@@ -141,12 +142,55 @@ final class CompiledAppTests: XCTestCase {
         XCTAssertEqual(try rpc("pick", "[[7,8]]").body, "{\"ok\":true,\"result\":{\"id\":7,\"label\":\"#7\",\"half\":3.5}}")
     }
 
-    func testOnlyWhatHandlersCallCanBeCalled() throws {
-        for fn in ["loadSecret", "item", "admin_wipe", "nothing"] {
-            let r = try rpc(fn, "[]")
-            XCTAssertEqual(r.status, 404, "\(fn): \(r.body)")
-            XCTAssertFalse(r.body.contains(TestPages.secret))
+    /// Only the functions that browser code calls are there for POST /_lyn/rpc, whoever asks. The rest answer as a name
+    /// that doesn't exist does.
+    func testOnlyWhatBrowserCodeCallsCanBeCalled() throws {
+        let ann = try cookie("admin"), admin = try console()
+        for who in [[:], ann, admin] {
+            func ask(_ fn: String, _ args: String = "[]") throws -> (status: Int, body: String) {
+                try request("/_lyn/rpc", "POST", "{\"fn\":\"\(fn)\",\"args\":\(args)}", who.merging(["X-Lyn-Rpc": "1"]) { $1 })
+            }
+            XCTAssertEqual(try ask("shout", "[\"a\"]").body, "{\"ok\":true,\"result\":\"HEARD A\"}", "called by a handler")
+            XCTAssertEqual(try ask("fetched", "[2]").body, "{\"ok\":true,\"result\":4}", "called by call()")
+            XCTAssertEqual(try ask("people").status, 200, "called by live()")
+            // used by nobody, by the server, private, a component, an endpoint, the admin console's
+            for fn in ["uncalled", "loadSecret", "item", "hidden", "Own", "Secret", "health", "wipeShop", "admin_wipe", "WIPESHOP", "nothing"] {
+                let r = try ask(fn)
+                XCTAssertEqual(r.status, 404, fn)
+                XCTAssertEqual(r.body, "{\"ok\":false,\"error\":\"Unknown server function '\(fn)'\"}")
+            }
+            let batch = try request("/_lyn/rpc", "POST", "{\"batch\":[{\"fn\":\"wipeShop\",\"args\":[]},{\"fn\":\"uncalled\",\"args\":[]}]}", who.merging(["X-Lyn-Rpc": "1"]) { $1 })
+            XCTAssertEqual(batch.body.components(separatedBy: "Unknown server function").count - 1, 2, batch.body)
         }
+        // The console's are the console's, behind its sign-in
+        func invoke(_ h: [String: String], _ id: String) throws -> (status: Int, body: String) {
+            try request("/_lyn/admin/api/invoke", "POST", "{\"id\":\"\(id)\",\"args\":{}}", h.merging(["X-Lyn-Admin": "1"]) { $1 })
+        }
+        XCTAssertEqual(try invoke([:], "wipeShop").status, 401)
+        XCTAssertEqual(try invoke(ann, "wipeShop").status, 401)
+        XCTAssertTrue(try invoke(admin, "wipeShop").body.contains("\"result\":\"wiped\""))
+        XCTAssertEqual(try invoke(admin, "uncalled").status, 404)
+    }
+
+    /// The cookie of who signs in to the app, with a permission.
+    private func cookie(_ may: String) throws -> [String: String] { ["Cookie": try setCookie("/signin?may=\(may)", nil, [:])] }
+    /// The cookie of who signs in to the admin console.
+    private func console() throws -> [String: String] {
+        ["Cookie": try setCookie("/_lyn/admin/api/login", "{\"username\":\"admin\",\"password\":\"sesame\"}", ["X-Lyn-Admin": "1", "Content-Type": "application/json"])]
+    }
+    private func setCookie(_ path: String, _ body: String?, _ headers: [String: String]) throws -> String {
+        var req = URLRequest(url: URL(string: try app().origin + path)!)
+        req.httpMethod = body == nil ? "GET" : "POST"
+        req.httpBody = body.map { Data($0.utf8) }
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let out = Locked("")
+        let done = DispatchSemaphore(value: 0)
+        URLSession(configuration: .ephemeral).dataTask(with: req) { _, r, _ in
+            out.current = ((r as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie") ?? "").components(separatedBy: ";")[0]
+            done.signal()
+        }.resume()
+        done.wait()
+        return out.current
     }
 
     func testEndpointsTakeTheirParametersTypes() throws {
@@ -264,17 +308,6 @@ final class CompiledAppTests: XCTestCase {
     // MARK: Guards
 
     func testEveryGuardRuns() throws {
-        func cookie(_ may: String) throws -> [String: String] {
-            let out = Locked<String>("")
-            let done = DispatchSemaphore(value: 0)
-            let config = URLSessionConfiguration.ephemeral
-            URLSession(configuration: config).dataTask(with: URL(string: try app().origin + "/signin?may=\(may)")!) { _, r, _ in
-                out.current = ((r as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie") ?? "").components(separatedBy: ";")[0]
-                done.signal()
-            }.resume()
-            done.wait()
-            return ["Cookie": out.current]
-        }
         let ann = try cookie("nothing"), seer = try cookie("p.see"), team = ["X-Team": "1"]
         func through(_ name: String, _ headers: [String: String]) throws -> [Bool] {
             [

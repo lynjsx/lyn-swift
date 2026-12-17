@@ -1385,8 +1385,18 @@ final class ComponentCompiler {
                 if let v { vars.append("\(slot):\(js(v))") }
             }
             let cx = Cx(env: x.env, phi: Bdd.yes, site: Site(certain: false, anchor: x.site.anchor), handler: true, epoch: newEpoch())
-            var parts = ["vars:{\(vars.joined(separator: ","))}", "lazy:\(c.lazy)", "url:(s,p)=>(\(try text(x.url, cx)))", "method:(s,p)=>\(js(c.method))"]
+            var parts = ["vars:{\(vars.joined(separator: ","))}", "lazy:\(c.lazy)"]
+            if case .call(let f, _) = x.url.bare.k, case .id(let name) = f.k, let d = symbols.functions[name], !d.isComponent {
+                // A function of the app, called as from a handler
+                if let o = x.options.first { throw error("call(\(name)(...)) calls a server function, which has no \(o.0)", o.1.r.lowerBound) }
+                parts.append("fn:async(s,p)=>\(try code(x.url, cx).js)")
+                callJs.append("{\(parts.joined(separator: ","))}")
+                awaits = false
+                continue
+            }
+            parts += ["url:(s,p)=>(\(try text(x.url, cx)))", "method:(s,p)=>\(js(c.method))"]
             for (n, e) in x.options { parts.append("\(n):(s,p)=>(\(try code(e, cx).js))") }
+            if awaits { throw error("call()'s URL and options can't come from a server function: compute them in a `let` that reads no state, or call the function itself: call(load(...))", x.url.r.lowerBound) }
             callJs.append("{\(parts.joined(separator: ","))}")
         }
     }

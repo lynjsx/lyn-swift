@@ -211,6 +211,9 @@ public final class LynProject: @unchecked Sendable {
             }
         }
         let called = Set(files.flatMap(\.calledServerFunctions))
+        for f in files.flatMap(\.serverFunctions) where f.adminSpec != nil && called.contains(f.name) && !f.attributes.isGuarded {
+            errors.append(f.decl.src.error("\(f.name)() is for the admin console, and an event handler or live() calls it too: say who else may, with @Auth or @Permission", at(f, ["Admin"])?.offset ?? f.decl.start))
+        }
         var used: Set<String>?
         for f in files.flatMap(\.serverFunctions) where f.route == nil && f.adminSpec == nil && f.attributes.service == nil && !called.contains(f.name) && !f.name.hasPrefix("admin_") {
             guard let d = at(f, ["Auth", "Permission", "RateLimit", "Middleware"]) else { continue }
@@ -383,6 +386,7 @@ public final class LynProject: @unchecked Sendable {
     }
 
     private func rebuildRegistries() {
+        let called = Set(compiledFiles.flatMap(\.calledServerFunctions))
         for cf in compiledFiles {
             for comp in cf.components {
                 ComponentRegistry.register(ComponentRegistry.Entry(
@@ -407,7 +411,8 @@ public final class LynProject: @unchecked Sendable {
                         name: fn.name,
                         params: fn.params,
                         attributes: fn.attributes,
-                        sourceFile: cf.filePath
+                        sourceFile: cf.filePath,
+                        exposed: called.contains(fn.name)
                     ) { _, _ in
                         throw LynFrameworkError("\(fn.name)() is Swift that has to be compiled: run the app with `lyns serve` or `lyns build`", status: 501)
                     })

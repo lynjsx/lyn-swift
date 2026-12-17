@@ -70,6 +70,7 @@ final class CompileErrorTests: XCTestCase {
             ("@Admin(group: \"x\")\nfunc Part() -> LynNode { return (<p>x</p>) }", "@Admin is for functions"),
             ("@Route(\"POST\", \"/x\")\nfunc Part() -> LynNode { return (<p>x</p>) }", "A page answers GET"),
             ("@Auth\nfunc pay() -> Int { return 5 }\n@Route(\"/x\")\nfunc Part() -> LynNode { let p = pay(); return (<p>{p}</p>) }", "no event handler or live() calls pay()"),
+            ("@Admin(group: \"x\")\nfunc wipe() -> Int { return 5 }\n@Route(\"/x\")\nfunc Part() -> LynNode { return (<p onClick={() => wipe()}>x</p>) }", "wipe() is for the admin console"),
             ("@RateLimit(max: limit)\nfunc pay() -> Int { return 5 }", "values are written out"),
             ("@RateLimit(maximum: 5)\nfunc pay() -> Int { return 5 }", "@RateLimit has no 'maximum'"),
             ("@Auth\nlet x = 5", "goes in front of a function"),

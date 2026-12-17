@@ -468,7 +468,8 @@ public enum ServerRegistry {
         public let attributes: HandlerAttributes
         public let handler: @Sendable ([LynValue], [String: LynValue]) throws -> LynValue
         public let sourceFile: String?
-        /// Whether browsers may call it. The compiler registers a function only an admin panel uses without it.
+        /// Whether browsers may call it. To them, the others are unknown functions: those of the admin console, and those that
+        /// no browser code of the app calls.
         public let exposed: Bool
 
         public init(
@@ -701,11 +702,8 @@ public enum ServerRegistry {
 
         // Check global guard with canonical name
         let entry = get(fn)
-        if fromBrowser, let entry, !entry.exposed {
+        if fromBrowser, let entry, !entry.exposed || Admin.isPrivate(entry.name, entry.attributes) {
             return InvocationResult(ok: false, status: 404, result: .null, error: "Unknown server function '\(fn)'", data: nil)
-        }
-        if fromBrowser, let entry, Admin.refuses(entry.name, entry.attributes) {
-            return InvocationResult(ok: false, status: 403, result: .null, error: "\(entry.name)() is for the admin console. To call it from a page, give it a guard of its own (@Auth, @Permission)", data: nil)
         }
         let canonicalName = entry?.name ?? fn
 

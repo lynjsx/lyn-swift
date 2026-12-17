@@ -30,6 +30,11 @@ enum TestPages {
 
     func loadSecret() -> String { return ["S3C", "RET"].joined() }
     func admin_wipe() -> String { return loadSecret() }
+    func uncalled() -> String { return loadSecret() }
+    private func hidden() -> String { return loadSecret() }
+    func fetched(n: Int) -> Int { return n * 2 }
+    @Admin(group: "Shop")
+    func wipeShop() -> String { return "wiped" }
     func shout(text: String) throws -> String { return "HEARD " + text.uppercased() }
     func item(_ id: Int) -> Item { return Item(id: id, label: "#\\(id)", half: Double(id) / 2, next: id > 5 && id != 7 ? id + 1 : nil) }
     func pick(ids: [Int], at: Int = 0) throws -> Item {
@@ -182,12 +187,15 @@ enum TestPages {
         let parts = who.split(separator: " ")
         var msg = state("")
         var one: Item? = state(nil)
+        let (data, _, _, _, run) = call(fetched(n: 1 + msg.count / 4), lazy: true)
         return (
             <main>
                 <h1>{who} of {parts.count}</h1>
                 <button id="rpc" onClick={() => msg = shout("hey")}>rpc</button>
                 <button onClick={() => one = try pick(ids: [4])}>pick</button>
                 <p id="label">{msg}</p>
+                <button id="fetch" onClick={() => run()}>fetch</button>
+                <p id="fetched">{data.intValue ?? 0}</p>
                 <p>{one?.label ?? "none"}</p>
             </main>
         )
