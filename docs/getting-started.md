@@ -245,4 +245,5 @@ wrong type on the server, show up in `lyns serve` and `lyns build`, with the `.l
 - [Pages](pages.md): URLs, layouts, navigation
 - [Snippets](snippets.md): short recipes to copy
 - [Building and Deploying](building-and-deploying.md)
+- The [example apps](../README.md#example-apps): `lyns serve examples/kanban` in the Lyn Swift folder
 - [Limits](limits.md): what this version doesn't do

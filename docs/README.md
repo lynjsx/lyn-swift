@@ -1,7 +1,6 @@
 # Documentation
 
-The guides for Lyn Swift 0.1.0. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and [Pages](pages.md), and keep [Limits](limits.md) at hand: this is a preview, and some parts
-don't work yet.
+The guides for Lyn Swift 0.1.0. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and [Pages](pages.md), and keep [Limits](limits.md) at hand: this is a preview.
 
 ## Start
 
@@ -18,8 +17,8 @@ don't work yet.
 | [Components](components.md) | Markup, state, `if`, events, server functions, `call()`, and what the page gets |
 | [Pages, Layouts and Navigation](pages.md) | URLs, parameters, titles, layouts, 404 |
 | [Shared Context](context.md) | State that several components share; layers |
-| [Swift in the Browser](browser-stdlib.md) | What handlers can use, and what to write instead of the rest |
-| [UI Components](ui-components.md) | Pages of a list, a table to search and sort, sharing components |
+| [Swift in the Browser](browser-stdlib.md) | What handlers can use, timers and listeners, and what to write instead of the rest |
+| [UI Components](ui-components.md) | A table, pages of a list, a page over a table, sharing components |
 
 ## Server
 
@@ -49,6 +48,6 @@ don't work yet.
 | [Hot Reloading](hot-reloading.md) | What `lyns serve` picks up |
 | [Lyn Studio](studio.md) | Routes, database and requests while developing |
 | [Editors](editors.md) | Colors and errors in VS Code, Neovim, Helix |
-| [Testing](testing.md) | `AppTester` |
+| [Testing](testing.md) | `AppTester`, and clicking through pages |
 | [Building and Deploying](building-and-deploying.md) | One program, what to copy, production mode |
-| [Limits](limits.md) | What doesn't work yet |
+| [Limits](limits.md) | What it doesn't do |

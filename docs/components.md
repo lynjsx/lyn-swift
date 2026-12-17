@@ -558,7 +558,7 @@ This hides; it doesn't protect. The function behind the button must check too. S
 | ``The type of `rows` isn't known here. Give it one, so the browser computes the same`` | Browser code needs to know whether something is an Int or a Double, or which fields it has. Annotate it: `let rows: [Row] = …` |
 | ``In a string this would show as "Optional(...)": unwrap it with `??` `` | `"\(name)"` with an Optional |
 | ``A condition is a Bool, and this is an Int`` | `n ? "a" : "b"`. Write `n > 0` |
-| ``The browser can't run this Swift: `setTimeout(…)`. Put it in a function of its own, which runs on the server`` | Code in a handler that has no translation. See [Swift in the Browser](browser-stdlib.md) |
-| `There is no function nope() in the project's .lyns files, so a handler can't call it on the server` | Misspelled, or the function is in a `.swift` file: handlers only call functions of `.lyns` files |
-| `There is no '_' to change here` | `_ = try save()` in a handler. Write `try save()` |
+| ``The browser can't run this Swift: `while n < 3 { … }`. Put it in a function of its own, which runs on the server`` | Code in a handler that has no translation. See [Swift in the Browser](browser-stdlib.md) |
+| `There is no function nope() in the project's .lyns files, so a handler can't call it on the server` | Misspelled, or a function of the component that stands further down: move it up |
+| `money() is in a .swift file, so only the server has it` | Handlers call functions of `.lyns` files only, so that no other function can be called from outside |
 | `'async' functions are not supported in .lyns components/handlers; server RPCs auto-await` | See [Limits](limits.md#swift) |

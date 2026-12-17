@@ -78,7 +78,7 @@ Handlers and state-dependent code have a part of Swift, with Swift's answers (In
 - Closures are `let`s and a value: `{ x in x.name }`, `$0`, `\.name`, `{ x in let y = x.n * 2; return "\(y)" }`. Arrays have map, compactMap, flatMap, filter, reduce, sorted, reversed, contains, first(where:), firstIndex, allSatisfy, joined, enumerated().map, prefix, suffix, min, max. Dictionaries: `d.keys.sorted().map { ... }`.
 - Statements in handlers: let/var, if, guard, for-in (no `where`, `break`, `continue`), do/catch (`error.localizedDescription`, `error.status`, `error.data`), `=`, `+=`, append, insert, remove, removeAll, toggle. No `while`, `switch`. A component's functions can call those above them.
 - Functions: max, min, abs, floor, ceil, round, sqrt, pow, clamp, sum, formatNumber, String(format:), Int(), Double(), String(), encodeURIComponent, isAllowed, zIndex, navigate(url, shallow:, replace:, title:, reload:), confirm, alert, prompt, print.
-- `window`, `document`, `localStorage`, `location`, `navigator` work; convert what they give: `String(localStorage.getItem("a") ?? "")`. Closures for browser functions are Swift's, with `window.` or `document.` in front: `window.setTimeout({ save() }, 300)`, `document.addEventListener("keydown", { e in … })`.
+- `window`, `document`, `localStorage`, `location`, `navigator` work; convert what they give: `String(localStorage.getItem("a") ?? "")`. Closures for browser functions are Swift's, not arrows: `window.setTimeout({ save() }, 300)`, `document.addEventListener("keydown", { e in … })`.
 
 ## Server
 
@@ -122,4 +122,4 @@ Handlers and state-dependent code have a part of Swift, with Swift's answers (In
 - [Editors](docs/editors.md)
 - [Testing](docs/testing.md)
 - [Building and Deploying](docs/building-and-deploying.md)
-- [Limits](docs/limits.md): what doesn't work yet
+- [Limits](docs/limits.md): what it doesn't do

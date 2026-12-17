@@ -130,7 +130,7 @@ func Theme() -> LynNode {
 }
 ```
 
-The browser's functions take closures, in Swift's form and with `window.` or `document.` in front. So there are timers and listeners:
+The browser's functions take closures, written as in Swift: `{ e in … }`, not `(e) => …`. So there are timers and listeners:
 
 ```swift
 // ui/components/search.lyns

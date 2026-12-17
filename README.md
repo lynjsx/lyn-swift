@@ -5,7 +5,7 @@ are translated to JavaScript, and a handler that calls a server function makes t
 
 Lyn Swift needs macOS 14 and Swift 6 (Xcode 16) or newer, and has no package dependencies. It doesn't build on Linux yet. Node.js isn't needed, except for its own tests.
 
-**Version 0.1.0 is a preview.** Some parts don't work yet. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app online.
+**Version 0.1.0 is a preview.** Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app online.
 
 Lyn Swift belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
 
