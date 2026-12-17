@@ -47,6 +47,8 @@ That's the whole model:
 
 ## Quickstart
 
+Lyn-Swift needs macOS 14 or newer and Swift 6 (Xcode 16 or newer). It doesn't build on Linux yet: it uses Darwin, CryptoKit, CommonCrypto and the system's SQLite. The tests also need Node.
+
 ```bash
 # Build LynSwift library & lyns CLI binary (zero external SwiftPM dependencies)
 swift build
