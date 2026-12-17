@@ -84,6 +84,8 @@ public final class LynProject: @unchecked Sendable {
         set { compiled.current = newValue }
     }
     private let compiled = Locked(false)
+    /// The permissions a compiled app's code names, for the admin console
+    let namedPermissions = Locked<[(key: String, kind: String, file: String, line: Int)]>([])
 
     public init(rootDir: String, routes: RouteTable = RouteTable()) {
         self.config = LynProjectConfig.load(from: rootDir)
@@ -330,6 +332,7 @@ public final class LynProject: @unchecked Sendable {
     }
 
     public func discoverPermissions() -> [(key: String, kind: String, file: String, line: Int)] {
+        if isCompiled { return namedPermissions.current }
         var out: [(key: String, kind: String, file: String, line: Int)] = []
         for cf in compiledFiles {
             out.append(contentsOf: cf.discoveredPermissions)

@@ -90,10 +90,10 @@ final class CompiledAppTests: XCTestCase {
     }
 
     /// Opens pages and clicks; a step is a selector, or a selector and what to type there.
-    private func drive(_ pages: [(uri: String, steps: [String])]) throws -> [String: Page] {
+    private func drive(_ pages: [(uri: String, steps: [String])], _ headers: [String: String] = [:]) throws -> [String: Page] {
         let spec = LynValue.object([
             ("origin", .string(try app().origin)), ("runtime", .string(Self.repo + "/runtime/dist/lyn.js")),
-            ("pages", .array(pages.map { p in .object([("uri", .string(p.uri)), ("steps", .array(p.steps.map { s in
+            ("pages", .array(pages.map { p in .object([("uri", .string(p.uri)), ("headers", .object(headers.mapValues { .string($0) })), ("steps", .array(p.steps.map { s in
                 let parts = s.components(separatedBy: "=")
                 return parts.count == 2 ? .array([.string(parts[0]), .string(parts[1])]) : .string(s)
             }))]) }))
@@ -332,6 +332,11 @@ final class CompiledAppTests: XCTestCase {
         XCTAssertEqual(try parts([:]), [true, false, false])
         XCTAssertEqual(try parts(ann), [true, true, false])
         XCTAssertEqual(try parts(seer), [true, true, true])
+        // In markup the browser renders too
+        XCTAssertEqual(try drive([("/g/later", ["#inc"])])["/g/later"]!.seen.map(\.label), ["", ""])
+        XCTAssertEqual(try drive([("/g/later", ["#inc"])], seer)["/g/later"]!.seen.map(\.label), ["", "see part"])
+        // The console lists the permissions the code names
+        XCTAssertTrue(try request("/_lyn/admin/api/rbac", "GET", nil, try console().merging(["X-Lyn-Admin": "1"]) { $1 }).body.contains("p.see"))
         // live() loads what its function guards
         XCTAssertFalse(try request("/g/live").body.contains("ann 100"))
         XCTAssertTrue(try request("/g/live", "GET", nil, ann).body.contains("ann 100"))

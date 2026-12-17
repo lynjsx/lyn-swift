@@ -109,6 +109,11 @@ enum TestPages {
 
         @Route("/g/parts")
         func Parts_g() -> LynNode { return (<main>here<MemberPart /><SeePart /></main>) }
+        @Route("/g/later")
+        func Later_g() -> LynNode {
+            var n = state(0)
+            return (<main><button id="inc" onClick={() => n += 1}>x</button><p id="label">{n > 0 ? <SeePart /> : nil}</p></main>)
+        }
         @Route("/g/live")
         func Live_g() -> LynNode {
             var rows: [String] = live(salaries())

@@ -2,7 +2,7 @@
 
 // node drive.js < spec: opens pages of a running app in the fake browser and clicks through them. The server's answers
 // are real ones: pages, and the functions that handlers call. Prints what each page shows after each step.
-//   { "origin": "http://127.0.0.1:1234", "runtime": ".../lyn.js", "pages": [{ "uri": "/a", "steps": ["#inc", ["#name", "Bo"]] }] }
+//   { "origin": "http://127.0.0.1:1234", "runtime": ".../lyn.js", "pages": [{ "uri": "/a", "steps": ["#inc", ["#name", "Bo"]], "headers": {...} }] }
 
 const fs = require('node:fs');
 const { installBrowser, settle, serialize } = require('./fake-browser.js');
@@ -11,14 +11,14 @@ const spec = JSON.parse(fs.readFileSync(0, 'utf8'));
 const realFetch = global.fetch;
 
 async function drive(page) {
-  const res = await realFetch(spec.origin + page.uri);
+  const res = await realFetch(spec.origin + page.uri, { headers: page.headers || {} });
   const body = await res.text();
   const b = installBrowser({ [page.uri]: { status: res.status, headers: Object.fromEntries(res.headers), body } }, page.uri, spec.origin);
   let calls = 0;
   global.fetch = async (url, init) => {
     calls++;
     try {
-      const r = await realFetch(String(new URL(url, spec.origin)), { ...init, headers: { ...init.headers, Origin: spec.origin } });
+      const r = await realFetch(String(new URL(url, spec.origin)), { ...init, headers: { ...init.headers, ...page.headers, Origin: spec.origin } });
       const text = await r.text();
       return { ok: r.ok, status: r.status, url: r.url, headers: r.headers, text: async () => text, json: async () => JSON.parse(text) };
     } finally {

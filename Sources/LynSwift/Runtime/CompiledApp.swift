@@ -5,6 +5,7 @@ public enum CompiledApp {
     /// dir: the project's folder, or nil for the one it is started in (or `--dir`).
     public static func main(
         arguments: [String] = CommandLine.arguments, dir: String? = nil,
+        permissions: [(key: String, kind: String, file: String, line: Int)] = [],
         register: (RouteTable) throws -> Void, bootstrap: (LynApp) throws -> Void = { _ in }
     ) -> Int32 {
         let args = Array(arguments.dropFirst())
@@ -13,6 +14,8 @@ public enum CompiledApp {
             guard FileManager.default.changeCurrentDirectoryPath(root) else { throw LynFrameworkError("No such folder: \(root)") }
             let project = LynProject(rootDir: root)
             project.isCompiled = true
+            project.namedPermissions.current = permissions
+            if !permissions.isEmpty { _ = Permissions.discoverInProject(project) }
             if let service = CliApplication.flagValue("--service", in: args) { Env.set("LYN_SERVICE", service) }
             if !Db.isConnected() {
                 let dsn = Env.get("DB_DSN") ?? "sqlite:database/app.sqlite"

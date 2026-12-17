@@ -120,12 +120,14 @@ public final class AppBuilder {
         import LynSwift
 
         @main struct LynAppMain {
+            static let permissions: [(key: String, kind: String, file: String, line: Int)] = [\(project.discoverPermissions().map { "(\(swiftLiteral($0.key)), \(swiftLiteral($0.kind)), \(swiftLiteral(project.relativePath($0.file))), \($0.line))" }.joined(separator: ", "))]
+
             static func register(_ routes: RouteTable) {
         \(body)    }
 
             static func main() {
                 \(release ? "LynResources.embed(lynEmbeddedResources)" : "")
-                exit(CompiledApp.main(register: register\(boot ? ", bootstrap: bootstrap" : "")))
+                exit(CompiledApp.main(permissions: permissions, register: register\(boot ? ", bootstrap: bootstrap" : "")))
             }
         }
 
