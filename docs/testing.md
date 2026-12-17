@@ -120,7 +120,8 @@ Each throws when it doesn't hold, and gives the response back, so they can be ch
 | `assertRpcOk()`, `assertRpcError("required")` | What a called function answered |
 | `.status`, `.body`, `.header(name)`, `try .json()`, `try .rpcResult()` | To look yourself |
 
-`Mailer.fake()` catches [mail](mail.md#in-tests), `Permissions.grant(["reports.view"])` gives permissions to everyone until `Permissions.grant(nil)`, and
+`Outbound.mock { method, url, headers, body in Outbound.HTTPResult(status: 200, body: Data("{}".utf8)) }` answers the app's own requests to other servers until
+`Outbound.mock(nil)`, `Mailer.fake()` catches [mail](mail.md#in-tests), `Permissions.grant(["reports.view"])` gives permissions to everyone until `Permissions.grant(nil)`, and
 `Queue.work()` does the waiting jobs.
 
 ## Clicking through a page

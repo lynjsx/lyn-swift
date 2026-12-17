@@ -152,6 +152,6 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(ran.current, 0)
         XCTAssertEqual(results.map(\.status), Array(repeating: "failed", count: 4))
         XCTAssertThrowsError(try LynApp().serve(port: 0, blocking: false)) { XCTAssertTrue($0.localizedDescription.contains("'typo': Invalid cron"), $0.localizedDescription) }
-        XCTAssertThrowsError(try Schedule.call("x") {}.cron("* * * *"))
+        for text in ["* * * *", "/ * * * *", "*/0 * * * *", "5-1 * * * *", "60 * * * *", ""] { XCTAssertThrowsError(try Schedule.call("x") {}.cron(text), text) }
     }
 }

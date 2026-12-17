@@ -167,6 +167,19 @@ public enum Outbound {
         public let headers: [String: String]
         public let body: Data
         public var bodyString: String { String(decoding: body, as: UTF8.self) }
+
+        public init(status: Int = 200, headers: [String: String] = [:], body: Data = Data()) {
+            self.status = status
+            self.headers = headers
+            self.body = body
+        }
+    }
+
+    /// `a=1&b=x%26y`: a form's fields as a request's body has them.
+    public static func form(_ fields: [(String, String)]) -> Data {
+        let plain = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        func escape(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: plain) ?? "" }
+        return Data(fields.map { "\(escape($0.0))=\(escape($0.1))" }.joined(separator: "&").utf8)
     }
 
     public typealias MockHandler = @Sendable (String, String, [String: String], Data?) throws -> HTTPResult

@@ -78,7 +78,7 @@ public struct CronExpression: Sendable, Equatable {
         var out = Set<Int>()
         for part in field.split(separator: ",") {
             let stepParts = part.split(separator: "/")
-            guard stepParts.count <= 2 else { throw LynFrameworkError("Invalid cron field '\(field)'") }
+            guard (1...2).contains(stepParts.count) else { throw LynFrameworkError("Invalid cron field '\(field)'") }
             let step = stepParts.count == 2 ? (Int(stepParts[1]) ?? -1) : 1
             guard step >= 1 else { throw LynFrameworkError("Invalid cron step in '\(field)'") }
 
