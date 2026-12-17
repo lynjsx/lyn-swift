@@ -48,8 +48,6 @@ App/index.lyns:14: Fatal error: Unexpectedly found nil while unwrapping an Optio
 
 `lyns serve --no-hot` builds once, and neither watches files nor updates pages. In [production mode](building-and-deploying.md#production-mode) it is always off.
 
-With `navigationMode = "mpa"` ([Navigation](pages.md#navigation)) the pages don't update by themselves in 0.1.0, and the browser's console shows an error about it. Reload them.
-
 ## Behind it
 
 Pages ask `/_lyn/hmr` about once a second for the state of the last build. It answers this machine only, and not at all in production.

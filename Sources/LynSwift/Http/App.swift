@@ -15,7 +15,8 @@ public final class LynApp: @unchecked Sendable {
     public private(set) var studio: Studio?
     public private(set) var adminPanel: AdminPanel?
     public private(set) var profiler: Profiler?
-    public var navigation: String = "spa"
+    /// `spa`: links swap the page in place. `mpa`: they load it. From lyn.json, unless the bootstrap says otherwise
+    public var navigation: String { get { routes.navigationMode } set { routes.navigationMode = newValue } }
     public var rpcPath: String = ServerRegistry.defaultPath
     public var runtimePath: String = BrowserRuntime.defaultPath
     public var cspNonce: String?

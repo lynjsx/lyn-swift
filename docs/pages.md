@@ -190,16 +190,4 @@ func CreateButton() -> LynNode {
 
 After a swap the browser sends the event `lyn:navigated` on `document`, for scripts of your own such as analytics.
 
-To load every page normally, say so in the bootstrap file. (The key `navigation` in `lyn.json` has no effect in 0.1.0.)
-
-```swift
-// app/bootstrap.swift
-import LynSwift
-
-func bootstrap(_ app: LynApp) throws {
-    app.routes.navigationMode = "mpa"
-}
-```
-
-Then a page without interactive components has no JavaScript at all in production. In development, [hot reloading](hot-reloading.md) doesn't
-work with this setting in 0.1.0: reload the page yourself.
+To load every page normally, put `"navigation": "mpa"` in `lyn.json`. Then a page without interactive components has no JavaScript at all in production.

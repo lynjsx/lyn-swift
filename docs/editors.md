@@ -98,7 +98,7 @@ complete names of Lyn.
 
 ```bash
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lyns lsp
-# Content-Length: 353
+# Content-Length: 327
 #
 # {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-swift-lsp","version":"0.1.0"}}}
 ```

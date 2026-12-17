@@ -22,7 +22,7 @@ It runs on Macs with the processor of the one that built it. It doesn't run on L
 | `database/migrations/` | If the bootstrap file runs them |
 | `.env` | One for that machine, with its own `APP_KEY`. Not yours |
 
-Not needed: `ui/`, `app/`, `lyn.json` with the default folders, `.lyn-cache/`.
+Copy `lyn.json` too if it has `navigation` or `public` in it. Not needed: `ui/`, `app/`, `.lyn-cache/`.
 
 ```bash
 rsync -a dist/app public database/migrations server:/srv/shop/ --relative

@@ -227,7 +227,7 @@ public enum PageRenderer {
         if needsCoreRuntime {
             scripts += "\n<script src=\"\(Html.escape(opts.runtimePath))?v=\(Html.escape(ver))\" data-lyn-runtime\(nonceAttr)></script>"
         }
-        if opts.navigation == "spa" {
+        if opts.navigation == "spa" || opts.hmrPath != nil { // (hot reloading swaps pages with it)
             scripts += "\n<script src=\"\(Html.escape(opts.runtimePath))?part=nav&amp;v=\(Html.escape(ver))\" data-lyn-runtime\(nonceAttr)></script>"
         }
         if opts.hmrPath != nil {

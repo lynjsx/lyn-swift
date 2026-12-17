@@ -195,4 +195,20 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(got, messages)
         XCTAssertNil(LspServer.extractFrame(from: Data("Content-Length: 9223372036854775807\r\n\r\nx".utf8)))
     }
+
+    func testNavigationOfLynJson() throws {
+        func page(_ json: String, hot: Bool = false) throws -> String {
+            let app = LynApp(project: LynProject(rootDir: try folder(["lyn.json": json])))
+            ComponentRegistry.register(ComponentRegistry.Entry(name: "Plain", renderer: { _, _ in "<p>x</p>" }))
+            app.routes.addPage(PageRoute(pattern: "/", componentName: "Plain"))
+            if hot { try app.hot() }
+            return AppTester(app).get("/").body
+        }
+        XCTAssertTrue(try page("{}").contains("content=\"spa\""))
+        let mpa = try page("{\"navigation\": \"mpa\"}")
+        XCTAssertTrue(mpa.contains("content=\"mpa\""))
+        XCTAssertFalse(mpa.contains("<script"), "a static page has no script")
+        let hot = try page("{\"navigation\": \"mpa\"}", hot: true)
+        XCTAssertTrue(hot.contains("part=nav") && hot.contains("part=hmr"), "hot reloading needs the nav module")
+    }
 }

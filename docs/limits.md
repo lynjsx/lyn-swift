@@ -57,7 +57,6 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 
 ## Navigation and reloading
 
-- `navigation` in `lyn.json` has no effect (**bug**): [Navigation](pages.md#navigation). With `mpa`, pages don't reload themselves while developing (**bug**).
 - A change starts the app anew, which ends all sessions: [Hot Reloading](hot-reloading.md#what-a-new-start-loses).
 
 ## Requests
