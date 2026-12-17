@@ -9,7 +9,7 @@ enum TestPages {
             "lyn.json": "{ \"pages\": \"ui/pages\", \"bootstrap\": \"app/bootstrap.swift\" }", "app/bootstrap.swift": bootstrap,
             "ui/guards.lyns": guards, "ui/pages/staff/layout.lyns": "import LynSwift\n\n@Auth\nfunc StaffLayout(children: LynNode) -> LynNode { return (<div class=\"staff\">{children}</div>) }\n",
             "ui/pages/staff/index.lyns": "import LynSwift\n\nfunc Staff() -> LynNode { return (<p>staff only</p>) }\n",
-            "ui/rows.lyns": rows, "ui/pages/home.lyns": home,
+            "ui/rows.lyns": rows, "database/migrations/001_notes.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\n-- down\nDROP TABLE notes;\n", "ui/pages/home.lyns": home,
             "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity
         ]
         for (name, c) in conditions {
@@ -41,6 +41,11 @@ enum TestPages {
         guard at < ids.count else { throw RpcError("No item \\(at)", status: 404) }
         return item(ids[at])
     }
+
+    @Route("POST", "/api/notes")
+    func addNote(text: String) throws -> Int64 { return try Queue.dispatch("note", payload: ["text": .string(text)]) }
+    @Route("GET", "/api/notes")
+    func notes() throws -> [String] { return try Db.table("notes").orderBy("id").get().compactMap { $0["body"]?.stringValue } }
 
     @Route("GET", "/api/health")
     func health() -> [String: Bool] { return ["ok": true] }
@@ -84,6 +89,10 @@ enum TestPages {
     func bootstrap(_ app: LynApp) throws {
         Attributes.registerMiddleware("Team", TeamOnly())
         Live.channel("people") { _, _ in true }
+        Queue.register("note") { payload, _ in
+            try Db.execute("INSERT INTO notes (body) VALUES (?)", [.string(try shout(text: payload["text"]?.stringValue ?? ""))])
+        }
+        Schedule.call("tick", expression: "* * * * *") { _ = try Queue.dispatch("note", payload: ["text": "tick"], queue: "low") }
         app.routes.addEndpoint(EndpointRoute(pattern: "/signin", name: "signin", params: [RpcParamSpec("may", type: .string)]) { request, args in
             Auth.login(["id": "7", "name": "Ann", "permissions": .array([args["may"] ?? ""])], request: request)
             return Response.text("in")

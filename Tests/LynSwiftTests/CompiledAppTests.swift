@@ -226,6 +226,39 @@ final class CompiledAppTests: XCTestCase {
         }
     }
 
+    // MARK: The app's own jobs
+
+    /// Runs the app's program with a command, and gives what it printed.
+    private func command(_ args: [String]) throws -> (status: Int32, out: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: try app().process.executableURL!.path)
+        p.arguments = args + ["--dir", try app().dir]
+        let out = Pipe()
+        p.standardOutput = out
+        try p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    func testMigrationsJobsAndScheduledTasksOfTheApp() throws {
+        XCTAssertTrue(try command(["migrate:status"]).out.contains("[pending] 001_notes"))
+        XCTAssertTrue(try command(["migrate"]).out.contains("Ran 1 migration(s)"))
+        XCTAssertEqual(try command(["migrate"]).out, "Nothing to migrate.\n")
+        XCTAssertEqual(try request("/api/notes", "POST", "{\"text\":\"one\"}").status, 200)
+        XCTAssertEqual(try request("/api/notes", "POST", "{\"text\":\"two\"}").status, 200)
+        XCTAssertEqual(try request("/api/notes").body, "[]", "a worker runs them, not the request")
+        XCTAssertTrue(try command(["queue:status"]).out.contains("\"pending\": 2"))
+        XCTAssertTrue(try command(["queue:work", "--max-jobs", "1"]).out.contains("Processed 1 job(s)"))
+        XCTAssertEqual(try request("/api/notes").body, "[\"HEARD ONE\"]")
+        XCTAssertTrue(try command(["schedule:list"]).out.contains("* * * * *  tick"))
+        XCTAssertTrue(try command(["schedule:run"]).out.contains("[ran] tick"))
+        // As `lyns queue:work` does: the app is built, and the command runs in it
+        XCTAssertEqual(CliApplication.run(args: ["lyns", "queue:work", try app().dir, "--queue", "low,default", "--stop-when-empty"]), 0)
+        XCTAssertEqual(try request("/api/notes").body, "[\"HEARD ONE\",\"HEARD TICK\",\"HEARD TWO\"]")
+        XCTAssertTrue(try command(["migrate:rollback"]).out.contains("Rolled back 1"))
+    }
+
     // MARK: An `if` follows state
 
     func testEveryFormOfIfFollowsState() throws {

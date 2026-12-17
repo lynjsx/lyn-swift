@@ -25,15 +25,14 @@ public enum CompiledApp {
                 }
                 _ = try Db.connect(dsn)
             }
+            let command = args.first ?? ""
+            if args.contains("--supervised") { exitWithParent() }
+            if command.hasPrefix("migrate") { return try AppCommands.migrate(command, Array(args.dropFirst())) }
             let app = LynApp(project: project)
             try register(app.routes)
             try bootstrap(app)
-
-            // `app queue:work`: the jobs and tasks the bootstrap set up
-            if let command = args.first, command.hasPrefix("queue:") || command.hasPrefix("schedule:") {
-                return CliApplication.run(args: ["app"] + args)
-            }
-            if args.contains("--supervised") { exitWithParent() }
+            // `app queue:work`: the jobs and the tasks that the bootstrap set up
+            if command.hasPrefix("queue:") || command.hasPrefix("schedule:") { return try AppCommands.run(command, Array(args.dropFirst())) }
 
             let production = Env.isProduction()
             if !production {
