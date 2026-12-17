@@ -376,4 +376,16 @@ final class CompiledAppTests: XCTestCase {
         let source = try request("/whole").body
         XCTAssertTrue(source.contains("a branch's own text"), "the text of every branch is in the page's code")
     }
+
+    /// A component's guard holds for what stands inside its tag too: nothing of it is in the page, the data neither.
+    func testAGuardedComponentsChildrenStayOnTheServer() throws {
+        let nobody = AppTester(origin: try app().origin), ann = AppTester(origin: try app().origin)
+        let refused = try nobody.get("/g/frames").assertOk().body
+        XCTAssertFalse(refused.contains(TestPages.secret), refused)
+        XCTAssertFalse(refused.replacingOccurrences(of: "(?s)<script.*?</script>", with: "", options: .regularExpression).contains("of those who may"))
+        try nobody.browser("/g/frames").click("#inc").assertSee("1").assertNoErrors().run(repoRoot: RunningApp.repo)
+        try ann.get("/signin?may=p.see").assertOk()
+        XCTAssertEqual(try ann.get("/g/frames").assertOk().body.components(separatedBy: "<u>" + TestPages.secret).count - 1, 3)
+        try ann.browser("/g/frames").click("#inc").click("#inc").assertSee("2: \(TestPages.secret)2").assertNoErrors().run(repoRoot: RunningApp.repo)
+    }
 }

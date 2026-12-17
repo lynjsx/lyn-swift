@@ -126,6 +126,27 @@ enum TestPages {
             var n = state(0)
             return (<main><button id="inc" onClick={() => n += 1}>x</button><p id="label">{n > 0 ? <SeePart /> : nil}</p></main>)
         }
+        func pay() -> [String] { return [loadSecret()] }
+        @Permission("p.see")
+        func Frame(title: String = "", children: LynNode) -> LynNode { return (<section>{title}{children}</section>) }
+        @Auth
+        func Members(children: LynNode) -> LynNode { return (<section>{children}</section>) }
+        @Permission("p.see")
+        func Pays(list: [String]) -> LynNode { return (<b>{list.joined(separator: ",")}</b>) }
+        @Route("/g/frames")
+        func Frames_g(which: String = "") -> LynNode {
+            var n = state(0)
+            let a = pay()
+            let b = pay()
+            let c = pay()
+            let d = pay()
+            return (<main><button id="inc" onClick={() => n += 1}>{n}</button>
+                <Frame title="of those who may"><i id="label">{n}: {a.map { x in <u>{x}{n}</u> }}</i></Frame>
+                <Members>{b.map { x in <u>{x}{n}</u> }}</Members>
+                <Pays list={c.filter { !$0.isEmpty && n >= 0 }} />
+                {n >= 0 ? <Frame><u>{d.first ?? ""}</u></Frame> : nil}
+            </main>)
+        }
         @Route("/g/live")
         func Live_g() -> LynNode {
             var rows: [String] = live(salaries())

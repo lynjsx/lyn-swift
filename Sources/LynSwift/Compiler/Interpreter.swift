@@ -95,6 +95,7 @@ struct Interpreter {
             case .some(let e): ctx.held[x.id] = try value(e) != .null
             case .show(let e): ctx.held[x.id] = try value(e).coercedString
             case .permission(let e): ctx.held[x.id] = Permissions.allowed(try value(e).coercedString)
+            case .auth(let ability): ctx.held[x.id] = ability.map { Auth.can($0) } ?? Auth.check()
             case .none: break
             }
         }

@@ -137,7 +137,7 @@ Several can stand together; they run in this order: rate limit, `@Auth`, `@Permi
 | A page, or the layout around it | `@Auth` and `@Permission` without a user: a redirect to `/login`. Otherwise 403 |
 | An endpoint | 401 or 403 as JSON |
 | A function that a handler, `live()` or `call()` calls | An error, 401 or 403. Its message is `Unauthenticated` or `Missing permission 'reports.delete'` |
-| Any other component | Nothing: the component is left out. Only `@Auth` and `@Permission` work there |
+| Any other component | Nothing: the component is left out, with what stands inside its tag and the data for it. Only `@Auth` and `@Permission` work there |
 
 Too many calls answer 429. Pages and endpoints say in `Retry-After` how many seconds to wait.
 

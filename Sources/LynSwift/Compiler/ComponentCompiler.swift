@@ -39,7 +39,7 @@ final class Capture: Origin {
     var isDecision = false
     var variable: Int?
     var problem: CompileError?
-    enum Source { case none, name(String), ex(Ex), some(Ex), show(Ex), permission(Ex) }
+    enum Source { case none, name(String), ex(Ex), some(Ex), show(Ex), permission(Ex), auth(String?) }
     var source = Source.none
     init(id: Int, key: String) { self.id = id; self.key = key }
 }
@@ -1215,6 +1215,7 @@ final class ComponentCompiler {
             cx.phi = bdd.and(cx.phi, bdd.variable(try permission(p, cx).variable!))
         }
         if j.isComponent {
+            for c in guards(j, cx) { cx.phi = bdd.and(cx.phi, bdd.variable(c.variable!)) }
             for a in j.attrs where a.name != "permission" && a.name != "key" {
                 if case .handler = a.value { throw error("<\(j.tag)> can't take an event handler (\(a.name)): components get values. Put the handler on an element, or share state with context()", a.offset) }
             }
@@ -1301,6 +1302,31 @@ final class ComponentCompiler {
         return found
     }
 
+    /// What a component's own guards (@Permission, @Auth) say: its tag's children and values are for those it lets in.
+    func guards(_ j: Jsx, _ cx: Cx) -> [Capture] {
+        guard let d = symbols.functions[j.tag], d.isComponent, let a = ((try? Directives(d)) ?? nil)?.attributes else { return [] }
+        var out: [Capture] = []
+        for p in a.permissions where p.enforce {
+            out.append(asked("allowed:\(js(p.key))", "Permissions.allowed(\(swiftLiteral(p.key)))", .permission(Ex(.string([.text(p.key)]), j.r.lowerBound..<j.r.lowerBound)), j.r.lowerBound, cx))
+        }
+        if a.authRequired {
+            let code = a.authAbility.map { "Auth.can(\(swiftLiteral($0)))" } ?? "Auth.check()"
+            out.append(asked("auth:\(a.authAbility ?? "")", code, .auth(a.authAbility), j.r.lowerBound, cx))
+        }
+        return out
+    }
+
+    /// A question about the visitor, which the server answers before the return.
+    private func asked(_ key: String, _ code: String, _ source: Capture.Source, _ offset: Int, _ cx: Cx) -> Capture {
+        let c = capture("if", key: key)
+        decision(c)
+        c.source = source
+        if dry == 0, hoisted.insert("\(key)\(c.id)@\(cx.site.anchor)").inserted {
+            edits.hoists.append((cx.site.anchor, "_ = __lyn.hold(\(c.id), \"bool\", \(code))", src.line(offset), c.id))
+        }
+        return c
+    }
+
     func permission(_ p: Jsx.Attr, _ cx: Cx) throws -> Capture {
         let code: String
         let key: String
@@ -1309,13 +1335,9 @@ final class ComponentCompiler {
         case .code(let e): code = src[e.r]; key = canon(e, cx.env)
         default: throw error("permission={...} is a permission's name", p.offset)
         }
-        let c = capture("if", key: "allowed:\(key)")
-        decision(c)
-        if case .code(let e) = p.value { c.source = .permission(e) } else if case .text(let s) = p.value { c.source = .permission(Ex(.string([.text(s)]), p.offset..<p.offset)) }
-        if dry == 0, hoisted.insert("allowed\(c.id)@\(cx.site.anchor)").inserted {
-            edits.hoists.append((cx.site.anchor, "_ = __lyn.hold(\(c.id), \"bool\", Permissions.allowed(\(code)))", src.line(p.offset), c.id))
-        }
-        return c
+        var asks = Ex(.string([.text("")]), p.offset..<p.offset)
+        if case .code(let e) = p.value { asks = e } else if case .text(let s) = p.value { asks = Ex(.string([.text(s)]), p.offset..<p.offset) }
+        return asked("allowed:\(key)", "Permissions.allowed(\(code))", .permission(asks), p.offset, cx)
     }
 
     private func bindPage(_ tree: Tree) throws {

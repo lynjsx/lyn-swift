@@ -1340,6 +1340,12 @@ extension ComponentCompiler {
                 cx.phi = bdd.and(cx.phi, bdd.variable(c.variable!))
             }
         }
+        if j.isComponent, !client {
+            for c in guards(j, cx) {
+                allowed = try [allowed, decided(c, cx)].compactMap { $0 }.joined(separator: "&&")
+                cx.phi = bdd.and(cx.phi, bdd.variable(c.variable!))
+            }
+        }
         let kids = try j.kids.map { k -> String in
             switch k {
             case .text(let s): return js(s)
