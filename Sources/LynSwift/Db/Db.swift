@@ -345,11 +345,13 @@ public enum Db {
     }
 
     public static func query(_ sql: String, _ bindings: [LynValue] = [], connection name: String = "default") throws -> [[String: LynValue]] {
-        try connection(name).query(sql, bindings)
+        Live.noteTables(in: sql)
+        return try connection(name).query(sql, bindings)
     }
 
     public static func select(_ sql: String, bindings: [LynValue] = [], connection name: String = "default") throws -> [[String: LynValue]] {
-        try connection(name).query(sql, bindings)
+        Live.noteTables(in: sql)
+        return try connection(name).query(sql, bindings)
     }
 
     @discardableResult

@@ -347,6 +347,15 @@ public enum Live {
         }
     }
 
+    /// The tables that SQL written by hand reads, as far as a channel lets somebody follow them.
+    static func noteTables(in sql: String) {
+        guard reads.current.tracking else { return }
+        let watched = state.withLock { $0.watchedTables }
+        for m in sql.matches(of: /(?i)\b(?:from|join)\s+["`\[]?([a-z_]\w*)/) where watched.contains(String(m.1)) {
+            recordTableRead(table: String(m.1), rowId: nil)
+        }
+    }
+
     public static func noteRead(table: String, rowIds: [String]) {
         if rowIds.isEmpty {
             recordTableRead(table: table, rowId: nil)
