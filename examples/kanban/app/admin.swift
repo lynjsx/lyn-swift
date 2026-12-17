@@ -60,7 +60,7 @@ func registerAdmin(_ routes: RouteTable) {
 
     Admin.register(
         "create_admin_member", group: "Users & Team", type: .form, title: "Create Member",
-        description: "Provision a new workspace user with default password demo1234.", order: 2,
+        description: "Provision a new workspace user, with password \(isDemo ? demoPassword : "FIRST_PASSWORD").", order: 2,
         submitLabel: "Create Member",
         params: [
             RpcParamSpec("name", type: .string), RpcParamSpec("email", type: .string),
@@ -82,7 +82,7 @@ func registerAdmin(_ routes: RouteTable) {
         }
         let id = try Db.insertGetId(
             "INSERT INTO users (name, email, password_hash, role, title, avatar_color, capacity_pts) VALUES (?, ?, ?, ?, ?, '#6366f1', 16)",
-            [.string(name), .string(email), .string(Auth.hash("demo1234")), .string(role), .string(title)]
+            [.string(name), .string(email), .string(Auth.hash(firstPassword())), .string(role), .string(title)]
         )
         return .object(["id": .int(Int64(id)), "name": .string(name), "email": .string(email), "role": .string(role), "title": .string(title)])
     }
@@ -129,7 +129,7 @@ func registerAdmin(_ routes: RouteTable) {
                 continue
             }
             if !dryRun {
-                _ = try Db.insertGetId("INSERT INTO users (name, email, password_hash, role, title, avatar_color, capacity_pts) VALUES (?, ?, ?, ?, ?, '#0ea5e9', 16)", [.string(name), .string(email), .string(Auth.hash("demo1234")), .string(role), .string(title)])
+                _ = try Db.insertGetId("INSERT INTO users (name, email, password_hash, role, title, avatar_color, capacity_pts) VALUES (?, ?, ?, ?, ?, '#0ea5e9', 16)", [.string(name), .string(email), .string(Auth.hash(firstPassword())), .string(role), .string(title)])
             }
             imported += 1
             created.append(.object([("name", .string(name)), ("email", .string(email)), ("role", .string(role)), ("title", .string(title))]))

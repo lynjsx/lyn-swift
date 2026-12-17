@@ -5,7 +5,7 @@ import LynSwift
 func seedIfEmpty() throws {
     guard try Db.table("departments").count() == 0 else { return }
     let now = unixTime()
-    let pwHash = Auth.hash("demo1234")
+    let pwHash = try Auth.hash(firstPassword())
     let mon = Roster.mondayOf()
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = TimeZone(secondsFromGMT: 0)!

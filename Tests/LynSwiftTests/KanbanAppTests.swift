@@ -127,4 +127,8 @@ final class KanbanAppTests: XCTestCase {
         try tester.rpc("sign_in_user", args: [.string("jordan@sprintflow.io"), .string("demo1234")]).assertOk()
         try tester.get("/").assertOk().assertSee("Jordan Cruz")
     }
+
+    func testInProductionItIsNoDemo() throws {
+        try RunningApp.assertNoDemo("kanban", switching: ("switch_user", 1), signIn: ("sign_in_user", "jordan@sprintflow.io"), demo: "demo1234", see: "Jordan Cruz", reads: "load_team_workload")
+    }
 }

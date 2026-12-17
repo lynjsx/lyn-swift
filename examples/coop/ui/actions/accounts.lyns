@@ -3,14 +3,15 @@ import LynSwift
 
 // Signing in and out, and what the portal's frame and the dashboard show.
 
-func demoMembers() -> [Demo] { return demoPeople }
+/// Nobody in production.
+func demoMembers() -> [Demo] { return isDemo ? demoPeople : [] }
 
 /// Each gives the page to go to.
 @RateLimit(max: 20, decaySeconds: 60)
 func signIn(email: String, password: String) throws -> String {
     let mail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let member = try Store.all(Member.self).first { $0.email == mail }
-    guard Auth.verify(password, against: member?.passwordHash ?? ""), let member else { throw RpcError("Invalid email or password.", status: 401) }
+    guard passwordFits(password, member?.passwordHash), let member else { throw RpcError("Invalid email or password.", status: 401) }
     startSession(member.id)
     return member.isActive ? "/" : "/pending"
 }
@@ -46,6 +47,7 @@ func signOut() -> String {
 
 /// Signs in as one of the demo's people, without a password.
 func switchDemo(email: String) throws -> String {
+    guard isDemo else { throw RpcError("Sign in with your password", status: 403) }
     guard demoPeople.contains(where: { $0.email == email }), let member = try Store.all(Member.self).first(where: { $0.email == email }) else {
         throw RpcError("Demo member not found", status: 404)
     }

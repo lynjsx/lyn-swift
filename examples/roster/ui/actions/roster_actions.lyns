@@ -5,8 +5,9 @@ import LynSwift
 
 // MARK: - Accounts
 
-/// The demo's people, for the login page and the role switcher. Only pages call it, so it isn't reachable from outside.
+/// The demo's people, for the login page and the role switcher; nobody in production. Only pages call it, so it isn't reachable from outside.
 func demo_accounts() throws -> [Persona] {
+    if !isDemo { return [] }
     return try LynJson.decode(.array(Roster.demoAccounts().map { .object($0) }))
 }
 
@@ -15,6 +16,7 @@ func current_persona() throws -> Persona? {
 }
 
 func switch_persona(employeeId: Int) throws -> Bool {
+    guard isDemo else { throw RpcError("Sign in with your password", status: 403) }
     guard try Db.table("employees").where("id", employeeId).where("active", 1).first() != nil else { throw RpcError("Employee not found", status: 404) }
     startSession(employeeId)
     return true
@@ -25,7 +27,7 @@ func sign_in_employee(email: String, password: String) throws -> Bool {
     let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
     _ = try validate(["email": .string(mail), "password": .string(password)], ["email": "required|email", "password": "required|min:4"])
     let row = try Db.query("SELECT * FROM employees WHERE LOWER(email) = LOWER(?) AND active = 1", [.string(mail)]).first
-    guard Auth.verify(password, against: row?["password_hash"]?.stringValue ?? ""), let id = row?["id"]?.intValue else {
+    guard passwordFits(password, row?["password_hash"]?.stringValue), let id = row?["id"]?.intValue else {
         throw RpcError("Invalid credentials.", status: 401)
     }
     startSession(id)
@@ -215,7 +217,7 @@ func save_employee(id: Int, name: String, email: String, departmentId: Int, role
     } else {
         saved = try Db.insertGetId(
             "INSERT INTO employees (department_id, name, email, role, title, hourly_rate, max_hours_week, skills, password_hash, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
-            values + [.string(Auth.hash("demo1234"))]
+            values + [.string(Auth.hash(firstPassword()))]
         )
     }
     Roster.audit(by: manager, id > 0 ? "updated_employee" : "created_employee", "\(id > 0 ? "Updated" : "Added") staff member \(person)")

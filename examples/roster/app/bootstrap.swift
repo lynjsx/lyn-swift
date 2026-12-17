@@ -6,7 +6,7 @@ func bootstrap(_ app: LynApp) throws {
     try Migrator.migrate(directory: "database/migrations")
     try Queue.ensureTables()
     try seedIfEmpty()
-    Storage.register("local", disk: try LocalDisk(root: "storage", baseUrl: "/storage", signingKey: Env.get("APP_KEY") ?? "shiftgrid-dev-signing-key"))
+    Storage.register("local", disk: try LocalDisk(root: "storage", baseUrl: "/storage", signingKey: secret("APP_KEY", inDemo: "shiftgrid-dev-signing-key")))
 
     configureAuth()
 
@@ -37,8 +37,8 @@ private func configureAuth() {
         },
         sessionUserResolver: {
             if let id = Session.get("roster_uid")?.intValue { return try? Db.table("employees").where("id", id).where("active", 1).first().map { Auth.stripPassword($0) } }
-            // It's a demo: until they sign out, a visitor is the operations manager
-            if Session.get("roster_signed_out")?.boolValue == true { return nil }
+            // In the demo a visitor is the operations manager, until they sign out
+            if !isDemo || Session.get("roster_signed_out")?.boolValue == true { return nil }
             return try? Db.table("employees").where("role", "manager").orderBy("id").first().map { Auth.stripPassword($0) }
         }
     )

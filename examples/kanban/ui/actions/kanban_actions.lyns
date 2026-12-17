@@ -5,8 +5,9 @@ import LynSwift
 
 // MARK: - Accounts
 
-/// The demo's people, for "or instant demo persona". Only pages call it, so it isn't reachable from outside.
+/// The demo's people, for "or instant demo persona"; nobody in production. Only pages call it, so it isn't reachable from outside.
 func demo_users() throws -> [User] {
+    if !isDemo { return [] }
     return try LynJson.decode(.array(Board.demoUsers().map { .object($0) }))
 }
 
@@ -15,6 +16,7 @@ func current_user() throws -> User? {
 }
 
 func switch_user(userId: Int) throws -> Bool {
+    guard isDemo else { throw RpcError("Sign in with your password", status: 403) }
     guard try Db.table("users").where("id", userId).first() != nil else { throw RpcError("User not found", status: 404) }
     startSession(userId)
     return true
@@ -25,7 +27,7 @@ func sign_in_user(email: String, password: String) throws -> Bool {
     let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
     _ = try validate(["email": .string(mail), "password": .string(password)], ["email": "required|email", "password": "required|min:4"])
     let row = try Db.query("SELECT * FROM users WHERE LOWER(email) = LOWER(?)", [.string(mail)]).first
-    guard Auth.verify(password, against: row?["password_hash"]?.stringValue ?? ""), let id = row?["id"]?.intValue else {
+    guard passwordFits(password, row?["password_hash"]?.stringValue), let id = row?["id"]?.intValue else {
         throw RpcError("Invalid email or password.", status: 401)
     }
     startSession(id)

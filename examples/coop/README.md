@@ -15,6 +15,9 @@ A full app in Swift: `.lyns` pages and functions, ordinary Swift files, CSS, SQL
 You start signed in as the chair of the board. The dashboard switches to a member, the loan officer, the store clerk, the
 treasurer or a director, and each may do other things; everybody's password is `coop1234`.
 
+With `LYN_ENV=production` it is no demo: nobody is signed in at first, the switch is gone and `coop1234` opens nothing. `FIRST_PASSWORD` is the password of the
+members that a new database starts with: without it the app doesn't start.
+
 ## Where things are
 
 | | |

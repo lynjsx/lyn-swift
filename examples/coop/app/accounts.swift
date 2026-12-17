@@ -17,8 +17,8 @@ func configureAuth() {
         accountsLoader: { limit in ((try? Store.all(Member.self)) ?? []).prefix(limit).map { account($0) } },
         sessionUserResolver: {
             if let id = Session.get("coop_member_id")?.intValue { return (try? Store.find(id, as: Member.self)).map { account($0) } }
-            // It's a demo: until they sign out, a visitor is the chair of the board
-            if Session.get("coop_signed_out")?.boolValue == true { return nil }
+            // In the demo a visitor is the chair of the board, until they sign out
+            if !isDemo || Session.get("coop_signed_out")?.boolValue == true { return nil }
             return (try? Store.find(1, as: Member.self)).map { account($0) }
         }
     )

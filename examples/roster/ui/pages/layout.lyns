@@ -38,7 +38,7 @@ func Layout(children: LynNode) -> LynNode {
                     </div>
                 </div>
                 <div class="persona-actions">
-                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => switcherOpen.toggle()}>{switcherOpen ? "Hide Switcher" : "Switch Role"}</button>
+                    {!accounts.isEmpty ? <button type="button" class="btn btn-sm btn-ghost" onClick={() => switcherOpen.toggle()}>{switcherOpen ? "Hide Switcher" : "Switch Role"}</button> : nil}
                     <button type="button" class="btn btn-sm btn-ghost" onClick={signOut}>Sign Out</button>
                 </div>
                 {switcherOpen ? (

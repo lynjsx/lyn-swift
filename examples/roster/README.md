@@ -15,6 +15,9 @@ A full app in Swift: `.lyns` pages and functions, ordinary Swift files, CSS, SQL
 
 You start signed in as the operations manager. "Switch Role" shows what leads and staff see; everybody's password is `demo1234`.
 
+With `LYN_ENV=production` it is no demo: nobody is signed in at first, "Switch Role" is gone and `demo1234` opens nothing. Set `APP_KEY` (it signs links to files) and
+`FIRST_PASSWORD`, the password of the staff that a new database starts with and of those you add. `ADMIN_PASSWORD` opens the admin console.
+
 ## Where things are
 
 | | |

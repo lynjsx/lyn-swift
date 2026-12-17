@@ -3,8 +3,8 @@ import LynSwift
 func Login() -> LynNode {
     Page.title("Sign In — SprintFlow")
     let accounts = try demo_users()
-    var email = state("maya@sprintflow.io")
-    var password = state("demo1234")
+    var email = state(isDemo ? "maya@sprintflow.io" : "")
+    var password = state(isDemo ? demoPassword : "")
     var failure = state("")
     var busy = state(false)
 
@@ -37,14 +37,14 @@ func Login() -> LynNode {
                     <input type="email" value={email} onInput={(e) => email = e.target.value} required />
                 </label>
                 <label class="field">
-                    <span>Password (demo1234)</span>
+                    <span>{isDemo ? "Password (\(demoPassword))" : "Password"}</span>
                     <input type="password" value={password} onInput={(e) => password = e.target.value} required />
                 </label>
                 {!failure.isEmpty ? <div class="alert alert-danger">{failure}</div> : nil}
                 <button type="submit" class="btn btn-primary btn-block" disabled={busy}>{busy ? "Signing in..." : "Sign In"}</button>
             </form>
 
-            <div class="divider">Or instant demo persona</div>
+            {!accounts.isEmpty ? <div class="divider">Or instant demo persona</div> : nil}
             <div class="demo-grid">
                 {accounts.map { u in
                     <button

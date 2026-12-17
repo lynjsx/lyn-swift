@@ -3,8 +3,8 @@ import LynSwift
 func Login() -> LynNode {
     Page.title("Sign In — ShiftGrid")
     let accounts = try demo_accounts().prefix(4)
-    var email = state("elena@shiftgrid.io")
-    var password = state("demo1234")
+    var email = state(isDemo ? "elena@shiftgrid.io" : "")
+    var password = state(isDemo ? demoPassword : "")
     var failure = state("")
     var busy = state(false)
 
@@ -32,7 +32,7 @@ func Login() -> LynNode {
             </div>
 
             <h1>Sign in to workspace</h1>
-            <p class="muted">Demo password for every account is <code>demo1234</code>.</p>
+            {isDemo ? <p class="muted">Demo password for every account is <code>{demoPassword}</code>.</p> : nil}
 
             <form class="stack" onSubmit={submit}>
                 <label class="field">
@@ -47,7 +47,7 @@ func Login() -> LynNode {
                 <button type="submit" class="btn btn-primary btn-block" disabled={busy}>{busy ? "Signing in..." : "Sign In"}</button>
             </form>
 
-            <div class="divider">Or 1-click demo persona</div>
+            {!accounts.isEmpty ? <div class="divider">Or 1-click demo persona</div> : nil}
             <div class="demo-grid">
                 {accounts.map { u in
                     <button

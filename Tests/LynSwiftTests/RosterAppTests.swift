@@ -109,4 +109,8 @@ final class RosterAppTests: XCTestCase {
         try priya.rpc("sign_in_employee", args: [.string("marcus@shiftgrid.io"), .string("demo1234")]).assertOk()
         try priya.get("/").assertOk().assertSee("Marcus Reyes").assertSee("class=\"cell-add\"")
     }
+
+    func testInProductionItIsNoDemo() throws {
+        try RunningApp.assertNoDemo("roster", switching: ("switch_persona", 1), signIn: ("sign_in_employee", "elena@shiftgrid.io"), demo: "demo1234", see: "Elena", reads: "list_requests")
+    }
 }

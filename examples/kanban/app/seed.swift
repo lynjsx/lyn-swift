@@ -5,7 +5,7 @@ import LynSwift
 func seedIfEmpty() throws {
     guard try Db.table("users").count() == 0 else { return }
     let now = unixTime()
-    let pwHash = Auth.hash("demo1234")
+    let pwHash = try Auth.hash(firstPassword())
     let d: (Int) -> String = { daysFromToday($0) }
 
     // 6 Users

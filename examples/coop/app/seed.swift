@@ -13,7 +13,7 @@ func seedIfEmpty() throws {
 }
 
 private func seedMembers() throws {
-    let hash = Auth.hash("coop1234"), founded = "2025-01-10T09:00:00.000Z"
+    let hash = try Auth.hash(firstPassword()), founded = "2025-01-10T09:00:00.000Z"
     func member(
         _ id: Int, _ name: String, staff: String? = nil, salary: Double = 0, board: String? = nil, cbu: Double, savings: Double, deposit: Double, points: Int,
         _ department: String, _ phone: String, _ address: String

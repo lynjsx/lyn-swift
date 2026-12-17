@@ -3,8 +3,8 @@ import LynSwift
 func Login() -> LynNode {
     Page.title("Sign In — BayaniCoop")
     let people = demoMembers()
-    var email = state("elena@coop.local")
-    var password = state("coop1234")
+    var email = state(isDemo ? "elena@coop.local" : "")
+    var password = state(isDemo ? demoPassword : "")
     var problem = state("")
     var busy = state(false)
 
@@ -36,7 +36,7 @@ func Login() -> LynNode {
                     <label class="field full"><span>Password</span><input type="password" value={password} onInput={(e) => password = e.target.value} required /></label>
                     <div class="field full"><button type="submit" class="btn btn-primary" disabled={busy} style="width:100%">{busy ? "Signing in..." : "Sign In"}</button></div>
                 </form>
-                <p class="muted" style="margin:12px 0 8px;font-size:.84rem">Or continue as a demo member (password: coop1234):</p>
+                {isDemo ? <p class="muted" style="margin:12px 0 8px;font-size:.84rem">Or continue as a demo member (password: {demoPassword}):</p> : nil}
                 <div class="demo-grid">
                     {people.map { p in
                         <button key={p.email} type="button" class="demo-btn" onClick={() => navigate(try switchDemo(p.email), reload: true)}>

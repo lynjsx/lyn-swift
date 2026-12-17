@@ -8,7 +8,7 @@ func bootstrap(_ app: LynApp) throws {
     try Permissions.ensureTables()
     try seedIfEmpty()
 
-    Storage.register("local", disk: try LocalDisk(root: "storage", baseUrl: "/storage", signingKey: Env.get("APP_KEY") ?? "sprintflow-dev-signing-key"))
+    Storage.register("local", disk: try LocalDisk(root: "storage", baseUrl: "/storage", signingKey: secret("APP_KEY", inDemo: "sprintflow-dev-signing-key")))
     Mailer.useLog(path: mailLog) // in production: Mailer.useSmtp(...) or Mailer.useResend(...)
     try Mailer.defaultFrom("digest@sprintflow.io", name: "SprintFlow Digest")
 
@@ -33,8 +33,8 @@ private func configureAuth() {
         },
         sessionUserResolver: {
             if let id = Session.get("kanban_uid")?.intValue { return try? Db.table("users").where("id", id).first().map { Auth.stripPassword($0) } }
-            // It's a demo: until they sign out, a visitor is the workspace's admin
-            if Session.get("kanban_signed_out")?.boolValue == true { return nil }
+            // In the demo a visitor is the workspace's admin, until they sign out
+            if !isDemo || Session.get("kanban_signed_out")?.boolValue == true { return nil }
             return try? Db.table("users").where("role", "admin").orderBy("id").first().map { Auth.stripPassword($0) }
         }
     )

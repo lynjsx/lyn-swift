@@ -103,4 +103,8 @@ final class CoopAppTests: XCTestCase {
         try applicant.rpc("loadSavings").assertStatus(401)
         try applicant.get("/export/ledger.csv").assertStatus(401)
     }
+
+    func testInProductionItIsNoDemo() throws {
+        try RunningApp.assertNoDemo("coop", switching: ("switchDemo", "elena@coop.local"), signIn: ("signIn", "elena@coop.local"), demo: "coop1234", see: "Elena Santos", reads: "loadDashboard")
+    }
 }

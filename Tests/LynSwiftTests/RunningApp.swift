@@ -42,7 +42,7 @@ final class RunningApp: @unchecked Sendable {
     }
 
     /// One of the apps in examples/, as a new checkout has it, in a folder of its own.
-    static func example(_ name: String, _ arguments: [String] = []) throws -> RunningApp {
+    static func example(_ name: String, _ arguments: [String] = [], _ environment: [String: String] = [:]) throws -> RunningApp {
         let dir = NSTemporaryDirectory() + "lyn-\(name)-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         for item in try FileManager.default.contentsOfDirectory(atPath: "\(repo)/examples/\(name)") where !["storage", "dist", "data", ".lyn-cache", ".env"].contains(item) {
@@ -51,9 +51,28 @@ final class RunningApp: @unchecked Sendable {
         for file in (try? FileManager.default.contentsOfDirectory(atPath: dir + "/database")) ?? [] where file.contains(".sqlite") {
             try FileManager.default.removeItem(atPath: "\(dir)/database/\(file)")
         }
-        let app = try RunningApp(dir, arguments)
+        let app = try RunningApp(dir, arguments, environment)
         app.copy = dir
         return app
+    }
+
+    /// One of the demos in production: nobody is signed in, nobody becomes another, and the password in the source opens nothing.
+    static func assertNoDemo(_ name: String, switching: (fn: String, to: LynValue), signIn: (fn: String, email: String), demo: String, see: String, reads: String) throws {
+        let app = try example(name, [], ["LYN_ENV": "production", "APP_KEY": "a key of its own, long enough", "FIRST_PASSWORD": "first-of-all", "SESSION_SECURE_COOKIE": "false"])
+        defer { app.stop() }
+        let t = app.visitor()
+        try t.get("/").assertRedirect("/login")
+        try t.get("/login").assertOk().assertDontSee(demo).assertDontSee(signIn.email).assertDontSee("emo persona")
+        try t.rpc(reads).assertStatus(401)
+        try t.rpc(switching.fn, args: [switching.to]).assertStatus(403)
+        try t.rpc(signIn.fn, args: [.string(signIn.email), .string(demo)]).assertStatus(401)
+        try t.get("/").assertRedirect("/login")
+        try t.rpc(signIn.fn, args: [.string(signIn.email), .string("first-of-all")]).assertOk()
+        let home = try t.get("/").assertOk().assertSee(see).body.replacingOccurrences(of: "(?s)<script.*?</script>", with: "", options: .regularExpression)
+        for switcher in ["Switch Role", "Demo Persona"] { XCTAssertFalse(home.contains(switcher), "\(name) shows \(switcher)") }
+        try t.get("/_lyn/admin").assertStatus(404)
+        try t.get("/_lyn/studio").assertStatus(404)
+        try app.visitor().get("/").assertRedirect("/login")
     }
 
     /// A visitor with a session of their own.
