@@ -28,6 +28,15 @@ public struct ProfiledRequest: Sendable {
             ("timestamp", .int(timestamp)),
             ("method", .string(method)),
             ("path", .string(path)),
+            ("uri", .string(path)),
+            ("time", .string(Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(date: .omitted, time: .standard))),
+            ("ip", .string(clientIp)),
+            ("route", ["kind": .string(routeKind), "handler": .string(handler), "pattern": .string(path)]),
+            ("queryCount", .int(Int64(queries.count))),
+            ("totalSqlMs", .double((queries.reduce(0) { $0 + $1.durationMs } * 100).rounded() / 100)),
+            ("params", payloadPreview.isEmpty ? [:] : ["body": .string(payloadPreview)]),
+            ("headers", .object(requestHeaders.mapValues { .string($0) })),
+            ("response", ["size": .int(Int64(responseBytes)), "headers": .object(responseHeaders.mapValues { .string($0) })]),
             ("status", .int(Int64(status))),
             ("durationMs", .double((durationMs * 100).rounded() / 100)),
             ("responseBytes", .int(Int64(responseBytes))),
@@ -36,7 +45,7 @@ public struct ProfiledRequest: Sendable {
             ("handler", .string(handler)),
             ("user", user.map { .object($0) } ?? .null),
             ("impersonating", .bool(impersonating)),
-            ("context", .object(contextSnapshot)),
+            ("context", ["user": user.map { .object($0) } ?? .null, "values": .object(contextSnapshot), "isImpersonating": .bool(impersonating)]),
             ("requestHeaders", .object(requestHeaders.mapValues { .string($0) })),
             ("responseHeaders", .object(responseHeaders.mapValues { .string($0) })),
             ("payloadPreview", .string(payloadPreview)),
@@ -59,6 +68,7 @@ public struct ProfiledQuery: Sendable {
             ("sql", .string(sql)),
             ("bindings", .array(bindings)),
             ("durationMs", .double((durationMs * 100).rounded() / 100)),
+            ("rows", .int(Int64(rowCount))),
             ("rowCount", .int(Int64(rowCount)))
         ])
     }

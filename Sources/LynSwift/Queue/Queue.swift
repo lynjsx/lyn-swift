@@ -382,9 +382,17 @@ public enum Queue {
         return count
     }
 
-    public static func forgetFailed(id: Int64) throws {
+    /// Returns how many there were.
+    @discardableResult
+    public static func forgetFailed(id: Int64) throws -> Int {
         try ensureTables()
-        _ = try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).delete()
+        return try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).delete()
+    }
+
+    @discardableResult
+    public static func forgetAllFailed() throws -> Int {
+        try ensureTables()
+        return try Db.table("_lyn_failed_jobs").delete()
     }
 }
 

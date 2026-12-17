@@ -7,7 +7,7 @@ Studio is a page about your app, for you while you build it. `lyns serve` puts i
 | Overview | How many components, pages, endpoints and functions there are, recent errors, and the values from `.env` with secrets hidden |
 | Routes & RPC | Pages, endpoints and server functions with their parameters and guards. Try a function under RPC Playground |
 | Auth & Middleware | Every route with its guards. Sign in as another user |
-| Database | The tables, and a box for SQL |
+| Database | The tables and their rows, a box for SQL, the migrations, and the jobs: what waits, how far each is, and what failed |
 | UI & Generator | The [UI components](ui-components.md), and the generator for a page over a table |
 | Profiler | The last 80 requests: time, status, SQL, what was sent, and errors |
 | Diagnostics | What `lyns check` finds |
@@ -26,12 +26,7 @@ button. The functions of the admin console are in the list too, but answer only 
 
 **Try SQL.** The box runs one `SELECT` and shows up to 200 rows. Statements that write need the box "Allow write queries".
 
-## What doesn't work in 0.1.0
-
-- **Database**: Browse says "Empty table" for every table, and Migrations shows no names. Use `SELECT * FROM notes` in the box for SQL, and [`lyns migrate:status`](database.md#migrations).
-- **Jobs** aren't shown. Use [`queue:status`](queue-and-schedule.md#when-a-job-fails).
-- Some values are missing or read `undefined`, such as the time of the last compile, and the path and the SQL time in the Profiler's list.
-- "Share Online" and the previews of shared components aren't there.
+"Share Online" and the previews of shared components aren't there in 0.1.0.
 
 ## The data behind it
 

@@ -895,6 +895,7 @@ public enum Migrator {
         public let name: String
         public let ran: Bool
         public let batch: Int?
+        public var ranAt: String?
     }
 
     public static func ensureTable(connection name: String = "default") throws {
@@ -911,13 +912,14 @@ public enum Migrator {
     public static func status(directory: String, connection name: String = "default") throws -> [MigrationStatus] {
         try ensureTable(connection: name)
         let files = listMigrationFiles(in: directory)
-        let rows = try Db.query("SELECT migration, batch FROM _lyn_migrations ORDER BY id", connection: name)
+        let rows = try Db.query("SELECT migration, batch, ran_at FROM _lyn_migrations ORDER BY id", connection: name)
         var ranMap: [String: Int] = [:]
+        var at: [String: String] = [:]
         for r in rows {
-            if let m = r["migration"]?.stringValue, let b = r["batch"]?.intValue { ranMap[m] = b }
+            if let m = r["migration"]?.stringValue, let b = r["batch"]?.intValue { ranMap[m] = b; at[m] = r["ran_at"]?.stringValue }
         }
         return files.map { f in
-            MigrationStatus(name: f, ran: ranMap[f] != nil, batch: ranMap[f])
+            MigrationStatus(name: f, ran: ranMap[f] != nil, batch: ranMap[f], ranAt: at[f])
         }
     }
 

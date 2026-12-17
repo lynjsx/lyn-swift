@@ -169,12 +169,13 @@ public final class Studio: @unchecked Sendable {
         case "queue/forget":
             if let err = requireMutation(request) { return err }
             let body = (try? request.json()) ?? .object([:])
+            var removed = 0
             if body["all"]?.boolValue == true {
-                if Db.isConnected() { _ = try? Db.execute("DELETE FROM lyn_failed_jobs") }
+                removed = (try? Queue.forgetAllFailed()) ?? 0
             } else if let id = body["id"]?.int64Value {
-                try? Queue.forgetFailed(id: id)
+                removed = (try? Queue.forgetFailed(id: id)) ?? 0
             }
-            return studioResponse(Response.json(["ok": .bool(true)]))
+            return studioResponse(Response.json(["ok": .bool(true), "removed": .int(Int64(removed))]))
         case "profiler":
             let list = profiler.all().map { $0.toLynValue() }
             return studioResponse(Response.json(["entries": .array(list), "requests": .array(list)]))
@@ -257,7 +258,7 @@ public final class Studio: @unchecked Sendable {
             "dbTables": .int(Int64(tables.count)),
             "recentRequests": .int(Int64(reqs.count)),
             "recentErrors": .int(Int64(errCount)),
-            "lastCompile": .string(nowIso),
+            "lastCompile": timing.0 == 0 ? .null : ["durationMs": .double((timing.1 * 100).rounded() / 100), "compiledFiles": .int(Int64(timing.0)), "time": .string(nowIso)],
             "compileFiles": .int(Int64(timing.0)),
             "refreshMs": .double((timing.1 * 100).rounded() / 100),
             "compileMs": .double((timing.1 * 100).rounded() / 100),
@@ -310,11 +311,13 @@ public final class Studio: @unchecked Sendable {
         let services = Mesh.services().map { s in
             LynValue.object([
                 ("name", .string(s.name)),
+                ("url", .string(s.urls.joined(separator: ", "))),
                 ("urls", .array(s.urls.map { .string($0) })),
                 ("prefixes", .array(s.prefixes.map { .string($0) })),
                 ("timeout", .double(s.timeout)),
+                ("timeoutSeconds", .double(s.timeout)),
                 ("retries", .int(Int64(s.retries))),
-                ("signed", .bool(!(Env.get("LYN_SERVICE_SECRET") ?? "").isEmpty || !(Env.get("LYN_SERVICE_SIGNING_KEY") ?? "").isEmpty))
+                ("signed", .bool(!(Env.get("INTERNAL_SERVICE_KEY") ?? "").isEmpty || !(Env.get("LYN_SERVICE_SIGNING_KEY") ?? "").isEmpty))
             ])
         }
         return Response.json(["self": .string(Mesh.selfName()), "isolated": .bool(Mesh.isIsolatedService()), "services": .array(services)])
@@ -405,11 +408,11 @@ public final class Studio: @unchecked Sendable {
         }
         let tables: [LynValue] = conn.tables().map { t in
             let cnt = (try? Db.table(t).count()) ?? 0
-            let cols = (try? conn.columns(of: t))?.compactMap { $0["name"]?.stringValue } ?? []
+            let cols = Self.columns(conn, t)
             return .object([
                 ("name", .string(t)),
                 ("rows", .int(Int64(cnt))),
-                ("columns", .array(cols.map { .string($0) }))
+                ("columns", .array(cols))
             ])
         }
         return Response.json([
@@ -418,6 +421,10 @@ public final class Studio: @unchecked Sendable {
             "dialect": .string(conn.dialect.rawValue),
             "tables": .array(tables)
         ])
+    }
+
+    private static func columns(_ conn: DbConnection, _ table: String) -> [LynValue] {
+        ((try? conn.columns(of: table)) ?? []).map { ["name": $0["name"] ?? .null, "type": $0["type"] ?? .null] }
     }
 
     private func apiDbRows(_ request: Request) -> Response {
@@ -429,11 +436,11 @@ public final class Studio: @unchecked Sendable {
         do {
             let total = try Db.table(table).count()
             let rows = try Db.table(table).limit(perPage).offset((page - 1) * perPage).get()
-            let cols = try Db.connection().columns(of: table).compactMap { $0["name"]?.stringValue }
+            let cols = Self.columns(try Db.connection(), table)
             return Response.json([
                 "table": .string(table),
-                "columns": .array(cols.map { .string($0) }),
-                "rows": .array(rows.map { .object($0) }),
+                "columns": .array(cols),
+                "items": .array(rows.map { .object($0) }),
                 "total": .int(Int64(total)),
                 "page": .int(Int64(page)),
                 "perPage": .int(Int64(perPage))
@@ -508,7 +515,7 @@ public final class Studio: @unchecked Sendable {
             "connected": .bool(Db.isConnected()),
             "directory": .string(dir),
             "migrations": .array(list.map {
-                .object([("name", .string($0.name)), ("ran", .bool($0.ran)), ("batch", $0.batch.map { .int(Int64($0)) } ?? .null)])
+                ["migration": .string($0.name), "status": $0.ran ? "ran" : "pending", "batch": $0.batch.map { .int(Int64($0)) } ?? .null, "ran_at": $0.ranAt.map { .string($0) } ?? .null]
             })
         ])
     }
@@ -538,35 +545,22 @@ public final class Studio: @unchecked Sendable {
     private func apiQueue() -> Response {
         let connected = Db.isConnected()
         let tables = (try? Db.connection().tables()) ?? []
-        let initialized = tables.contains("lyn_jobs")
+        let initialized = tables.contains("_lyn_jobs")
         let stats = Queue.stats()
         let failed = Queue.failed(limit: 50).map { LynValue.object($0) }
-        var jobs: [LynValue] = []
-        var progress: [LynValue] = []
-        if initialized {
-            if let rows = try? Db.query("SELECT * FROM lyn_jobs ORDER BY id DESC LIMIT 50") {
-                jobs = rows.map { r -> LynValue in
-                    var m = OrderedMap()
-                    m["id"] = r["id"] ?? .int(0)
-                    m["queue"] = r["queue"] ?? .string("default")
-                    m["name"] = r["name"] ?? .string("")
-                    m["payload"] = r["payload"] ?? .string("{}")
-                    m["attempts"] = r["attempts"] ?? .int(0)
-                    m["maxAttempts"] = r["max_attempts"] ?? .int(3)
-                    m["priority"] = r["priority"] ?? .int(0)
-                    m["availableAt"] = r["available_at"] ?? .int(0)
-                    m["reservedAt"] = r["reserved_at"] ?? .null
-                    m["reservedBy"] = r["reserved_by"] ?? .null
-                    m["uniqueKey"] = r["unique_key"] ?? .null
-                    m["lastError"] = r["last_error"] ?? .null
-                    m["createdAt"] = r["created_at"] ?? .int(0)
-                    return .object(m)
-                }
-            }
-            if tables.contains("lyn_job_progress"),
-               let pRows = try? Db.query("SELECT * FROM lyn_job_progress ORDER BY updated_at DESC LIMIT 30") {
-                progress = pRows.map { LynValue.object($0) }
-            }
+        func json(_ v: LynValue?) -> LynValue { v?.stringValue.flatMap { try? LynValue.parseJSON($0) } ?? v ?? .null }
+        let jobs: [LynValue] = !initialized ? [] : ((try? Db.query("SELECT * FROM _lyn_jobs ORDER BY id DESC LIMIT 50")) ?? []).map { r in
+            [
+                "id": r["id"] ?? .null, "queue": r["queue"] ?? .null, "name": r["name"] ?? .null, "payload": json(r["payload"]), "attempts": r["attempts"] ?? .null,
+                "maxAttempts": r["max_attempts"] ?? .null, "priority": r["priority"] ?? .null, "availableAt": r["available_at"] ?? .null, "reservedAt": r["reserved_at"] ?? .null,
+                "reservedBy": r["reserved_by"] ?? .null, "uniqueKey": r["unique_key"] ?? .null, "lastError": r["last_error"] ?? .null, "createdAt": r["created_at"] ?? .null
+            ]
+        }
+        let progress: [LynValue] = !initialized ? [] : ((try? Db.query("SELECT * FROM _lyn_job_progress ORDER BY updated_at DESC, id DESC LIMIT 30")) ?? []).map { r in
+            [
+                "jobId": r["job_id"] ?? .null, "queue": r["queue"] ?? .null, "name": r["name"] ?? .null, "status": r["status"] ?? .null, "progress": r["progress"] ?? .null,
+                "message": r["message"] ?? .null, "result": json(r["result"]), "error": r["error"] ?? .null, "updatedAt": r["updated_at"] ?? .null
+            ]
         }
         return Response.json([
             "connected": .bool(connected),
@@ -675,7 +669,7 @@ public final class Studio: @unchecked Sendable {
                 author: body["author"]?.stringValue ?? "",
                 description: body["description"]?.stringValue ?? ""
             )
-            return Response.json(["ok": .bool(true), "bundle": .string(bundle)])
+            return Response.json(["ok": .bool(true), "bundle": try LynValue.parseJSON(bundle)])
         } catch {
             return Response.json(["error": .string(error.localizedDescription)], status: 400)
         }
@@ -684,7 +678,7 @@ public final class Studio: @unchecked Sendable {
     private func apiUiInstall(_ request: Request) -> Response {
         guard let root = project?.rootDir else { return Response.json(["error": .string("No project configured")], status: 400) }
         let body = (try? request.json()) ?? .object([:])
-        let jsonStr = body["bundle"]?.stringValue ?? ""
+        let jsonStr = body["bundle"]?.stringValue ?? body["bundle"]?.toJSONString() ?? ""
         let force = body["force"]?.boolValue ?? false
         do {
             let path = try UiKit.installBundle(jsonString: jsonStr, toProjectDir: root, force: force)

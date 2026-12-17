@@ -95,6 +95,5 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 
 ## Tools
 
-- Parts of Studio's pages are empty (**bug**): [Studio](studio.md#what-doesnt-work-in-010).
 - The ready-made `DataTable`, `VirtualList`, `CrudPanel` and `Pagination` are frames without rows: [UI Components](ui-components.md).
 - `lyns list` shows no endpoints (**bug**), and `make:model` ignores a folder (**bug**): [Command Line](cli.md).

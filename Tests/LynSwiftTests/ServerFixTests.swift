@@ -211,4 +211,49 @@ final class ServerFixTests: ServerTestCase {
         let hot = try page("{\"navigation\": \"mpa\"}", hot: true)
         XCTAssertTrue(hot.contains("part=nav") && hot.contains("part=hmr"), "hot reloading needs the nav module")
     }
+
+    /// Studio's page reads these names: what it asks for has to be in the answers.
+    func testStudiosPageGetsWhatItShows() throws {
+        let dir = try folder(["database/migrations/1_a.sql": "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);\n-- down\nDROP TABLE people;\n", "ui/a.lyns": "func A() -> LynNode { return (<p>x</p>) }\n"])
+        try Db.connect("sqlite::memory:")
+        let app = LynApp(project: LynProject(rootDir: dir))
+        try app.enableStudio()
+        app.routes.addEndpoint(EndpointRoute(pattern: "/people", name: "people") { _, _ in Response.json(.int(Int64(try Db.table("people").count()))) })
+        let t = AppTester(app), h = [Studio.headerName: "1"]
+        func api(_ path: String) throws -> LynValue { try t.get("/_lyn/studio/api/" + path, headers: h).assertOk().json() }
+        XCTAssertEqual(try api("migrations")["migrations"], [["migration": "1_a.sql", "status": "pending", "batch": nil, "ran_at": nil]])
+        try t.postJson("/_lyn/studio/api/migrations/run", [:], headers: h).assertOk()
+        XCTAssertEqual(try api("migrations")["migrations"]?[0]?["status"], "ran")
+        XCTAssertNotNil(try api("migrations")["migrations"]?[0]?["ran_at"]?.stringValue)
+        try Db.table("people").insert(["name": "Ann"])
+        let rows = try api("db/rows?table=people")
+        XCTAssertEqual(rows["columns"]?.arrayValue?.map { $0["name"] }, ["id", "name"])
+        XCTAssertEqual(rows["items"], [["id": 1, "name": "Ann"]])
+        XCTAssertEqual(try api("db/tables")["tables"]?.arrayValue?.first { $0["name"] == "people" }?["columns"]?[1]?["name"], "name")
+        // Jobs
+        Queue.register("ok") { _, job in job.progress(40, message: "on it") }
+        try Queue.dispatch("ok", payload: ["a": 1])
+        try Queue.dispatch("nope", maxAttempts: 1)
+        var queue = try api("queue")
+        XCTAssertEqual(queue["jobs"]?.arrayValue?.map { $0["name"] }, ["nope", "ok"])
+        XCTAssertEqual(queue["jobs"]?[1]?["payload"], ["a": 1])
+        try t.postJson("/_lyn/studio/api/queue/work", [:], headers: h).assertJsonPath("processed", 2)
+        queue = try api("queue")
+        XCTAssertEqual(queue["jobs"], [])
+        XCTAssertEqual(Set(queue["progress"]?.arrayValue?.compactMap { $0["status"]?.stringValue } ?? []), ["completed", "failed"])
+        XCTAssertNotNil(queue["progress"]?[0]?["jobId"]?.intValue)
+        try t.postJson("/_lyn/studio/api/queue/forget", ["all": true], headers: h).assertJsonPath("removed", 1)
+        XCTAssertEqual(try api("queue")["failed"], [])
+        // Requests
+        _ = t.get("/people")
+        let entry = try api("profiler")["entries"]?.arrayValue?.first { $0["uri"] == "/people" }
+        XCTAssertEqual(entry?["queryCount"], 1)
+        XCTAssertNotNil(entry?["totalSqlMs"]?.doubleValue)
+        XCTAssertEqual(entry?["route"]?["handler"], "/people")
+        XCTAssertEqual(entry?["queries"]?[0]?["rows"], 1)
+        XCTAssertNotNil(entry?["response"]?["size"]?.intValue)
+        XCTAssertNotNil(entry?["time"]?.stringValue)
+        // Nothing compiled here, so no time of it
+        XCTAssertEqual(try api("overview")["lastCompile"], LynValue.null)
+    }
 }
