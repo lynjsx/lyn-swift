@@ -13,6 +13,7 @@ public enum CompiledApp {
             let root = dir ?? CliApplication.flagValue("--dir", in: args) ?? FileManager.default.currentDirectoryPath
             guard FileManager.default.changeCurrentDirectoryPath(root) else { throw LynFrameworkError("No such folder: \(root)") }
             let project = LynProject(rootDir: root)
+            if let p = project.config.problem { throw p }
             project.isCompiled = true
             project.namedPermissions.current = permissions
             if !permissions.isEmpty { _ = Permissions.discoverInProject(project) }

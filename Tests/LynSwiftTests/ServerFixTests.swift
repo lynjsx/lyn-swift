@@ -494,4 +494,27 @@ final class ServerFixTests: ServerTestCase {
         for c in ["orders:5", "Orders", "orders ", "xorders", "inbox:7:8", "inbox:", "inbox:7,orders", "_lyn_jobs", "job:1", "*", "%6frders"] { XCTAssertEqual(ask([c], ann), 403, c) }
         XCTAssertEqual(AppTester(app).actingAs(ann).get("/_lyn/live?channels=inbox:7,orders&stream=1").status, 403)
     }
+
+    /// A mistake in lyn.json says where it is, rather than that the app runs without its bootstrap file.
+    func testAMistakeInLynJsonHasItsLine() throws {
+        func problem(_ json: String) throws -> String? {
+            let dir = try folder(["lyn.json": json, "ui/pages/index.lyns": "func Index() -> LynNode { return (<p>Hi</p>) }"])
+            let project = LynProject(rootDir: dir), root = project.rootDir + "/"
+            let found = project.check().first?.localizedDescription
+            if project.config.problem != nil {
+                XCTAssertEqual(CompiledApp.main(arguments: ["app", "--dir", dir, "--port", "1"], register: { _ in XCTFail("the app runs with \(json)") }), 1)
+            }
+            return found?.replacingOccurrences(of: root, with: "")
+        }
+        XCTAssertNil(try problem("{}"))
+        XCTAssertNil(try problem("{\n \"$schema\": \"x\", \"pages\": \"ui/pages\", \"sources\": { \"ui\": \"App\" }, \"navigation\": \"mpa\"\n}\n"))
+        XCTAssertEqual(try problem("{\n  \"pages\": \"ui/pages\",\n  \"navigation\": \"spa\",\n}")?.hasPrefix("lyn.json:4:1: Invalid JSON"), true)
+        XCTAssertEqual(try problem("{\n  \"bootstap\": \"app/bootstrap.swift\"\n}"), "lyn.json:2:3: lyn.json has no \"bootstap\". There is sources, pages, cache, public, navigation and bootstrap")
+        XCTAssertEqual(try problem("{\n\n \"navigation\": \"pjax\" }"), "lyn.json:3:2: navigation is \"spa\" or \"mpa\", not \"pjax\"")
+        XCTAssertEqual(try problem("{ \"pages\": true }"), "lyn.json:1:3: pages is a folder, or false: \"pages\": \"ui/pages\"")
+        XCTAssertEqual(try problem("{ \"sources\": [\"ui\"] }")?.hasPrefix("lyn.json:1:3: sources is an object"), true)
+        XCTAssertEqual(try problem("{ \"public\": 4 }"), "lyn.json:1:3: public is a text: \"public\": \"…\"")
+        XCTAssertEqual(try problem("{ \"bootstrap\": \"app/boot.swift\" }"), "lyn.json:1:3: There is no app/boot.swift")
+        XCTAssertEqual(try problem("[]"), "lyn.json:1:1: lyn.json is an object: { … }")
+    }
 }

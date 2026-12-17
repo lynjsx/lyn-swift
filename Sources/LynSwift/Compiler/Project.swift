@@ -9,6 +9,10 @@ public struct LynProjectConfig: Sendable {
     public let publicDir: String
     public let navigation: String            // "spa" | "mpa"
     public let bootstrap: String?
+    /// What is wrong with lyn.json
+    let problem: CompileError?
+    /// The bootstrap file isn't there: only the compiler needs it
+    let missingBootstrap: CompileError?
 
     public static func load(from rootDir: String) -> LynProjectConfig {
         let absRoot = URL(fileURLWithPath: rootDir).standardizedFileURL.path
@@ -20,22 +24,44 @@ public struct LynProjectConfig: Sendable {
         var navigation = "spa"
         var bootstrap: String?
 
-        if let data = try? Data(contentsOf: URL(fileURLWithPath: jsonPath)),
-           let val = try? LynValue.parseJSON(data),
-           let obj = val.objectValue {
-            if let sObj = obj["sources"]?.objectValue {
-                var parsed: [String: String] = [:]
-                for (k, v) in sObj { if let mod = v.stringValue { parsed[k] = mod } }
-                if !parsed.isEmpty { sources = parsed }
+        var problem: CompileError?, missingBootstrap: CompileError?
+        if let text = try? String(contentsOfFile: jsonPath, encoding: .utf8) {
+            /// The line of a byte, or of a key
+            func error(_ message: String, at offset: Int) -> CompileError {
+                let before = Array(text.utf8.prefix(offset))
+                return CompileError(message, file: jsonPath, line: before.filter { $0 == 10 }.count + 1, column: before.reversed().prefix { $0 != 10 }.count + 1)
             }
-            if let p = obj["pages"] {
-                if case .bool(false) = p { pagesDir = nil }
-                else if let ps = p.stringValue { pagesDir = ps }
+            func offset(of key: String) -> Int { text.range(of: "\"\(key)\"").map { text.utf8.distance(from: text.startIndex, to: $0.lowerBound) } ?? 0 }
+            func wrong(_ key: String, _ message: String) {
+                if problem == nil { problem = error(message, at: offset(of: key)) }
             }
-            if let c = obj["cache"]?.stringValue, !c.isEmpty { cacheDir = c }
-            if let pub = obj["public"]?.stringValue, !pub.isEmpty { publicDir = pub }
-            if let nav = obj["navigation"]?.stringValue, !nav.isEmpty { navigation = nav }
-            if let boot = obj["bootstrap"]?.stringValue, !boot.isEmpty { bootstrap = boot }
+            if let (message, offset) = LynValue.problem(inJSON: text) {
+                problem = error(message, at: offset)
+            } else if let obj = (try? LynValue.parseJSON(text))?.objectValue {
+                func string(_ key: String) -> String? {
+                    guard let v = obj[key] else { return nil }
+                    guard let s = v.stringValue, !s.isEmpty else { wrong(key, "\(key) is a text: \"\(key)\": \"…\""); return nil }
+                    return s
+                }
+                if let given = obj["sources"] {
+                    let folders = given.objectValue?.keys ?? []
+                    if folders.isEmpty { wrong("sources", "sources is an object with a folder for each key: \"sources\": { \"ui\": \"App\" }") } else {
+                        sources = Dictionary(uniqueKeysWithValues: folders.map { ($0, given.objectValue?[$0]?.stringValue ?? "App") })
+                    }
+                }
+                if case .bool(false)? = obj["pages"] { pagesDir = nil } else if let p = obj["pages"] {
+                    if let s = p.stringValue, !s.isEmpty { pagesDir = s } else { wrong("pages", "pages is a folder, or false: \"pages\": \"ui/pages\"") }
+                }
+                cacheDir = string("cache") ?? cacheDir
+                publicDir = string("public") ?? publicDir
+                navigation = string("navigation") ?? navigation
+                if !["spa", "mpa"].contains(navigation) { wrong("navigation", "navigation is \"spa\" or \"mpa\", not \"\(navigation)\"") }
+                bootstrap = string("bootstrap")
+                if let b = bootstrap, !FileManager.default.fileExists(atPath: (absRoot as NSString).appendingPathComponent(b)) { missingBootstrap = error("There is no \(b)", at: offset(of: "bootstrap")) }
+                for key in obj.keys where !["sources", "pages", "cache", "public", "navigation", "bootstrap", "$schema"].contains(key) {
+                    wrong(key, "lyn.json has no \"\(key)\". There is sources, pages, cache, public, navigation and bootstrap")
+                }
+            } else { problem = error("lyn.json is an object: { … }", at: 0) }
         }
 
         // Auto-detect ui/Pages vs ui/pages capitalization
@@ -56,14 +82,18 @@ public struct LynProjectConfig: Sendable {
             cacheDir: (absRoot as NSString).appendingPathComponent(cacheDir),
             publicDir: (absRoot as NSString).appendingPathComponent(publicDir),
             navigation: navigation,
-            bootstrap: bootstrap.map { (absRoot as NSString).appendingPathComponent($0) }
+            bootstrap: bootstrap.map { (absRoot as NSString).appendingPathComponent($0) },
+            problem: problem, missingBootstrap: missingBootstrap
         )
     }
 }
 
 /// Multi-file `.lyns` project compiler, incremental cache manager, route builder, and symbol resolver.
 public final class LynProject: @unchecked Sendable {
-    public let config: LynProjectConfig
+    private let settings: Locked<LynProjectConfig>
+    public var config: LynProjectConfig { settings.current }
+    /// Reads lyn.json again.
+    func reloadConfig() { settings.current = LynProjectConfig.load(from: rootDir) }
     public let routes: RouteTable
 
     private struct State {
@@ -88,10 +118,11 @@ public final class LynProject: @unchecked Sendable {
     let namedPermissions = Locked<[(key: String, kind: String, file: String, line: Int)]>([])
 
     public init(rootDir: String, routes: RouteTable = RouteTable()) {
-        self.config = LynProjectConfig.load(from: rootDir)
+        let config = LynProjectConfig.load(from: rootDir)
+        self.settings = Locked(config)
         self.routes = routes
         // Load `.env` from project root if present
-        let envPath = (self.config.rootDir as NSString).appendingPathComponent(".env")
+        let envPath = (config.rootDir as NSString).appendingPathComponent(".env")
         if FileManager.default.fileExists(atPath: envPath) {
             Env.load(envPath)
         }
@@ -135,7 +166,7 @@ public final class LynProject: @unchecked Sendable {
     /// What every file declares, and what is wrong with that: a file that can't be read, a name declared twice.
     func declarations(replacing: (path: String, text: String)? = nil) -> (Symbols, [CompileError]) {
         var symbols = Symbols()
-        var errors: [CompileError] = []
+        var errors = [config.problem ?? config.missingBootstrap].compactMap { $0 }
         var paths = discoverSourceFiles()
         if let r = replacing, !paths.contains(r.path) { paths.append(r.path) }
         for path in paths {

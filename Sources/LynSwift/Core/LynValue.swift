@@ -304,6 +304,12 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
         return try parser.parse()
     }
 
+    /// What is wrong with a JSON text, and at which byte.
+    static func problem(inJSON text: String) -> (message: String, offset: Int)? {
+        var parser = StrictJSONParser(text, maxDepth: maxJsonDepth)
+        do { _ = try parser.parse(); return nil } catch { return (error.localizedDescription, parser.pos) }
+    }
+
     /// Converts Any Foundation JSON object to LynValue.
     public static func fromFoundation(_ any: Any) -> LynValue {
         if any is NSNull { return .null }
@@ -366,7 +372,7 @@ extension LynValue: ExpressibleByDictionaryLiteral {
 /// and enforces maximum nesting depth (H-06) before allocating deep trees.
 private struct StrictJSONParser {
     private let bytes: [UInt8]
-    private var pos: Int = 0
+    private(set) var pos: Int = 0
     private let maxDepth: Int
 
     init(_ text: String, maxDepth: Int) {

@@ -44,6 +44,7 @@ public final class AppBuilder {
         guard let root = Self.frameworkRoot() else {
             throw LynFrameworkError("The app is compiled with Lyn-Swift, and its package isn't where this `lyns` is. Set LYN_SWIFT_ROOT to a checkout of lyn-swift")
         }
+        project.reloadConfig()
         let errors = project.check()
         if !errors.isEmpty { throw Failure(errors: errors, output: "") }
         try project.refresh(force: true)

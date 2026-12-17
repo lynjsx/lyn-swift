@@ -118,7 +118,11 @@ module: they use each other's types and functions without an import, and two of 
 | `sources` | `{ "ui": "App" }` | Folders with `.lyns` files. The value isn't used: everything is one module |
 | `navigation` | `"spa"` | `"spa"`: links swap the page in place. `"mpa"`: they load it. See [Navigation](pages.md#navigation) |
 
-All are optional, and so is the file. Other keys are ignored.
+All are optional, and so is the file. A mistake in it is an error with its line, also when a built app starts:
+
+```text
+lyn.json:3:3: lyn.json has no "bootstap". There is sources, pages, cache, public, navigation and bootstrap
+```
 
 ## The bootstrap file
 
