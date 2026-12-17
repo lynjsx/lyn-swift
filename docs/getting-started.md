@@ -163,9 +163,7 @@ print(key ?? "none", port, verbose, mode, Env.isProduction())
 
 Values may be quoted, lines may start with `export`, and `${OTHER}` and `${OTHER:-fallback}` work in values.
 
-**The file wins over the environment.** With `APP_ENV=development` in `.env`, starting the app with `APP_ENV=production` changes nothing:
-it still runs in development. Use `LYN_ENV=production`, which is looked at first, or another `.env` on the server. The same goes for every
-other variable that is in the file.
+What the program is started with wins over the file: `APP_ENV=production ./dist/app` runs in production, whatever `.env` says.
 
 | Variable | Used for |
 | --- | --- |

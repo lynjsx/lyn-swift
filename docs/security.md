@@ -8,8 +8,8 @@ What Lyn Swift does by itself, what you must do, and where this version has gaps
 2. Check ids: that a note exists doesn't mean it is this user's. Ask for both in the query.
 3. A page's parameters come from the URL, all of them. Never decide access by one.
 4. Guard endpoints under `/api/admin/` like any other. The [admin console](admin.md#endpoints-that-are-found-by-their-name) lists them, but doesn't protect them.
-5. Set `LYN_ENV=production` and an `APP_KEY` of at least 32 bytes wherever others can reach the app, test sites included. Look for `(production)` in the first line it prints:
-   [a line in `.env` can stand in the way](building-and-deploying.md#production-mode).
+5. Set `LYN_ENV=production` and an `APP_KEY` of at least 32 bytes wherever others can reach the app, test sites included. It prints
+   `(production)` when it starts.
 6. Behind a web server, set [`LYN_TRUSTED_PROXIES`](#behind-a-proxy).
 7. Check redirects of endpoints yourself: `Response.redirect` goes anywhere. `Page.redirect` stays on the site.
 8. Check indexes and Optionals from outside before you use them: `xs[i]` out of range [stops the app](limits.md#swift) for everyone.

@@ -173,16 +173,14 @@ public enum Env {
         }
     }
 
-    /// Reads an environment value: overrides -> loaded `.env` -> process environment -> default.
+    /// Reads an environment value: overrides -> process environment -> loaded `.env` -> default. What a program is started
+    /// with wins over the file, so `APP_ENV=production ./app` is production whatever `.env` says.
     public static func get(_ key: String, default defaultValue: String? = nil) -> String? {
         let found: String? = state.withLock { st in
             if let ov = st.overrides[key] {
                 return ov
             }
-            if let v = st.loaded[key] {
-                return v
-            }
-            return ProcessInfo.processInfo.environment[key]
+            return ProcessInfo.processInfo.environment[key] ?? st.loaded[key]
         }
         if let v = found {
             return v
@@ -208,9 +206,17 @@ public enum Env {
         return n
     }
 
-    /// Production detection (H-02): checks `LYN_ENV` first, then `APP_ENV`, matching `production` or `prod`.
+    /// Production detection (H-02): checks `LYN_ENV` first, then `APP_ENV`, in what the program was started with and then in `.env`, matching `production` or `prod`.
     public static func isProduction() -> Bool {
-        let raw = (get("LYN_ENV") ?? get("APP_ENV") ?? "")
+        let started = ProcessInfo.processInfo.environment
+        let found: String? = state.withLock { st in
+            if let set = (st.overrides["LYN_ENV"] ?? nil) ?? (st.overrides["APP_ENV"] ?? nil) { return set }
+            for from in [started, st.loaded] {
+                for key in ["LYN_ENV", "APP_ENV"] where st.overrides[key] == nil { if let v = from[key] { return v } }
+            }
+            return nil
+        }
+        let raw = (found ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         return raw == "production" || raw == "prod"
@@ -234,7 +240,7 @@ public enum Env {
             combined[k] = v
         }
         state.withLock { st in
-            for (k, v) in st.loaded { combined[k] = v }
+            for (k, v) in st.loaded { combined[k] = ProcessInfo.processInfo.environment[k] ?? v }
             for (k, ov) in st.overrides {
                 if let v = ov { combined[k] = v } else { combined.removeValue(forKey: k) }
             }

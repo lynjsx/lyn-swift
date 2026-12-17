@@ -54,8 +54,8 @@ With a command instead of options it does one thing and ends: `./app queue:work`
 | Session cookie | `Secure`, so signing in needs HTTPS |
 | Mail | Must be [set up](mail.md#where-mail-goes) |
 
-> **A line `APP_ENV=development` in `.env` wins over `APP_ENV=production` in the environment.** `lyns new` writes such a line. Use `LYN_ENV`, or take the line out on the server. The program says which it is when it
-> starts: `Lyn-Swift serving /srv/shop at http://127.0.0.1:8080 (production)`.
+What the program is started with wins over `.env`, which `lyns new` makes with `APP_ENV=development`. The program says which it is when it starts:
+`Lyn-Swift serving /srv/shop at http://127.0.0.1:8080 (production)`.
 
 ## Behind a web server
 
