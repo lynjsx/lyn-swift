@@ -115,9 +115,12 @@ public struct TestResponse: Sendable {
     }
 }
 
-/// In-process HTTP/RPC/Multipart/Live testing client (`AppTester`, matching `phpeir` `src/Testing/AppTester.php`).
+/// A client for tests, with a session of its own (`AppTester`, matching `phpeir` `src/Testing/AppTester.php`): asks a LynApp
+/// in this program, or an app that runs.
 public final class AppTester: @unchecked Sendable {
-    public let app: LynApp
+    /// Where the app runs, when it isn't in this program
+    public let origin: String?
+    private let app: LynApp?
     private var defaultHeaders: [String: String] = ["Host": "127.0.0.1:8080"]
     private var actingUser: [String: LynValue]?
     private var remoteAddr: String = "127.0.0.1"
@@ -125,6 +128,53 @@ public final class AppTester: @unchecked Sendable {
 
     public init(_ app: LynApp) {
         self.app = app
+        origin = nil
+    }
+
+    /// Asks an app that runs, for example what `lyns build` made, over HTTP. AppTester(origin: "http://127.0.0.1:8080")
+    public init(origin: String) {
+        app = nil
+        self.origin = origin
+        defaultHeaders = [:]
+    }
+
+    var cookieHeader: String { cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; ") }
+
+    private func fetch(_ origin: String, _ method: String, _ uri: String, _ headers: [String: String], _ body: Data) -> Response {
+        guard let url = URL(string: origin + uri) else { return Response.text("Not a URL: \(uri)", status: 0) }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.httpBody = body.isEmpty ? nil : body
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config, delegate: StaysPut(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let out = Locked(Response.text("", status: 0))
+        let done = DispatchSemaphore(value: 0)
+        session.dataTask(with: req) { data, answer, error in
+            if let http = answer as? HTTPURLResponse {
+                var list: [(String, String)] = []
+                for (k, v) in http.allHeaderFields where "\(k)".lowercased() != "set-cookie" { list.append(("\(k)", "\(v)")) }
+                // (URLSession joins several Set-Cookie lines into one)
+                let fields = http.value(forHTTPHeaderField: "Set-Cookie").map { ["Set-Cookie": $0] } ?? [:]
+                for c in HTTPCookie.cookies(withResponseHeaderFields: fields, for: url) {
+                    let gone = c.expiresDate.map { $0 <= Date() } ?? false
+                    list.append(("Set-Cookie", "\(c.name)=\(c.value)\(gone ? "; Max-Age=0" : "")"))
+                }
+                out.current = Response(status: http.statusCode, headers: list, body: data ?? Data())
+            } else { out.current = Response.text(error?.localizedDescription ?? "No answer", status: 0) }
+            done.signal()
+        }.resume()
+        done.wait()
+        return out.current
+    }
+
+    /// Shows redirects instead of following them.
+    private final class StaysPut: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
     }
 
     @discardableResult
@@ -154,17 +204,22 @@ public final class AppTester: @unchecked Sendable {
     public func request(method: String, uri: String, headers: [String: String] = [:], body: Data = Data()) -> TestResponse {
         var merged = defaultHeaders
         if !cookies.isEmpty {
-            merged["Cookie"] = cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+            merged["Cookie"] = cookieHeader
         }
         for (k, v) in headers { merged[k] = v }
 
-        let prevUser = Auth.user()
-        defer { Auth.setPropagatedUser(prevUser) }
-
-        let req = Request(method: method, uri: uri, headers: merged, body: body, remoteAddr: remoteAddr)
-        let res = RequestScope.run {
-            if let u = actingUser { Auth.setPropagatedUser(u) }
-            return app.handle(req)
+        let res: Response
+        if let app {
+            let prevUser = Auth.user()
+            defer { Auth.setPropagatedUser(prevUser) }
+            let req = Request(method: method, uri: uri, headers: merged, body: body, remoteAddr: remoteAddr)
+            res = RequestScope.run {
+                if let u = actingUser { Auth.setPropagatedUser(u) }
+                return app.handle(req)
+            }
+        } else {
+            precondition(actingUser == nil, "actingAs() is for an app in this program: sign in to one that runs")
+            res = fetch(origin!, method, uri, merged, body)
         }
 
         // Persist Set-Cookie values across requests in the same tester session
@@ -229,7 +284,7 @@ public final class AppTester: @unchecked Sendable {
         h["Content-Type"] = "application/json"
         h["Accept"] = "application/json"
         h[ServerRegistry.headerName] = "1"
-        return request(method: "POST", uri: app.rpcPath, headers: h, body: LynValue.object([("fn", .string(fn)), ("args", .array(args))]).toJSONData())
+        return request(method: "POST", uri: app?.rpcPath ?? "/_lyn/rpc", headers: h, body: LynValue.object([("fn", .string(fn)), ("args", .array(args))]).toJSONData())
     }
 
     public func live(channels: [String], since: Int64 = 0, stream: Bool = false) -> TestResponse {
@@ -265,6 +320,8 @@ public final class BrowserSession: @unchecked Sendable {
     @discardableResult public func click(_ selector: String) -> BrowserSession { actions.append(.object([("op", .string("click")), ("selector", .string(selector))])); return self }
     @discardableResult public func clickText(_ text: String, tag: String = "button") -> BrowserSession { actions.append(.object([("op", .string("clickText")), ("text", .string(text)), ("tag", .string(tag))])); return self }
     @discardableResult public func type(_ selector: String, _ value: String) -> BrowserSession { actions.append(.object([("op", .string("type")), ("selector", .string(selector)), ("value", .string(value))])); return self }
+    /// Sends a form, as its button or Enter does.
+    @discardableResult public func submit(_ selector: String) -> BrowserSession { actions.append(.object([("op", .string("submit")), ("selector", .string(selector))])); return self }
     @discardableResult public func dragAndDrop(_ src: String, _ dst: String) -> BrowserSession { actions.append(.object([("op", .string("dnd")), ("source", .string(src)), ("target", .string(dst))])); return self }
     @discardableResult public func wait(_ ms: Int = 20) -> BrowserSession { actions.append(.object([("op", .string("wait")), ("ms", .int(Int64(ms)))])); return self }
     @discardableResult public func assertSee(_ text: String) -> BrowserSession { actions.append(.object([("op", .string("assertSee")), ("text", .string(text))])); return self }
@@ -292,7 +349,8 @@ public final class BrowserSession: @unchecked Sendable {
             ("mockRpcs", .array(mockRpcs)),
             ("actions", .array(actions)),
             ("assertNoErrors", .bool(assertNoErrorsFlag)),
-            ("fakeBrowserPath", .string(fakeBrowserPath))
+            ("fakeBrowserPath", .string(fakeBrowserPath)),
+            ("origin", tester.origin.map { .string($0) } ?? .null), ("cookie", .string(tester.cookieHeader))
         ])
 
         let script = """
@@ -300,8 +358,20 @@ public final class BrowserSession: @unchecked Sendable {
         const spec = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
         const { installBrowser, settle } = require(spec.fakeBrowserPath);
         (async () => {
-          const b = installBrowser(spec.pages, spec.startUri, 'http://127.0.0.1:8080');
+          const realFetch = global.fetch;
+          const b = installBrowser(spec.pages, spec.startUri, spec.origin || 'http://127.0.0.1:8080');
           const origFetch = global.fetch;
+          let calls = 0;
+          // An app that runs answers itself
+          const ask = async (url, init) => {
+            calls++;
+            try {
+              const r = await realFetch(new URL(url, spec.origin), { ...init, headers: { ...init?.headers, Cookie: spec.cookie, Origin: spec.origin } });
+              const text = await r.text();
+              return { ok: r.ok, status: r.status, url: r.url, headers: r.headers, text: async () => text, json: async () => JSON.parse(text) };
+            } finally { calls--; }
+          };
+          const rest = async () => { do await settle(15); while (calls > 0); };
           global.fetch = async (url, init) => {
             const u = String(url);
             if (u.includes('/_lyn/rpc')) {
@@ -312,15 +382,16 @@ public final class BrowserSession: @unchecked Sendable {
                   return { ok: m.ok, status: m.ok ? 200 : 400, headers: { get: () => 'application/json' }, json: async () => resObj, text: async () => JSON.stringify(resObj) };
                 }
               }
+              if (spec.origin) return ask(u, init);
               return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true, result: null }), text: async () => '{"ok":true,"result":null}' };
             }
             if (u.includes('/_lyn/live')) {
               return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ cursor: 0, events: [] }), text: async () => '{"cursor":0,"events":[]}' };
             }
-            return origFetch(url, init);
+            return spec.origin && !spec.pages[u] ? ask(u, init) : origFetch(url, init);
           };
           b.start(spec.runtimePath);
-          await settle(15);
+          await rest();
           const findEl = (sel) => {
             if (sel.startsWith('#')) {
               const id = sel.slice(1);
@@ -342,13 +413,25 @@ public final class BrowserSession: @unchecked Sendable {
               if (!inp) throw new Error('Input not found: ' + act.selector);
               inp.value = act.value;
               inp.dispatchEvent({ type: 'input', bubbles: true, target: inp });
+            } else if (act.op === 'submit') {
+              const form = findEl(act.selector);
+              if (!form) throw new Error('Form not found: ' + act.selector);
+              form.dispatchEvent({ type: 'submit', bubbles: true, target: form });
+            } else if (act.op === 'dnd') {
+              const [from, to] = [findEl(act.source), findEl(act.target)];
+              if (!from || !to) throw new Error('Not found, to drag: ' + (from ? act.target : act.source));
+              const data = {};
+              const dataTransfer = { setData: (k, v) => { data[k] = String(v); }, getData: (k) => data[k] || '', files: [] };
+              for (const [type, target] of [['dragstart', from], ['dragover', to], ['drop', to], ['dragend', from]]) {
+                target.dispatchEvent({ type, bubbles: true, target, dataTransfer });
+              }
             } else if (act.op === 'wait') {
               await settle(act.ms || 20);
             } else if (act.op === 'assertSee') {
               const txt = b.document.body.textContent || '';
               if (!txt.includes(act.text)) throw new Error('Expected body to see: ' + act.text + ' (got: ' + txt.slice(0, 200) + ')');
             }
-            await settle(15);
+            await rest();
           }
           if (spec.assertNoErrors && b.errors.length > 0) {
             throw new Error('Browser errors: ' + b.errors.join('; '));

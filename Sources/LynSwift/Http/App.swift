@@ -79,6 +79,8 @@ public final class LynApp: @unchecked Sendable {
             globalMiddlewareNames: middlewares.map(\.middlewareName),
             adminPrefix: adminPanel?.config.prefix
         )
+        // A console that the bootstrap made before links to Studio too
+        if let console = adminPanel, console.config.studioUrl == nil { try enableAdmin(console.config) }
         return self
     }
 

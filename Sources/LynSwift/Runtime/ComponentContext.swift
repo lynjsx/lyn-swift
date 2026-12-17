@@ -720,7 +720,7 @@ public enum ServerRegistry {
                 return InvocationResult(ok: false, status: 403, result: .null, error: "Service '\(Mesh.selfName())' does not own '\(canonicalName)'", data: nil)
             }
         } else if let remoteService = Mesh.serviceFor(function: canonicalName, explicitService: entry?.attributes.service),
-                  remoteService != Mesh.selfName() {
+                  remoteService != Mesh.selfName(), entry == nil || Mesh.isSplit() { // (one program that isn't split runs them all)
             do {
                 let remoteResult = try Mesh.call(service: remoteService, fn: canonicalName, args: rawArgs, request: request)
                 return InvocationResult(ok: true, status: 200, result: remoteResult, error: nil, data: nil)

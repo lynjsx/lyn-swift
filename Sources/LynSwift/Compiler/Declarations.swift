@@ -137,6 +137,8 @@ struct Symbols {
     var functions: [String: FuncDecl] = [:]
     var types: [String: TypeDecl] = [:]
     var globals: [String: Type] = [:]
+    /// What the functions of the project's .swift files return
+    var swiftFunctions: [String: Type] = [:]
     /// Whether every file of the project is here: then a component nobody declares is an error
     var complete = false
 

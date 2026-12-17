@@ -6,7 +6,7 @@ enum TestPages {
 
     static var files: [String: String] {
         var out = [
-            "lyn.json": "{ \"pages\": \"ui/pages\", \"bootstrap\": \"app/bootstrap.swift\" }", "app/bootstrap.swift": bootstrap,
+            "lyn.json": "{ \"pages\": \"ui/pages\", \"bootstrap\": \"app/bootstrap.swift\" }", "app/bootstrap.swift": bootstrap, "app/words.swift": "func aWord(_ i: Int) -> String { [\"zero\", \"some\"][i] }\n",
             "ui/guards.lyns": guards, "ui/pages/staff/layout.lyns": "import LynSwift\n\n@Auth\nfunc StaffLayout(children: LynNode) -> LynNode { return (<div class=\"staff\">{children}</div>) }\n",
             "ui/pages/staff/index.lyns": "import LynSwift\n\nfunc Staff() -> LynNode { return (<p>staff only</p>) }\n",
             "ui/rows.lyns": rows, "database/migrations/001_notes.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\n-- down\nDROP TABLE notes;\n", "ui/pages/home.lyns": home,
@@ -32,6 +32,7 @@ enum TestPages {
     func admin_wipe() -> String { return loadSecret() }
     func uncalled() -> String { return loadSecret() }
     private func hidden() -> String { return loadSecret() }
+    @Service("numbers")
     func fetched(n: Int) -> Int { return n * 2 }
     @Admin(group: "Shop")
     func wipeShop() -> String { return "wiped" }
@@ -329,6 +330,8 @@ enum TestPages {
             ("letsnode", ("return (<main><button id=\"inc\" onClick={() => n += 1}>inc</button><p id=\"label\">{[1].map { k in\n    let up = n >= k\n    return <b>{up ? \"some\" : \"zero\"}</b>\n}}</p></main>)", two)),
             ("listen", ("return (<main onMount={() => { let on = { (e: Event) in n = n + 1 }; document.addEventListener(\"click\", on); return { document.removeEventListener(\"click\", on) } }}><button id=\"inc\">inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
             // Locals that change on the way to where they are read
+            ("helpers", ("func add(_ k: Int) {\n _ = fetched(n: 1)\n n += k\n}\nfunc one() {\n add(1)\n}\nreturn (<main><button id=\"inc\" onClick={one}>inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
+            ("ownswift", ("let word = aWord(1)\nvar label = state(aWord(0))\nreturn \(page("{n > 0 ? word : label}"))", two)),
             ("each", ("var sum = 0\n[3, 4].forEach { sum += $0 }\nreturn \(page("{n > 0 ? \"\\(sum)\" : \"zero\"}"))", ["zero", "7", "7"])),
             ("pop", ("var xs = [\"some\", \"x\"]\nlet last = xs.popLast()\nreturn \(page("{n > 0 && last == \"x\" ? xs.joined() : \"zero\"}"))", two)),
             ("mutfn", ("var word = \"x\"\nfunc set() { word = \"some\" }\nset()\nreturn \(page("{n > 0 ? word : \"zero\"}"))", two)),

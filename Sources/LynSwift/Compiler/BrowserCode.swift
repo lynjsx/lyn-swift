@@ -651,6 +651,10 @@ extension ComponentCompiler {
                 }
             }
             if let d = symbols.functions[n] { return try server(d, args, e, cx) }
+            if let t = symbols.swiftFunctions[n] {
+                if dry > 0 { return Code("", t) }
+                throw error("\(n)() is in a .swift file, so only the server has it. Compute it in a `let` that reads no state, or call it in a function of a .lyns file, which an event handler can call", e.r.lowerBound)
+            }
             return try builtin(e, n, args, arg, cx)
         case .member(let b, let n, let opt):
             if case .id("Page") = b.k { return try page(e, n, args, cx) }
@@ -1042,6 +1046,7 @@ extension ComponentCompiler {
                 if n == "_" { out += "\(init_.dropFirst());"; continue }
                 declare(n, val(.bound(name), t ?? .unknown), &cx.env)
                 out += "let \(name)\(init_);"
+            case .assign("=", let target, let value) where target.isDiscard: out += try code(value, cx).js + ";"
             case .assign(let op, let target, let value): out += try change(op, target, value, s, cx) + ";"
             case .expr(let e):
                 if let m = try mutation(e, cx) { out += m + ";" } else { out += try code(e, cx).js + ";" }

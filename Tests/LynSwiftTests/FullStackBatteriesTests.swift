@@ -262,4 +262,12 @@ final class FullStackBatteriesTests: XCTestCase {
         XCTAssertTrue(liveHttp.bodyString.contains("\"pong\":true"))
         XCTAssertEqual(liveHttp.headers["x-content-type-options"], "nosniff")
     }
+
+    func testCsvWithQuotesAndWindowsLineEnds() {
+        let csv = Csv.parse("\u{FEFF}Name, Note\r\nAnn,\"a, \"\"b\"\"\r\nc\"\r\n\r\nBo,x")
+        XCTAssertEqual(csv.headers, ["name", "note"])
+        XCTAssertEqual(csv.rows, [["name": "Ann", "note": "a, \"b\"\r\nc"], ["name": "Bo", "note": "x"]])
+        XCTAssertEqual(Csv.parse(Csv.line(["a"]) + Csv.line(["1,\"2\"\n3"])).rows, [["a": "1,\"2\"\n3"]])
+        XCTAssertTrue(Csv.parse("").rows.isEmpty)
+    }
 }

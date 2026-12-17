@@ -210,6 +210,9 @@ final class Ex {
     let r: Range<Int>
     init(_ k: K, _ r: Range<Int>) { self.k = k; self.r = r }
 
+    /// `_`, in `_ = save()`
+    var isDiscard: Bool { if case .id("_") = k { return true } else { return false } }
+
     /// Without the parentheses and `try` around it.
     var bare: Ex {
         switch k {

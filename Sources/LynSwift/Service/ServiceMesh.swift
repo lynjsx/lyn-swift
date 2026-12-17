@@ -347,6 +347,12 @@ public enum Mesh {
         }
     }
 
+    /// Whether this app knows of any service that runs elsewhere. If not, its @Service functions run here.
+    public static func isSplit() -> Bool {
+        bootFromEnvIfNeeded()
+        return state.withLock { !$0.services.isEmpty }
+    }
+
     /// Calls a remote microservice replica with loop detection (508), round-robin failover, and fresh single-use ServiceAuth tokens (H-18).
     public static func call(service: String, fn: String, args: LynValue, request: Request) throws -> LynValue {
         bootFromEnvIfNeeded()
