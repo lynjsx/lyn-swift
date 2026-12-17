@@ -295,8 +295,13 @@ public final class Hmr: @unchecked Sendable {
     public static let path = "/_lyn/hmr"
     public let project: LynProject
 
-    public init(project: LynProject) {
+    private let buildStatus: String?
+
+    /// buildStatus: where `lyns serve` writes about the app's builds, for a compiled app: it changes when a build ends,
+    /// not when a file does.
+    public init(project: LynProject, buildStatus: String? = nil) {
         self.project = project
+        self.buildStatus = buildStatus
     }
 
     public func fingerprint() -> (code: String, css: String) {
@@ -327,9 +332,11 @@ public final class Hmr: @unchecked Sendable {
             }
         }
 
-        for folder in project.config.sources.keys.sorted() {
+        if let buildStatus {
+            codeAcc = (try? String(contentsOfFile: buildStatus, encoding: .utf8)) ?? ""
+        } else { for folder in project.config.sources.keys.sorted() {
             scan((project.rootDir as NSString).appendingPathComponent(folder), extensions: ["lyns", "swift"], into: &codeAcc)
-        }
+        } }
         scan(project.publicDir, extensions: ["css"], into: &cssAcc)
 
         let codeHash = String(LynCrypto.sha256Hex(codeAcc).prefix(16))

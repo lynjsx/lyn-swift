@@ -114,6 +114,195 @@
       return out;
     },
 
+    // --- What compiled Swift code calls (Sources/LynSwift/Compiler/BrowserCode.swift) ---
+    // Swift stops a program at an integer overflow, an index out of range or a nil that isn't there. Here the
+    // handler or the update stops, with an error in the console, and the page keeps what it shows.
+    swInt(n) {
+      if (!Number.isSafeInteger(n)) throw new RangeError('Integer past 2^53, which the browser can not hold: ' + n);
+      return n;
+    },
+    swDiv(a, b) {
+      if (b === 0) throw new RangeError('Division by zero');
+      return Math.trunc(a / b) + 0;
+    },
+    swMod(a, b) {
+      if (b === 0) throw new RangeError('Division by zero');
+      return (a % b) + 0;
+    },
+    swTrunc(n) {
+      if (!Number.isFinite(n)) throw new RangeError('Int() of ' + n);
+      return php.swInt(Math.trunc(n) + 0);
+    },
+    swRound(n) {
+      const a = Math.abs(n);
+      const t = Math.trunc(a);
+      return Math.sign(n) * (a - t >= 0.5 ? t + 1 : t);
+    },
+    swDouble(n) {
+      if (Number.isNaN(n)) return 'nan';
+      if (!Number.isFinite(n)) return n < 0 ? '-inf' : 'inf';
+      if (Object.is(n, -0)) return '-0.0';
+      const a = Math.abs(n);
+      if (n !== 0 && (a < 0.0001 || a > 9007199254740992)) {
+        const [m, e] = n.toExponential().split('e');
+        const x = Math.abs(Number(e));
+        return m + 'e' + (e[0] === '-' ? '-' : '+') + (x < 10 ? '0' + x : x);
+      }
+      const s = String(n);
+      return s.includes('.') ? s : s + '.0';
+    },
+    swText(v) {
+      if (v === null || v === undefined) return '';
+      if (typeof v === 'number') return Number.isInteger(v) && Math.abs(v) < 1e15 ? String(v) : php.swDouble(v);
+      if (typeof v === 'object') return php.json(v);
+      return String(v);
+    },
+    swSame(a, b) {
+      if (a === b) return true;
+      if (a === null || a === undefined || b === null || b === undefined) return (a ?? null) === (b ?? null);
+      if (typeof a === 'string' && typeof b === 'string') return a.normalize() === b.normalize();
+      if (typeof a !== 'object' || typeof b !== 'object') return false;
+      const x = raw(a), y = raw(b);
+      if (Array.isArray(x) !== Array.isArray(y)) return false;
+      if (Array.isArray(x)) return x.length === y.length && x.every((v, i) => php.swSame(v, y[i]));
+      const k = Object.keys(x);
+      return k.length === Object.keys(y).length && k.every((n) => Object.prototype.hasOwnProperty.call(y, n) && php.swSame(x[n], y[n]));
+    },
+    swOrder(a, b) {
+      const x = Array.from(a.normalize()), y = Array.from(b.normalize());
+      for (let i = 0; i < x.length && i < y.length; i++) {
+        if (x[i] !== y[i]) return x[i].codePointAt(0) - y[i].codePointAt(0);
+      }
+      return x.length - y.length;
+    },
+    swChars(s) {
+      if (/^[\x00-\x0c\x0e-\x7f]*$/.test(s)) return s.split('');
+      if (typeof Intl === 'object' && Intl.Segmenter) return Array.from(new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(s), (x) => x.segment);
+      return Array.from(s);
+    },
+    swLength(s) {
+      return php.swChars(s).length;
+    },
+    swAt(v, i) {
+      if (i < 0 || i >= v.length) throw new RangeError('Index out of range: ' + i + ' of ' + v.length);
+      return v[i];
+    },
+    swGet(o, k) {
+      if (o === null || o === undefined) return null;
+      const r = raw(o);
+      if (Array.isArray(r)) return Number.isInteger(k) && k >= 0 && k < r.length ? o[k] : null;
+      return typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, k) ? o[k] ?? null : null;
+    },
+    swSet(o, k, v) {
+      const r = raw(o);
+      if (Array.isArray(r)) {
+        if (k < 0 || k >= r.length) throw new RangeError('Index out of range: ' + k + ' of ' + r.length);
+        const list = r.slice();
+        list[k] = v;
+        return list;
+      }
+      const out = {};
+      for (const n of keysOf(r)) if (String(n) !== String(k)) setKey(out, n, r[n]);
+      if (v === null) return out;
+      if (!Object.prototype.hasOwnProperty.call(r, k)) {
+        setKey(out, k, v);
+        return out;
+      }
+      const same = {};
+      for (const n of keysOf(r)) setKey(same, n, String(n) === String(k) ? v : r[n]);
+      return same;
+    },
+    swInsert(a, i, v) {
+      if (i < 0 || i > a.length) throw new RangeError('Index out of range: ' + i);
+      const out = raw(a).slice();
+      out.splice(i, 0, v);
+      return out;
+    },
+    swRemove(a, i) {
+      if (i < 0 || i >= a.length) throw new RangeError('Index out of range: ' + i);
+      const out = raw(a).slice();
+      out.splice(i, 1);
+      return out;
+    },
+    swUnwrap(v) {
+      if (v === null || v === undefined) throw new TypeError('Unexpectedly found nil while unwrapping an Optional value');
+      return v;
+    },
+    swRange(a, b, closed) {
+      const end = closed ? b : b - 1;
+      if (b < a) throw new RangeError('Range requires lowerBound <= upperBound');
+      const out = [];
+      for (let i = a; i <= end; i++) out.push(i);
+      return out;
+    },
+    swIndexOf(a, v) {
+      for (let i = 0; i < a.length; i++) if (php.swSame(a[i], v)) return i;
+      return -1;
+    },
+    swAs(v, kind) {
+      if (kind === 'array') return Array.isArray(raw(v)) ? v : null;
+      if (kind === 'int') return Number.isInteger(v) ? v : null;
+      return typeof v === kind ? v : null;
+    },
+    swParseInt(s) {
+      return /^[+-]?\d+$/.test(s) && Number.isSafeInteger(Number(s)) ? Number(s) + 0 : null;
+    },
+    swParseDouble(s) {
+      return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s) ? Number(s) : null;
+    },
+    swFixed(n, d) {
+      // As C's printf: a tie goes to the even digit
+      const scaled = Math.abs(n) * Math.pow(10, d);
+      if (d < 16 && scaled < 4503599627370496 && scaled % 1 === 0.5 && scaled / Math.pow(10, d) === Math.abs(n)) {
+        const even = 2 * Math.round(scaled / 2);
+        return (n < 0 ? '-' : '') + (even / Math.pow(10, d)).toFixed(d);
+      }
+      return (Object.is(n, -0) ? '-' : '') + (Math.abs(n) >= 1e21 ? BigInt(n).toString() + (d ? '.' + '0'.repeat(d) : '') : n.toFixed(d));
+    },
+    swNumber(n, decimals) {
+      const d = Math.max(0, Math.min(20, decimals));
+      const [whole, part] = php.swFixed(n, d).split('.');
+      const out = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      return part === undefined ? out : out + '.' + part;
+    },
+    swFormat(format, ...args) {
+      let i = 0;
+      return format.replace(/%(?:%|(0?)(\d*)(?:\.(\d+))?l?([dfxX@]))/g, (m, zero, width, digits, kind) => {
+        if (m === '%%') return '%';
+        const v = args[i++];
+        let s = kind === 'f' ? php.swFixed(v, digits === undefined ? 6 : Number(digits))
+          : kind === 'd' ? String(v) : kind === '@' ? String(v) : kind === 'x' ? v.toString(16) : v.toString(16).toUpperCase();
+        const w = Number(width || 0);
+        if (s.length < w) s = zero ? (s[0] === '-' ? '-' : '') + s.replace('-', '').padStart(w - (s[0] === '-' ? 1 : 0), '0') : s.padStart(w);
+        return s;
+      });
+    },
+    swTrim(s, lines) {
+      return s.replace(lines ? /^[\s\u0085\u200b]+|[\s\u0085\u200b]+$/g : /^[^\S\r\n\u2028\u2029]+|[^\S\r\n\u2028\u2029]+$/g, '');
+    },
+    swReplace(s, a, b) {
+      return a === '' ? s : s.split(a).join(b);
+    },
+    swComponents(s, sep) {
+      return sep === '' ? [s] : s.split(sep);
+    },
+    swPrefix(v, n) {
+      return typeof v === 'string' ? php.swChars(v).slice(0, n).join('') : v.slice(0, n);
+    },
+    swSuffix(v, n) {
+      const a = typeof v === 'string' ? php.swChars(v) : v;
+      const out = a.slice(Math.max(0, a.length - n));
+      return typeof v === 'string' ? out.join('') : out;
+    },
+    swDropFirst(v, n) {
+      return typeof v === 'string' ? php.swChars(v).slice(n).join('') : v.slice(n);
+    },
+    swDropLast(v, n) {
+      const a = typeof v === 'string' ? php.swChars(v) : v;
+      const out = a.slice(0, Math.max(0, a.length - n));
+      return typeof v === 'string' ? out.join('') : out;
+    },
+
     // --- Collection / Sequence ---
     count(v) {
       if (v === null || v === undefined) return 0;

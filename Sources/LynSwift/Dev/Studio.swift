@@ -717,20 +717,5 @@ public final class Studio: @unchecked Sendable {
         return "<!doctype html><html><body><h1>Lyn Studio</h1><p>UI resource missing.</p></body></html>"
     }
 
-    internal static func loadUiResource(_ name: String) -> String? {
-        if let url = Bundle.module.url(forResource: name, withExtension: "html", subdirectory: "ui"),
-           let str = try? String(contentsOf: url, encoding: .utf8) {
-            return str
-        }
-        let cwd = FileManager.default.currentDirectoryPath
-        for candidate in [
-            "\(cwd)/Sources/LynSwift/Resources/ui/\(name).html",
-            "/Volumes/1tb_External/dev/lyn-swift/Sources/LynSwift/Resources/ui/\(name).html"
-        ] {
-            if let str = try? String(contentsOfFile: candidate, encoding: .utf8) {
-                return str
-            }
-        }
-        return nil
-    }
+    internal static func loadUiResource(_ name: String) -> String? { LynResources.text("ui/\(name).html") }
 }

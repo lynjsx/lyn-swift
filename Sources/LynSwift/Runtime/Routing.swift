@@ -358,7 +358,7 @@ public final class RouteTable: @unchecked Sendable {
             for (k, v) in pathParams { reqWithParams.routeParams[k] = v.coercedString }
 
             var props = pathParams
-            for (qk, qv) in request.query where props[qk] == nil {
+            for (qk, qv) in request.query where props[qk] == nil && qk != "children" { // (a layout's markup, never the URL's)
                 props[qk] = .string(qv)
             }
             for qp in page.queryParams {

@@ -77,8 +77,8 @@ public enum CliApplication {
           new <dir> [--minimal|--api|--saas]    Scaffold a new Lyn-Swift project
           check [dir] [--format=text|github|json] Check all .lyns files for errors
           list [dir] [--json]                   List pages, endpoints, components, RPCs
-          serve [dir] [--host --port --admin --split --replicas N --service NAME --no-hot]
-          build [dir] [--out=dist]              Build static HTML + tree-shaken JS bundle
+          serve [dir] [--host --port --admin --service NAME --no-hot]  Build the project's app and run it; rebuild on changes
+          build [dir] [--out=dist]              Build the app as one program, dist/app
           compile <file.lyns> [--out-swift --out-js]
           cache [dir]                           Compile and freeze production cache
           clear [dir]                           Delete compiled .lyn-cache
@@ -310,10 +310,14 @@ public enum CliApplication {
         }
 
         let project = LynProject(rootDir: dir)
+        guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
         let detectedDemo = DemoBootstrap.detect(projectDir: project.rootDir)
         if detectedDemo == nil {
-            let dsn = Env.get("DB_DSN") ?? "sqlite:\((project.rootDir as NSString).appendingPathComponent("database/app.sqlite"))"
-            _ = try? Db.connect(dsn)
+            // The project's own app, compiled
+            var rest = ["--host", host, "--port", flagValue("--port", in: args) ?? "8080"]
+            if let s = flagValue("--service", in: args) { rest += ["--service", s] }
+            rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
+            return try AppBuilder(project: project, release: Env.isProduction()).serve(rest)
         }
         _ = try project.refresh(force: true)
 
@@ -340,6 +344,17 @@ public enum CliApplication {
         let dir = targetDir(from: args)
         let outDir = flagValue("--out", in: args) ?? (dir as NSString).appendingPathComponent("dist")
         let project = LynProject(rootDir: dir)
+        if DemoBootstrap.detect(projectDir: project.rootDir) == nil {
+            print("Building \(project.rootDir) (optimized: this takes a minute or two the first time)")
+            let exe = try AppBuilder(project: project, release: true).build()
+            try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+            let dest = (outDir as NSString).appendingPathComponent("app")
+            try? FileManager.default.removeItem(atPath: dest)
+            try FileManager.default.copyItem(atPath: exe, toPath: dest)
+            print("Built \(dest). Run it in the project's folder, or with --dir: LYN_ENV=production \(dest) --port 8080")
+            return 0
+        }
+        // A showcase app, whose code is in this CLI: its first page
         _ = try project.refresh(force: true)
         try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
 
@@ -613,7 +628,7 @@ public enum CliApplication {
     /// Flags that take a value as the next argument (`--port 8080`), which is not a folder or a name.
     private static let valueFlags: Set<String> = [
         "--host", "--port", "--replicas", "--service", "--out", "--format", "--queue", "--max-jobs", "--steps",
-        "--dir", "--name", "--version", "--out-swift", "--out-js"
+        "--dir", "--name", "--version", "--out-swift", "--out-js", "--status"
     ]
 
     /// The arguments that are neither flags nor the values of flags.
@@ -628,7 +643,7 @@ public enum CliApplication {
         return out
     }
 
-    private static func flagValue(_ flag: String, in args: [String]) -> String? {
+    static func flagValue(_ flag: String, in args: [String]) -> String? {
         for (i, a) in args.enumerated() {
             if a.hasPrefix(flag + "=") { return String(a.dropFirst(flag.count + 1)) }
             if a == flag && i + 1 < args.count { return args[i + 1] }

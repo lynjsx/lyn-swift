@@ -177,6 +177,10 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
             throw RpcError("Browser state exceeds maximum nesting depth of \(Self.maxJsonDepth)", status: 500)
         }
         switch self {
+        case .int(let i):
+            if i.magnitude > 9_007_199_254_740_991 {
+                throw RpcError("\(i) is past 2^53, where the browser's numbers lose digits: send it as a String", status: 500)
+            }
         case .double(let d):
             if !d.isFinite {
                 throw RpcError("Cannot serialize non-finite floating point value (NaN/Inf)", status: 500)

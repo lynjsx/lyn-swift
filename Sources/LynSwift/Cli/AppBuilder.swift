@@ -1,0 +1,272 @@
+import Foundation
+
+/// Makes a project's app: its `.lyns` files as Swift, its own `.swift` files and a main, as a package in
+/// `.lyn-cache/app` that `swift build` compiles with the framework.
+public final class AppBuilder {
+    public let project: LynProject
+    public let release: Bool
+    private let fm = FileManager.default
+
+    public init(project: LynProject, release: Bool = false) {
+        self.project = project
+        self.release = release
+    }
+
+    public struct Failure: Error, LocalizedError {
+        public let errors: [CompileError]
+        public let output: String
+        public var errorDescription: String? { errors.isEmpty ? output : errors.map { $0.errorDescription ?? $0.message }.joined(separator: "\n") }
+    }
+
+    var dir: String { (project.cacheDir as NSString).appendingPathComponent("app") }
+    var statusPath: String { (dir as NSString).appendingPathComponent("build.txt") }
+
+    /// The Lyn-Swift package this CLI was built from, which the app is compiled with.
+    static func frameworkRoot() -> String? {
+        func isRoot(_ p: String) -> Bool {
+            ((try? String(contentsOfFile: (p as NSString).appendingPathComponent("Package.swift"), encoding: .utf8)) ?? "").contains("name: \"LynSwift\"")
+        }
+        if let set = ProcessInfo.processInfo.environment["LYN_SWIFT_ROOT"], isRoot(set) { return set }
+        var p = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
+        while p.count > 1 {
+            if isRoot(p) { return p }
+            p = (p as NSString).deletingLastPathComponent
+        }
+        let built = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
+        return isRoot(built) ? built : nil
+    }
+
+    /// The project's own Swift: in its source folders, in `app/`, and the bootstrap file.
+    func swiftFiles() -> [String] {
+        var out: Set<String> = []
+        for folder in project.config.sources.keys + ["app"] {
+            let base = (project.rootDir as NSString).appendingPathComponent(folder)
+            guard let en = fm.enumerator(atPath: base) else { continue }
+            while let rel = en.nextObject() as? String {
+                if rel.hasSuffix(".swift") && !rel.hasPrefix(".") && !rel.contains("/.") { out.insert((base as NSString).appendingPathComponent(rel)) }
+            }
+        }
+        if let b = project.config.bootstrap { out.insert(b) }
+        return out.sorted()
+    }
+
+    /// Writes the package; a file that is the same stays as it is, so only what changed is compiled again.
+    public func write() throws {
+        guard let root = Self.frameworkRoot() else {
+            throw LynFrameworkError("The app is compiled with Lyn-Swift, and its package isn't where this `lyns` is. Set LYN_SWIFT_ROOT to a checkout of lyn-swift")
+        }
+        let errors = project.check()
+        if !errors.isEmpty { throw Failure(errors: errors, output: "") }
+        try project.refresh(force: true)
+
+        let sources = (dir as NSString).appendingPathComponent("Sources/App")
+        try fm.createDirectory(atPath: sources, withIntermediateDirectories: true)
+        var files: [String: String] = [:]
+        let compiled = project.compiledFiles
+        let exposed = Set(compiled.flatMap(\.calledServerFunctions))
+        let hot = !release && !Env.isProduction()
+        for f in compiled {
+            let marker = "\nfunc \(FileCompiler.registerName(f.filePath))("
+            let body = f.swiftCode.range(of: marker).map { String(f.swiftCode[..<$0.lowerBound]) } ?? f.swiftCode
+            files[name(f.filePath, ".lyns")] = body + FileCompiler.registration(f.filePath, f.functions, exposed: exposed) { fn in
+                hot && !fn.minifiedJs.isEmpty ? fn.minifiedJs + SourceMapGenerator.inlineComment(sourceFile: "\(project.relativePath(f.filePath))#\(fn.name)", sourceMapJson: f.sourceMapJson) : fn.minifiedJs
+            }
+        }
+        for path in swiftFiles() {
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { throw LynFrameworkError("Can't read \(path)") }
+            files[name(path, ".swift")] = "#sourceLocation(file: \(swiftLiteral(path)), line: 1)\n" + text
+        }
+        files["App.swift"] = mainFile(compiled)
+        if release { files["Resources.swift"] = resources() }
+
+        for old in (try? fm.contentsOfDirectory(atPath: sources)) ?? [] where files[old] == nil { try? fm.removeItem(atPath: (sources as NSString).appendingPathComponent(old)) }
+        for (n, text) in files { try put(text, (sources as NSString).appendingPathComponent(n)) }
+        try put("""
+        // swift-tools-version: 6.0
+        // Written by lyns: the app of \(project.rootDir.replacingOccurrences(of: "\n", with: " "))
+        import PackageDescription
+
+        let package = Package(
+            name: "App",
+            platforms: [.macOS(.v14)],
+            dependencies: [.package(name: "lyn-swift", path: \(swiftLiteral(root)))],
+            targets: [
+                .executableTarget(
+                    name: "App",
+                    dependencies: [.product(name: "LynSwift", package: "lyn-swift")],
+                    swiftSettings: [.unsafeFlags(["-suppress-warnings"])]
+                )
+            ]
+        )
+
+        """, (dir as NSString).appendingPathComponent("Package.swift"))
+    }
+
+    private func put(_ text: String, _ path: String) throws {
+        if (try? String(contentsOfFile: path, encoding: .utf8)) == text { return }
+        try text.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    private func name(_ path: String, _ ext: String) -> String {
+        let rel = project.relativePath(path).dropLast(ext.count)
+        return rel.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "_" }.joined() + "_" + LynCrypto.sha256Hex(path).prefix(6) + (ext == ".lyns" ? "_lyns" : "") + ".swift"
+    }
+
+    private func mainFile(_ files: [CompiledFile]) -> String {
+        let plan = project.routePlan()
+        func specs(_ ps: [RpcParamSpec]) -> String { Registration.specs(ps) }
+        var body = files.map { "        \(FileCompiler.registerName($0.filePath))(routes)\n" }.joined()
+        if let l = plan.rootLayout { body += "        routes.setRootLayout(\(swiftLiteral(l)))\n" }
+        if let n = plan.notFound { body += "        routes.setNotFound(\(swiftLiteral(n)))\n" }
+        for p in plan.pages {
+            body += """
+                    routes.addPage(PageRoute(
+                        pattern: \(swiftLiteral(p.pattern)), componentName: \(swiftLiteral(p.component.name)), layouts: [\(p.layouts.map(swiftLiteral).joined(separator: ", "))],
+                        attributes: \(Registration.attributes(p.component.attributes)), sourceFile: \(swiftLiteral(p.file)),
+                        queryParams: \(specs(p.component.params.filter { $0.name != "children" })), paramTypes: [\(p.component.params.isEmpty ? ":" : p.component.params.map { "\(swiftLiteral($0.name)): .\($0.type.rawValue)" }.joined(separator: ", "))]
+                    ))
+
+            """
+        }
+        let boot = project.config.bootstrap != nil
+        return """
+        import Foundation
+        import LynSwift
+
+        @main struct LynAppMain {
+            static func register(_ routes: RouteTable) {
+        \(body)    }
+
+            static func main() {
+                \(release ? "LynResources.embed(lynEmbeddedResources)" : "")
+                exit(CompiledApp.main(register: register\(boot ? ", bootstrap: bootstrap" : "")))
+            }
+        }
+
+        """
+    }
+
+    private func resources() -> String {
+        var out = "// The framework's browser files, so the app is one file\nlet lynEmbeddedResources: [String: String] = [\n"
+        for n in LynResources.names {
+            guard let text = LynResources.text(n) else { continue }
+            out += "    \(swiftLiteral(n)): \(swiftLiteral(text)),\n"
+        }
+        return out + "]\n"
+    }
+
+    /// Compiles the app; returns its program.
+    public func build() throws -> String {
+        try write()
+        let scratch = (dir as NSString).appendingPathComponent(".build")
+        var args = ["swift", "build", "--package-path", dir, "--scratch-path", scratch, "--product", "App"]
+        if release { args += ["-c", "release"] }
+        let (status, output) = try Self.run(args)
+        if status != 0 { throw Failure(errors: Self.errors(output), output: "swift build failed:\n" + output.split(separator: "\n").suffix(40).joined(separator: "\n")) }
+        let (_, bin) = try Self.run(["swift", "build", "--package-path", dir, "--scratch-path", scratch, "--show-bin-path"] + (release ? ["-c", "release"] : []))
+        let path = (bin.split(separator: "\n").last.map(String.init) ?? "")
+        return (path as NSString).appendingPathComponent("App")
+    }
+
+    /// swiftc's errors, which point at the project's files. (Their columns are those of the generated Swift: left out.)
+    static func errors(_ output: String) -> [CompileError] {
+        let plain = output.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+        var out: [CompileError] = []
+        for l in plain.split(separator: "\n") {
+            guard let m = l.firstMatch(of: /^(.+?):(\d+):(\d+): error: (.+)$/), let line = Int(m.2) else { continue }
+            let message = String(m.4).replacingOccurrences(of: "\u{1B}.*", with: "", options: .regularExpression)
+            let e = CompileError(message, file: String(m.1), line: line, column: 1)
+            if !out.contains(where: { $0.file == e.file && $0.line == e.line && $0.message == e.message }) { out.append(e) }
+        }
+        return out
+    }
+
+    static func run(_ args: [String]) throws -> (Int32, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        p.standardInput = FileHandle.nullDevice
+        try p.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    // MARK: Serving
+
+    /// What the app is built from, as it is now.
+    private func fingerprint() -> String {
+        var out = ""
+        for path in project.discoverSourceFiles() + swiftFiles() + ["lyn.json", ".env"].map({ (project.rootDir as NSString).appendingPathComponent($0) }) {
+            let a = try? fm.attributesOfItem(atPath: path)
+            out += "\(path):\((a?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0):\((a?[.size] as? NSNumber)?.intValue ?? -1)\n"
+        }
+        return String(LynCrypto.sha256Hex(out).prefix(16))
+    }
+
+    private func status(_ text: String) {
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? text.write(toFile: statusPath, atomically: true, encoding: .utf8)
+    }
+
+    /// Builds and runs the app. In development it is built again when a file changes; while that fails, the last build
+    /// keeps running and its pages show the errors.
+    public func serve(_ args: [String]) throws -> Int32 {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        let production = Env.isProduction()
+        var child: Process?
+        var input: Pipe?
+        func stop() {
+            guard let c = child else { return }
+            c.terminate()
+            c.waitUntilExit()
+            child = nil
+        }
+        var last = ""
+        while true {
+            let now = fingerprint()
+            if now != last {
+                let first = last.isEmpty
+                last = now
+                print("[lyns] building\(first && !fm.fileExists(atPath: (dir as NSString).appendingPathComponent(".build")) ? " (the first build compiles Lyn-Swift too)" : "")")
+                let start = Date()
+                do {
+                    let exe = try build()
+                    stop()
+                    status("ok \(now)\n")
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: exe)
+                    p.currentDirectoryURL = URL(fileURLWithPath: project.rootDir)
+                    p.arguments = args + ["--dir", project.rootDir, "--status", statusPath, "--supervised"]
+                    let pipe = Pipe()
+                    p.standardInput = pipe
+                    try p.run()
+                    child = p
+                    input = pipe
+                    print(String(format: "[lyns] built in %.1f s", Date().timeIntervalSince(start)))
+                } catch let e as Failure {
+                    print(e.localizedDescription)
+                    let list = e.errors.isEmpty ? [CompileError(e.output)] : e.errors
+                    status("error \(now)\n" + LynValue.array(list.map { .object([("file", .string($0.file)), ("line", .int(Int64($0.line))), ("column", .int(Int64($0.column))), ("message", .string($0.message))]) }).toJSONString())
+                    if production { return 1 }
+                    print(child == nil ? "[lyns] nothing to serve until this is fixed (a change builds it again)" : "[lyns] not built: the last build keeps running, and its pages show this")
+                }
+            }
+            _ = input
+            if production || args.contains("--no-hot") {
+                guard let c = child else { return 1 }
+                c.waitUntilExit()
+                return c.terminationStatus
+            }
+            if let c = child, !c.isRunning {
+                print("[lyns] the app stopped (\(c.terminationStatus)): it starts again when a file changes")
+                child = nil
+                if c.terminationReason == .exit && c.terminationStatus == 1 { return 1 }
+            }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+    }
+}

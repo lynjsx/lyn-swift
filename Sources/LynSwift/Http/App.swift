@@ -19,6 +19,8 @@ public final class LynApp: @unchecked Sendable {
     public var rpcPath: String = ServerRegistry.defaultPath
     public var runtimePath: String = BrowserRuntime.defaultPath
     public var cspNonce: String?
+    /// The file where `lyns serve` says how the last build went (see AppBuilder)
+    var buildStatus: String?
     public var onProjectRefresh: (@Sendable () -> Void)?
 
     public init(project: LynProject? = nil, routes: RouteTable? = nil) {
@@ -51,7 +53,7 @@ public final class LynApp: @unchecked Sendable {
         guard let project else {
             throw LynFrameworkError("App.hot() requires a LynProject")
         }
-        self.hmr = Hmr(project: project)
+        self.hmr = Hmr(project: project, buildStatus: buildStatus)
         ComponentRegistry.configure(debug: true)
         ServerRegistry.configure(debug: true)
         return self
@@ -207,6 +209,9 @@ public final class LynApp: @unchecked Sendable {
             return staticRes
         }
 
+        // A change that doesn't compile: this is the last build, so its pages say what is wrong
+        if let path = buildStatus, let e = Self.buildErrors(path) { throw e }
+
         // 5. Dev incremental refresh + Server-Timing
         var compileTimingHeader: String?
         if hmr != nil, let project {
@@ -234,6 +239,14 @@ public final class LynApp: @unchecked Sendable {
             pageRes.setHeader("Server-Timing", "\(ct), lyn-render;dur=\(String(format: "%.2f", renderMs))")
         }
         return pageRes
+    }
+
+    static func buildErrors(_ path: String) -> CompileError? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8), text.hasPrefix("error"),
+              let json = text.split(separator: "\n", maxSplits: 1).last,
+              let list = (try? LynValue.parseJSON(String(json)))?.arrayValue, let first = list.first else { return nil }
+        let rest = list.dropFirst().map { "\n\($0["file"]?.coercedString ?? ""):\($0["line"]?.coercedString ?? ""): \($0["message"]?.coercedString ?? "")" }.joined()
+        return CompileError((first["message"]?.coercedString ?? "") + rest, file: first["file"]?.coercedString ?? "", line: first["line"]?.intValue ?? 1, column: first["column"]?.intValue ?? 1)
     }
 
     /// Applies default `SecurityHeaders` unless a custom `SecurityHeaders` middleware is already in `middlewares`

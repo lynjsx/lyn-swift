@@ -65,23 +65,7 @@ public enum BrowserRuntime {
         }
     }
 
-    private static func readResource(name: String, ext: String) -> String? {
-        if let url = Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "runtime"),
-           let str = try? String(contentsOf: url, encoding: .utf8) {
-            return str
-        }
-        // Fallback for local dev when running outside standard bundle layout
-        let cwd = FileManager.default.currentDirectoryPath
-        for candidate in [
-            "\(cwd)/runtime/dist/\(name).\(ext)",
-            "\(cwd)/Sources/LynSwift/Resources/runtime/\(name).\(ext)"
-        ] {
-            if let str = try? String(contentsOfFile: candidate, encoding: .utf8) {
-                return str
-            }
-        }
-        return nil
-    }
+    private static func readResource(name: String, ext: String) -> String? { LynResources.text("runtime/\(name).\(ext)") }
 
     public static var version: String {
         ensureLoaded()
