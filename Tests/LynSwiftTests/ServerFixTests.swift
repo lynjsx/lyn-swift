@@ -167,4 +167,15 @@ final class ServerFixTests: ServerTestCase {
         let hub = MercureLiveTransport(hubUrl: "https://h", publisherKey: "k").hubConnection(for: ["a&b"])
         XCTAssertEqual(Request.parseQueryString(String((hub.hubUrl ?? "").dropFirst(10)))["topic"], "https://lyn.local/live/a&b")
     }
+
+    func testAPermissionsLabelReachesTheConsole() throws {
+        let project = LynProject(rootDir: try folder(["ui/a.lyns": """
+        @Permission("orders.view", label: "See orders", group: "Shop", description: "The list")
+        func List() -> LynNode { return (<p permission="orders.delete">x</p>) }
+        """]))
+        try project.refresh(force: true)
+        let all = Dictionary(uniqueKeysWithValues: Permissions.discoverInProject(project).map { ($0.key, $0) })
+        XCTAssertEqual([all["orders.view"]?.label, all["orders.view"]?.category, all["orders.view"]?.description], ["See orders", "Shop", "The list"])
+        XCTAssertEqual([all["orders.delete"]?.label, all["orders.delete"]?.category], ["Orders Delete", "Orders"])
+    }
 }

@@ -261,6 +261,17 @@ public enum Permissions {
                 found[single] = rec
             }
         }
+        // What @Permission says about its key
+        let specs = ComponentRegistry.all().flatMap(\.attributes.permissions) + ServerRegistry.all().flatMap(\.attributes.permissions)
+            + project.routes.pages.flatMap(\.attributes.permissions) + project.routes.endpoints.flatMap(\.attributes.permissions)
+        for s in specs {
+            let key = normalizeKey(s.key)
+            guard var rec = found[key] else { continue }
+            if !s.label.isEmpty { rec.label = s.label }
+            if !s.group.isEmpty { rec.category = s.group }
+            if !s.description.isEmpty { rec.description = s.description }
+            found[key] = rec
+        }
         store.withLock { st in
             st.discoveredObjects = found
             if !found.isEmpty { st.active = true }

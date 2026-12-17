@@ -172,7 +172,7 @@ A Permission Object is a permission key the app knows, with a label and a catego
 | Code | `Permissions.define("orders.refund", label: "Refund", category: "Orders")` |
 | The console | "Permission Objects", for keys that you check in code |
 
-`@Permission` also takes `label`, `group` and `description`. In 0.1.0 they don't reach the console, which makes a label from the key. Those from `Permissions.define` do.
+`@Permission("orders.view", label: "See orders", group: "Orders", description: "…")` says how the console shows the key. Without that it makes a label from it.
 
 | In Access Control | |
 | --- | --- |
