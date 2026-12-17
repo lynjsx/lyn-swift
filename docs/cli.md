@@ -6,7 +6,7 @@
 
 | Command | Does |
 | --- | --- |
-| `lyns new <dir>` | Makes an app. `--minimal` leaves out the database migration, `--api` makes one endpoint and no pages |
+| `lyns new <dir>` | Makes an app. `--minimal` leaves out the database migration, `--api` makes one endpoint and no pages. `--saas` makes the same as without an option |
 | `lyns serve [dir]` | Builds the app, runs it, and does both again when a file changes: [Hot Reloading](hot-reloading.md) |
 | `lyns build [dir]` | Makes one optimized program, `dist/app`: [Building and Deploying](building-and-deploying.md). `--out=release` for another folder |
 | `lyns check [dir]` | Looks for mistakes: see [below](#check) |

@@ -21,7 +21,8 @@ For your app's own administration, which works in production too, see the [admin
 
 **See the app as someone else.** In Auth & Middleware, pick an account from your `users` table. You are signed in as that user until you stop.
 
-**Check the guards.** The same tab lists every page, endpoint and function, and which are open. The list has functions that only the server calls, too: those can't be called from outside.
+**Check the guards.** The same tab lists every page, every endpoint and every function that a browser can call, with their guards. Those without one are open to everyone, and that includes functions you only wrote for one
+button. The functions of the admin console are in the list too, but answer only there.
 
 **Try SQL.** The box runs one `SELECT` and shows up to 200 rows. Statements that write need the box "Allow write queries".
 
@@ -29,7 +30,7 @@ For your app's own administration, which works in production too, see the [admin
 
 - **Database**: Browse says "Empty table" for every table, and Migrations shows no names. Use `SELECT * FROM notes` in the box for SQL, and [`lyns migrate:status`](database.md#migrations).
 - **Jobs** aren't shown. Use [`queue:status`](queue-and-schedule.md#when-a-job-fails).
-- Some values read `undefined`, such as the time of the last compile and the path of a request in the Profiler.
+- Some values are missing or read `undefined`, such as the time of the last compile, and the path and the SQL time in the Profiler's list.
 - "Share Online" and the previews of shared components aren't there.
 
 ## The data behind it

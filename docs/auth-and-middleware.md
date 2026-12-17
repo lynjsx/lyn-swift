@@ -139,7 +139,7 @@ Several can stand together; they run in this order: rate limit, `@Auth`, `@Permi
 | A function that a handler, `live()` or `call()` calls | An error, 401 or 403. Its message is `Unauthenticated` or `Missing permission 'reports.delete'` |
 | Any other component | Nothing: the component is left out. Only `@Auth` and `@Permission` work there |
 
-Too many calls answer 429 with `Retry-After`.
+Too many calls answer 429. Pages and endpoints say in `Retry-After` how many seconds to wait.
 
 **A guard stops what comes from outside, not your own calls.** `Reports` above runs `myReports()` on the server, and no guard is asked: the page has its
 own. A guard that would never run is an error:

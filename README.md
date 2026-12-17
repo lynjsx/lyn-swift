@@ -97,7 +97,7 @@ The first build takes some seconds, later ones one to three. Go on with [Getting
 | Pages | Finished HTML, URLs from files or `@Route`, nested layouts, navigation in place, 404 page. No component code on static pages |
 | In the browser | State, shared context, live data, requests with status and upload progress, drag and drop, typed Swift that gives Swift's answers |
 | What a visitor isn't shown | Data of branches that the server rules out, and fields that no code reads, aren't in the page |
-| Endpoints | JSON, forms, files, typed parameters, 28 validation rules, CORS |
+| Endpoints | JSON, forms, files, typed parameters, validation, CORS |
 | Data | SQLite with a query builder, SQL migrations and models; a cache; files on disk or S3 |
 | Users | Sign-in, OAuth with PKCE, sessions, signed tokens, roles and permissions, rate limits, middleware |
 | Background | Jobs with progress and retries, cron schedules, mail |

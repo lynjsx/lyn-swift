@@ -83,8 +83,7 @@ A worker has a job for 60 seconds. If it is still running then, another worker m
 
 ### Progress
 
-`jobProgress(id)` is the state of a job: `status` (`pending`, `running`, `completed` or `failed`), `progress`, `message`, `result` and `error`. It is kept for an hour or more after
-the last change. A page of its own shows it as it goes:
+`jobProgress(id)` is the state of a job: `status` (`pending`, `running`, `completed` or `failed`), `progress`, `message`, `result` and `error`. It stays in the database. A page of its own shows it as it goes:
 
 ```swift
 // ui/pages/exports.lyns

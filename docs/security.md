@@ -104,7 +104,7 @@ are outside your middleware, so a CORS rule can't open them.
 
 - Reading a number that a visitor sent with `.intValue` (**bug**). Take it as a parameter of type `Int`, or decode the body into a struct with `LynJson.decode`: both check it.
 - SMTP has no encryption. Use a mail service over HTTPS, or a relay on the same machine: [Mail](mail.md#where-mail-goes).
-- Sessions are in memory, end after 2 hours, and have a copy of the user's data from when they signed in: after taking a role away, end that user's sessions by a restart, or check the row itself.
+- Sessions are in memory, end after 2 hours, and have a copy of the user's data from when they signed in: a changed column `role` counts after the next sign-in, or after a restart of the app. Roles given in the console count at once.
 - A service of a [split app](microservices.md) still answers requests for its pages and endpoints: keep it off the public network.
 
 ## Reporting a problem
