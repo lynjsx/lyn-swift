@@ -247,7 +247,7 @@ public enum CliApplication {
     // MARK: - Subcommand Implementations
 
     private static func cmdNew(_ args: [String]) throws -> Int32 {
-        guard let dir = args.first(where: { !$0.hasPrefix("-") }) else {
+        guard let dir = positionals(args).first else {
             fputs("Usage: lyns new <dir> [--minimal|--api|--saas]\n", stderr); return 1
         }
         let preset = args.contains("--minimal") ? "minimal" : (args.contains("--api") ? "api" : (args.contains("--saas") ? "saas" : "default"))
@@ -354,7 +354,7 @@ public enum CliApplication {
     }
 
     private static func cmdCompile(_ args: [String]) throws -> Int32 {
-        guard let file = args.first(where: { !$0.hasPrefix("-") }) else {
+        guard let file = positionals(args).first else {
             fputs("Usage: lyns compile <file.lyns> [--out-swift=path] [--out-js=path]\n", stderr); return 1
         }
         let source = try String(contentsOfFile: file, encoding: .utf8)
@@ -417,8 +417,8 @@ public enum CliApplication {
     }
 
     private static func cmdMakeComponent(_ args: [String]) throws -> Int32 {
-        guard let name = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns make <ComponentName> [--island]\n", stderr); return 1 }
-        let dir = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        guard let name = positionals(args).first else { fputs("Usage: lyns make <ComponentName> [--island]\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let island = args.contains("--island")
         let clean = name.replacingOccurrences(of: ".lyns", with: "")
         let compName = (clean as NSString).lastPathComponent
@@ -433,7 +433,7 @@ public enum CliApplication {
     }
 
     private static func cmdMakeModel(_ args: [String]) throws -> Int32 {
-        guard let name = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns make:model <Name> [-m]\n", stderr); return 1 }
+        guard let name = positionals(args).first else { fputs("Usage: lyns make:model <Name> [-m]\n", stderr); return 1 }
         let dir = FileManager.default.currentDirectoryPath
         let table = name.lowercased() + "s"
         let modelsDir = (dir as NSString).appendingPathComponent("app/Models")
@@ -460,15 +460,15 @@ public enum CliApplication {
     }
 
     private static func cmdMakeCrud(_ args: [String]) throws -> Int32 {
-        guard let model = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns make:crud <Model>\n", stderr); return 1 }
-        let dir = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        guard let model = positionals(args).first else { fputs("Usage: lyns make:crud <Model>\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let path = try UiKit.generateCrud(model: model, fields: [], projectDir: dir, useVirtualList: args.contains("--virtual"), requireAuth: args.contains("--auth"), force: args.contains("--force"))
         print("Generated CRUD page: \(path)")
         return 0
     }
 
     private static func cmdMakeMigration(_ args: [String]) throws -> Int32 {
-        guard let rawName = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns make:migration <name>\n", stderr); return 1 }
+        guard let rawName = positionals(args).first else { fputs("Usage: lyns make:migration <name>\n", stderr); return 1 }
         let dir = FileManager.default.currentDirectoryPath
         let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
         try FileManager.default.createDirectory(atPath: migDir, withIntermediateDirectories: true)
@@ -561,7 +561,7 @@ public enum CliApplication {
     }
 
     private static func cmdServiceKeygen(_ args: [String]) -> Int32 {
-        let name = args.first(where: { !$0.hasPrefix("-") }) ?? "gateway"
+        let name = positionals(args).first ?? "gateway"
         let kp = ServiceAuth.generateKeypair()
         print("LYN_SERVICE_SIGNING_KEY=\(kp.privateKeyBase64)")
         print("LYN_SERVICE_PUBLIC_KEYS=\(name):\(kp.publicKeyBase64)")
@@ -576,15 +576,15 @@ public enum CliApplication {
     }
 
     private static func cmdUiAdd(_ args: [String]) throws -> Int32 {
-        guard let name = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns ui:add <Component> [dir]\n", stderr); return 1 }
-        let dir = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        guard let name = positionals(args).first else { fputs("Usage: lyns ui:add <Component> [dir]\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let dest = try UiKit.add(name, toProjectDir: dir, force: args.contains("--force"))
         print("Installed \(name) to \(dest)")
         return 0
     }
 
     private static func cmdUiExport(_ args: [String]) throws -> Int32 {
-        guard let file = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns ui:export <file.lyns>\n", stderr); return 1 }
+        guard let file = positionals(args).first else { fputs("Usage: lyns ui:export <file.lyns>\n", stderr); return 1 }
         let bundle = try UiKit.exportBundle(sourceFile: file, name: flagValue("--name", in: args), version: flagValue("--version", in: args) ?? "1.0.0")
         if let out = flagValue("--out", in: args) {
             try FileManager.default.createDirectory(atPath: (out as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -597,17 +597,35 @@ public enum CliApplication {
     }
 
     private static func cmdUiInstall(_ args: [String]) throws -> Int32 {
-        guard let bundleFile = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns ui:install <bundle.lyn-ui.json>\n", stderr); return 1 }
-        let dir = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        guard let bundleFile = positionals(args).first else { fputs("Usage: lyns ui:install <bundle.lyn-ui.json>\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let json = try String(contentsOfFile: bundleFile, encoding: .utf8)
         let dest = try UiKit.installBundle(jsonString: json, toProjectDir: dir, force: args.contains("--force"))
         print("Installed bundle to \(dest)")
         return 0
     }
 
-    private static func targetDir(from args: [String]) -> String {
+    static func targetDir(from args: [String]) -> String {
         if let explicit = flagValue("--dir", in: args) { return explicit }
-        return args.first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        return positionals(args).first ?? FileManager.default.currentDirectoryPath
+    }
+
+    /// Flags that take a value as the next argument (`--port 8080`), which is not a folder or a name.
+    private static let valueFlags: Set<String> = [
+        "--host", "--port", "--replicas", "--service", "--out", "--format", "--queue", "--max-jobs", "--steps",
+        "--dir", "--name", "--version", "--out-swift", "--out-js"
+    ]
+
+    /// The arguments that are neither flags nor the values of flags.
+    static func positionals(_ args: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            if valueFlags.contains(args[i]) { i += 2; continue }
+            if !args[i].hasPrefix("-") { out.append(args[i]) }
+            i += 1
+        }
+        return out
     }
 
     private static func flagValue(_ flag: String, in args: [String]) -> String? {
