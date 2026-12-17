@@ -215,23 +215,23 @@ A model describes the rows of a table, and `ModelRepo` reads and writes them:
 import LynSwift
 
 enum Posts {
-    static let repo = ModelRepo(ModelSchema(
+    static let repo: ModelRepo = ModelRepo(ModelSchema(
         table: "posts",
         fillable: ["author_id", "title", "meta", "published"],
         hidden: ["draft_key"],
         casts: ["published": .bool, "meta": .json],
         timestamps: true,
         softDeletes: true,
-        relations: ["author": .belongsTo(relatedTable: "authors", foreignKey: "author_id", ownerKey: "id")]
+        relations: ["author": .belongsTo({ Authors.repo }, foreignKey: "author_id")]
     ))
 }
 
 enum Authors {
-    static let repo = ModelRepo(ModelSchema(
+    static let repo: ModelRepo = ModelRepo(ModelSchema(
         table: "authors",
         fillable: ["name"],
         timestamps: false,
-        relations: ["posts": .hasMany(relatedTable: "posts", foreignKey: "author_id", localKey: "id")]
+        relations: ["posts": .hasMany({ Posts.repo }, foreignKey: "author_id")]
     ))
 }
 ```
@@ -267,8 +267,7 @@ try Posts.repo.forceDelete(&post)
 A record is read with `post["title"]`; there are no typed properties. Return `post.toValue()` from a server function. Setting a column with
 `post["admin"] = true` is your own code and isn't limited by `fillable`.
 
-**Rows loaded with `with(…)` are whole rows** of the related table: its `hidden` columns and soft deletes don't apply to them. Pick the fields you need
-before you send them to a browser.
+A relation names the other model, in braces (and write the type, `: ModelRepo`, when two models name each other), and its rows are that model's: without its `hidden` columns and deleted rows. They are joined by `id`, unless you say `localKey:`, `ownerKey:` or `relatedKey:`.
 
 `lyns make:model Post -m` writes a first version to `app/Models/Post.swift`, and a migration.
 

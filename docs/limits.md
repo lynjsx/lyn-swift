@@ -83,7 +83,6 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 
 - SQLite only, over one connection that all requests share.
 - No nested conditions, no sums or averages in the query builder, no changing of tables in `Schema`.
-- `hidden` and soft deletes of a model don't apply to rows loaded as a relation.
 
 ## Sessions and cache
 

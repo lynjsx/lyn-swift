@@ -71,7 +71,7 @@ final class FullStackBatteriesTests: XCTestCase {
             casts: ["active": .bool],
             timestamps: true,
             softDeletes: true,
-            relations: ["posts": .hasMany(relatedTable: "posts", foreignKey: "user_id", localKey: "id")]
+            relations: ["posts": .hasMany({ ModelRepo(ModelSchema(table: "posts")) }, foreignKey: "user_id")]
         ))
         var created = try userRepo.create(["name": .string("Bob"), "email": .string("bob@x.com"), "password": .string("secret"), "active": .bool(true)])
         XCTAssertNil(created.toDictionary()["password"])

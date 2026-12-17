@@ -93,4 +93,33 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertThrowsError(try Migrator.migrate(directory: bad)) { XCTAssertTrue($0.localizedDescription.contains("CREATE TABEL y"), $0.localizedDescription) }
         XCTAssertFalse(Schema.hasTable("x"))
     }
+
+    private enum People {
+        static let repo: ModelRepo = ModelRepo(ModelSchema(table: "people", hidden: ["password"], casts: ["admin": .bool], softDeletes: true, relations: [
+            "posts": .hasMany({ Posts.repo }, foreignKey: "person_id"), "last": .hasOne({ Posts.repo }, foreignKey: "person_id"),
+            "teams": .belongsToMany({ Teams.repo }, pivotTable: "team_people", foreignPivotKey: "person_id", relatedPivotKey: "team_id")
+        ]))
+    }
+    private enum Posts { static let repo: ModelRepo = ModelRepo(ModelSchema(table: "posts", hidden: ["draft"], softDeletes: true, relations: ["author": .belongsTo({ People.repo }, foreignKey: "person_id")])) }
+    private enum Teams { static let repo: ModelRepo = ModelRepo(ModelSchema(table: "teams", hidden: ["code"])) }
+
+    func testRelatedRowsHaveTheirModelsHiddenColumns() throws {
+        try Db.connect("sqlite::memory:")
+        try Db.connection().executeScript("""
+        CREATE TABLE people (id INTEGER, name TEXT, password TEXT, admin INTEGER, deleted_at TEXT);
+        CREATE TABLE posts (id INTEGER, person_id INTEGER, title TEXT, draft TEXT, deleted_at TEXT);
+        CREATE TABLE teams (id INTEGER, name TEXT, code TEXT); CREATE TABLE team_people (person_id INTEGER, team_id INTEGER);
+        INSERT INTO people VALUES (1, 'Ann', 'S3CRET', 1, NULL), (2, 'Bo', 'S3CRET', 0, '2026-01-01');
+        INSERT INTO posts VALUES (1, 1, 'one', 'S3CRET', NULL), (2, 1, 'two', 'S3CRET', NULL), (3, 1, 'gone', 'S3CRET', '2026-01-01'), (4, 2, 'of Bo', 'S3CRET', NULL);
+        INSERT INTO teams VALUES (7, 'red', 'S3CRET'); INSERT INTO team_people VALUES (1, 7);
+        """)
+        let posts = try Posts.repo.with("author").orderBy("id").get().map { $0.toValue() }
+        XCTAssertEqual(posts.map { $0["author"]?["name"] }, ["Ann", "Ann", nil], "Bo is deleted")
+        XCTAssertEqual(posts[0]["author"]?["admin"], true, "casts")
+        let people = try People.repo.with("posts", "last", "teams").get().map { $0.toValue() }
+        XCTAssertEqual(people[0]["posts"]?.arrayValue?.map { $0["title"] }, ["one", "two"])
+        XCTAssertEqual(people[0]["last"]?["title"], "two")
+        XCTAssertEqual(people[0]["teams"]?[0]?["name"], "red")
+        XCTAssertFalse(LynValue.array(posts + people).toJSONString().contains("S3CRET"), "a hidden column of a related row")
+    }
 }

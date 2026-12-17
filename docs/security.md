@@ -13,7 +13,6 @@ What Lyn Swift does by itself, what you must do, and where this version has gaps
 6. Behind a web server, set [`LYN_TRUSTED_PROXIES`](#behind-a-proxy).
 7. Check redirects of endpoints yourself: `Response.redirect` goes anywhere. `Page.redirect` stays on the site.
 8. Check indexes and Optionals from outside before you use them: `xs[i]` out of range [stops the app](limits.md#swift) for everyone.
-9. Rows that a model loads [with its relations](database.md#models) have all columns of the related table. Pick the fields you need.
 
 ## What reaches the browser
 
