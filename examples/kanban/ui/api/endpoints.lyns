@@ -1,0 +1,63 @@
+import Foundation
+import LynSwift
+
+@Route("GET", "/api/health")
+func health() throws -> [String: LynValue] {
+    return [
+        "ok": true, "app": "SprintFlow",
+        "projects": .int(Int64(try Db.table("projects").count())), "tasks": .int(Int64(try Db.table("tasks").count())),
+        "users": .int(Int64(try Db.table("users").count())), "queuePending": Queue.stats()["pending"] ?? 0
+    ]
+}
+
+@Route("GET", "/api/projects/metrics")
+func project_metrics(project: String = "SFL") throws -> [String: LynValue] {
+    guard let data = Board.projectMetricsData(projectCode: project) else { throw RpcError("Project not found", status: 404) }
+    return data
+}
+
+/// A file for a task, as multipart/form-data: what the drawer's upload box sends, with its progress.
+@Route("POST", "/api/tasks/{taskId}/attachments")
+@Auth
+func upload_task_attachment(taskId: Int, request: Request) throws -> Response {
+    let user = try Board.requireUser()
+    let task = try Board.task(taskId)
+    guard let file = request.files["file"] ?? request.files.values.first else { throw RpcError("Missing uploaded file", status: 422) }
+    try file.validate(maxBytes: 5_242_880, allowedExtensions: ["png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md", "csv", "json", "zip"])
+    let path = "tasks/\(taskId)/\(unixTime())_\(file.name)"
+    try Storage.disk("local").put(path, data: file.data)
+    let id = try Db.insertGetId(
+        "INSERT INTO task_attachments (task_id, user_id, file_name, storage_path, mime_type, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [.int(Int64(taskId)), user["id"] ?? .null, .string(file.name), .string(path), .string(file.sniffedMime), .int(Int64(file.size)), .int(unixTime())]
+    )
+    Board.log(user, "uploaded_file", task, "Uploaded \(file.name) to \(task["code"]?.stringValue ?? "")")
+    Live.publish(channel: "task_attachments")
+    return Response.json([
+        "id": .int(Int64(id)), "task_id": .int(Int64(taskId)), "file_name": .string(file.name), "mime_type": .string(file.sniffedMime),
+        "size_bytes": .int(Int64(file.size)), "download_url": .string("/api/attachments/\(id)/download")
+    ], status: 201)
+}
+
+@Route("GET", "/api/attachments/{id}/download")
+@Auth
+func download_attachment(id: Int) throws -> Response {
+    guard let row = try Db.table("task_attachments").where("id", id).first(), let path = row["storage_path"]?.stringValue,
+          let data = try? Storage.disk("local").get(path)
+    else { throw RpcError("Attachment not found", status: 404) }
+    return download(data, row["file_name"]?.stringValue ?? "attachment.bin", row["mime_type"]?.stringValue ?? "application/octet-stream")
+}
+
+@Route("GET", "/api/exports/{jobId}/download")
+@Auth
+func download_export(jobId: Int) throws -> Response {
+    guard owns_job(jobId), let job = Board.jobState(jobId), job["status"]?.stringValue == "completed",
+          let path = job["result"]?["storagePath"]?.stringValue, let data = try? Storage.disk("local").get(path)
+    else { throw RpcError("Export not found", status: 404) }
+    return download(data, "sprintflow_\((job["result"]?["projectCode"]?.stringValue ?? "sfl").lowercased())_export.csv", "text/csv; charset=utf-8")
+}
+
+private func download(_ data: Data, _ name: String, _ type: String) -> Response {
+    return Response(status: 200, headers: [
+        ("Content-Type", type), ("Content-Disposition", "attachment; filename=\"\(name.replacingOccurrences(of: "\"", with: ""))\""), ("Cache-Control", "no-store")
+    ], body: data)
+}

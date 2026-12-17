@@ -1,0 +1,257 @@
+import LynSwift
+
+@Auth
+func Sprints(project: String = "SFL") -> LynNode {
+    let user = try current_user()
+    let isLead = ["admin", "lead"].contains(user?.role ?? "")
+    var data = live(load_sprints_overview(project))
+    var toast = context("toast", "")
+    let proj = data.project
+    let active = data.activeSprintId
+    Page.title("Sprints & Backlog · \(proj.code) — SprintFlow")
+
+    // The auto-balancer runs as a job
+    var balanced: StartedJob? = state(nil)
+    var balancing = state(false)
+    var balanceError = state("")
+
+    // Drag and drop between sprints and the backlog (sprint 0)
+    var dragTaskId = state(0)
+    var dropSprintId = state(-1)
+
+    var modalOpen = state(false)
+    var modalZ = state(zIndex("modal"))
+    var name = state("")
+    var goal = state("")
+    var start: String = state(daysFromToday(0))
+    var end = state(daysFromToday(14))
+    var formError = state("")
+
+    func moveToSprint(taskId: Int, sprintId: Int) {
+        dragTaskId = 0
+        dropSprintId = -1
+        if taskId <= 0 { return }
+        do {
+            _ = try assign_task_sprint(taskId, sprintId)
+            data = try load_sprints_overview(proj.code)
+            toast = sprintId > 0 ? "Task moved to sprint." : "Task returned to backlog."
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func changeStatus(sprintId: Int, status: String) {
+        do {
+            let r = try transition_sprint(sprintId, status)
+            data = try load_sprints_overview(proj.code)
+            toast = r.rolledOver > 0 ? "Sprint completed — \(r.rolledOver) unfinished task(s) rolled over." : "Sprint marked \(status)."
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func balance() {
+        balancing = true
+        balanceError = ""
+        toast = "Running durable Queue capacity auto-balancer..."
+        do {
+            let job = try dispatch_auto_balance(proj.id)
+            _ = try process_kanban_jobs(3)
+            balanced = job
+            data = try load_sprints_overview(proj.code)
+        } catch {
+            balanceError = error.localizedDescription
+        }
+        balancing = false
+    }
+
+    func openModal() {
+        name = ""
+        goal = ""
+        formError = ""
+        modalZ = zIndexNext("modal")
+        modalOpen = true
+    }
+
+    func closeModal() {
+        zIndexRelease("modal", value: modalZ)
+        modalOpen = false
+    }
+
+    func submitSprint(e: Event) {
+        e.preventDefault()
+        formError = ""
+        do {
+            _ = try create_sprint(proj.id, name, goal, start, end)
+            data = try load_sprints_overview(proj.code)
+            toast = "Created sprint '\(name)'."
+            closeModal()
+        } catch {
+            formError = error.localizedDescription
+        }
+    }
+
+    let jobId = balanced?.jobId ?? 0
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={"background:\(proj.color)"}>{proj.code}</span>
+                        <h1>Sprints &amp; Backlog</h1>
+                    </div>
+                    <p class="muted">Drag tasks between sprints and backlog, start/complete cycles, or auto-balance capacity</p>
+                </div>
+
+                <div class="head-actions">
+                    {data.projects.map { p in
+                        <a key={p.id} href={"/sprints?project=" + encodeURIComponent(p.code)} class={p.code == proj.code ? "chip active" : "chip"}>{p.code}</a>
+                    }}
+                    {isLead ? (
+                        <>
+                            <button type="button" class="btn btn-ghost" onClick={balance} disabled={balancing}>{balancing ? "⚡ Balancing..." : "⚡ Auto-Balance Unassigned"}</button>
+                            <button type="button" class="btn btn-primary" onClick={openModal}>+ New Sprint</button>
+                        </>
+                    ) : nil}
+                </div>
+            </header>
+
+            {jobId > 0 ? (
+                <div class="alert alert-ok row-between">
+                    <span>Auto-balance job <strong>#{jobId}</strong> finished!</span>
+                    <a href={"/jobs/\(jobId)"} class="btn btn-sm btn-primary">View Job Report →</a>
+                </div>
+            ) : nil}
+            {!balanceError.isEmpty ? <div class="alert alert-danger">{balanceError}</div> : nil}
+
+            <div class="sprint-stack">
+                {data.sprints.map { s in
+                    <section
+                        key={s.id}
+                        class={dropSprintId == s.id && dragTaskId > 0 ? "panel drop-target" : "panel"}
+                        onDragOver={(e) => { e.preventDefault(); if dropSprintId != s.id { dropSprintId = s.id } }}
+                        onDrop={(e) => { e.preventDefault(); moveToSprint(dragTaskId, s.id) }}
+                    >
+                        <div class="row-between">
+                            <div>
+                                <div class="row-gap">
+                                    <h2>{s.name}</h2>
+                                    <span class={"pill pill-\(s.status)"}>{s.status.uppercased()}</span>
+                                </div>
+                                <p class="small muted">{s.start_date} → {s.end_date} · {s.goal}</p>
+                            </div>
+                            <div class="row-gap">
+                                <span class="small"><strong>{s.done_pts}/{s.total_pts} pts</strong> ({s.pct}%)</span>
+                                {isLead && s.status == "planned" ? (
+                                    <button type="button" class="btn btn-sm btn-primary" onClick={() => changeStatus(s.id, "active")}>Start Sprint</button>
+                                ) : nil}
+                                {isLead && s.status == "active" ? (
+                                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => changeStatus(s.id, "completed")}>Complete Sprint</button>
+                                ) : nil}
+                            </div>
+                        </div>
+
+                        <div class="progress-track">
+                            <div class="progress-fill" style={"width:\(s.pct)%"}></div>
+                        </div>
+
+                        <div class="sprint-rows">
+                            {s.tasks.isEmpty ? <div class="small muted">Drop tasks here to schedule into this sprint.</div> : nil}
+                            {s.tasks.map { t in
+                                <div
+                                    key={t.id}
+                                    draggable="true"
+                                    class={t.is_done ? "sprint-row row-done" : "sprint-row"}
+                                    onDragStart={(e) => { dragTaskId = t.id; e.dataTransfer.setData("text/plain", t.code) }}
+                                    onDragEnd={() => { dragTaskId = 0; dropSprintId = -1 }}
+                                >
+                                    <div class="row-gap">
+                                        <span class={"prio-dot prio-\(t.priority)"}></span>
+                                        <span class="task-code">{t.code}</span>
+                                        <span>{t.title}</span>
+                                    </div>
+                                    <div class="row-gap">
+                                        <span class="pts-pill">{t.story_points}pt</span>
+                                        <span class="small muted">{t.assignee_name}</span>
+                                        <button type="button" class="btn btn-sm btn-ghost" onClick={() => moveToSprint(t.id, 0)}>→ Backlog</button>
+                                    </div>
+                                </div>
+                            }}
+                        </div>
+                    </section>
+                }}
+
+                <section
+                    class={dropSprintId == 0 && dragTaskId > 0 ? "panel drop-target" : "panel"}
+                    onDragOver={(e) => { e.preventDefault(); if dropSprintId != 0 { dropSprintId = 0 } }}
+                    onDrop={(e) => { e.preventDefault(); moveToSprint(dragTaskId, 0) }}
+                >
+                    <div class="row-between">
+                        <h2>Product Backlog ({data.backlog.count})</h2>
+                        <span class="small muted">Drag into any sprint above or click + Active Sprint</span>
+                    </div>
+                    <div class="sprint-rows">
+                        {data.backlog.isEmpty ? <div class="small muted">Backlog is empty!</div> : nil}
+                        {data.backlog.map { t in
+                            <div
+                                key={t.id}
+                                draggable="true"
+                                class="sprint-row"
+                                onDragStart={(e) => { dragTaskId = t.id; e.dataTransfer.setData("text/plain", t.code) }}
+                                onDragEnd={() => { dragTaskId = 0; dropSprintId = -1 }}
+                            >
+                                <div class="row-gap">
+                                    <span class={"prio-dot prio-\(t.priority)"}></span>
+                                    <span class="task-code">{t.code}</span>
+                                    <span>{t.title}</span>
+                                </div>
+                                <div class="row-gap">
+                                    <span class="pts-pill">{t.story_points}pt</span>
+                                    <span class="small muted">{t.assignee_name}</span>
+                                    {active > 0 ? <button type="button" class="btn btn-sm btn-primary" onClick={() => moveToSprint(t.id, active)}>+ Active Sprint</button> : nil}
+                                </div>
+                            </div>
+                        }}
+                    </div>
+                </section>
+            </div>
+
+            {modalOpen ? (
+                <div class="modal-backdrop" style={"z-index:\(modalZ)"} onClick={closeModal}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+                        <div class="modal-head">
+                            <h2>Plan New Sprint</h2>
+                            <button type="button" class="icon-btn" onClick={closeModal}>×</button>
+                        </div>
+                        <form class="stack" onSubmit={submitSprint}>
+                            <label class="field">
+                                <span>Sprint Name</span>
+                                <input type="text" value={name} onInput={(e) => name = e.target.value} placeholder="Sprint 16 · Mobile Push" required />
+                            </label>
+                            <label class="field">
+                                <span>Sprint Goal</span>
+                                <input type="text" value={goal} onInput={(e) => goal = e.target.value} placeholder="Ship key milestone..." />
+                            </label>
+                            <div class="form-grid-2">
+                                <label class="field">
+                                    <span>Start Date</span>
+                                    <input type="date" value={start} onInput={(e) => start = e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>End Date</span>
+                                    <input type="date" value={end} onInput={(e) => end = e.target.value} required />
+                                </label>
+                            </div>
+                            {!formError.isEmpty ? <div class="alert alert-danger">{formError}</div> : nil}
+                            <div class="row-between">
+                                <button type="button" class="btn btn-ghost" onClick={closeModal}>Cancel</button>
+                                <button type="submit" class="btn btn-primary">Create Sprint</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : nil}
+        </div>
+    )
+}

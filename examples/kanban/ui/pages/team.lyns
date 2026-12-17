@@ -1,0 +1,94 @@
+import LynSwift
+
+@Auth
+func Team() -> LynNode {
+    let user = try current_user()
+    let isLead = ["admin", "lead"].contains(user?.role ?? "")
+    var team = live(load_team_workload())
+    var toast = context("toast", "")
+    var recipient = state(user?.email ?? "maya@sprintflow.io")
+    var sending = state(false)
+    var mailError = state("")
+
+    Page.title("Team Workload & Email Digest — SprintFlow")
+
+    func sendDigest(e: Event) {
+        e.preventDefault()
+        sending = true
+        mailError = ""
+        do {
+            let sent = try send_sprint_digest(recipient)
+            team = try load_team_workload()
+            toast = "Queued & delivered Sprint Digest email (#\(sent.jobId)) to \(sent.to)!"
+        } catch {
+            mailError = error.localizedDescription
+        }
+        sending = false
+    }
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Team Capacity &amp; Digest</h1>
+                    <p class="muted">Live story-point utilization · {team.unassignedCount} unassigned task(s) ({team.unassignedPts} pts)</p>
+                </div>
+            </header>
+
+            <section class="team-grid">
+                {team.members.map { m in
+                    <article key={m.id} class="panel">
+                        <div class="row-between">
+                            <div class="row-gap">
+                                <div class="avatar" style={"background:\(m.avatar_color)"}>{m.name.prefix(2).uppercased()}</div>
+                                <div>
+                                    <strong>{m.name}</strong>
+                                    <div class="small muted">{m.title}</div>
+                                </div>
+                            </div>
+                            <span class={"pill pill-\(m.status)"}>{m.status.uppercased()}</span>
+                        </div>
+
+                        <div class="util-bar-wrap">
+                            <div class="row-between small">
+                                <span>Active Load</span>
+                                <strong>{m.open_pts} / {m.capacity_pts} pts ({m.utilization_pct}%)</strong>
+                            </div>
+                            <div class="progress-track">
+                                <div class={m.utilization_pct > 100 ? "progress-fill fill-danger" : "progress-fill"} style={"width:\(min(100, m.utilization_pct))%"}></div>
+                            </div>
+                        </div>
+
+                        <div class="row-between small muted">
+                            <span>{m.open_tasks} open · {m.done_pts} pts done</span>
+                            <span>{m.urgent} urgent · {m.bugs} bugs</span>
+                        </div>
+                    </article>
+                }}
+            </section>
+
+            <section class="panel">
+                <div class="row-between">
+                    <div>
+                        <h2>Queueable Email Digest (Lyn Mailer + Queue)</h2>
+                        <p class="small muted">
+                            Dispatches an HTML + plain-text workload digest via <code>Mailer.queue()</code> ({team.sentDigestsCount} sent to dev mail log)
+                        </p>
+                    </div>
+                </div>
+
+                {isLead ? (
+                    <form class="inline-form" onSubmit={sendDigest}>
+                        <input type="email" value={recipient} onInput={(e) => recipient = e.target.value} placeholder="recipient@sprintflow.io" required />
+                        <button type="submit" class="btn btn-primary" disabled={sending}>{sending ? "Sending..." : "✉ Send Digest Email"}</button>
+                    </form>
+                ) : (
+                    <p class="small muted">Switch to Admin or Lead role in the sidebar to trigger team digest emails.</p>
+                )}
+
+                {!mailError.isEmpty ? <div class="alert alert-danger">{mailError}</div> : nil}
+                <pre class="mail-preview">{team.lastDigest}</pre>
+            </section>
+        </div>
+    )
+}
