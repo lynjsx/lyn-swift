@@ -219,10 +219,10 @@ public enum UiKit {
         }
 
         \(authAttr)@RateLimit(max: 30, decaySeconds: 60)
-        func save_\(lower)(name: String) throws -> LynValue {
+        func save_\(lower)(name: String) throws -> String {
             _ = try validate(["name": .string(name)], ["name": "required|string|min:2"])
             let id = try Db.table("\(table)").insert(["name": .string(name)])
-            return .object(["id": .int(Int64(id)), "name": .string(name)])
+            return "Saved \\(name) (#\\(id))"
         }
 
         \(authAttr)@RateLimit(max: 30, decaySeconds: 60)
@@ -245,7 +245,7 @@ public enum UiKit {
                     </header>
                     <div class="crud-form">
                         <input value={draftName} placeholder="New \(lower) name..." onInput={(e) => draftName = e.target.value} />
-                        <button onClick={() => status = save_\(lower)(draftName)}>Add \(safeModel)</button>
+                        <button onClick={() => status = save_\(lower)(name: draftName)}>Add \(safeModel)</button>
                     </div>
                     <p>{status}</p>
                     <table class="crud-table">
@@ -316,7 +316,7 @@ public enum UiKit {
         return (
             <section class="lyn-virtuallist">
                 <input value={search} placeholder={searchPlaceholder} onInput={(e) => { search = e.target.value; top = 0; }} />
-                <div class="lyn-vl-viewport" onScroll={(e) => top = floor(e.target.scrollTop / max(1, rowHeight))}>
+                <div class="lyn-vl-viewport" onScroll={(e) => top = Int(e.target.scrollTop) / max(1, rowHeight)}>
                     <p>Window offset {top} · Selected {picked} · Query {search}</p>
                 </div>
             </section>
