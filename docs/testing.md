@@ -92,6 +92,8 @@ lyns build && RUN_TESTS=1 ./dist/app
 
 While you work, the program of `lyns serve` is quicker: `RUN_TESTS=1 .lyn-cache/app/.build/debug/App`. The exit code is 1 when a test failed.
 
+`AppTester(origin: "http://127.0.0.1:8080")` asks an app that runs instead, over HTTP, with the same calls. `actingAs` and `fromIp` don't work there: sign in as a visitor does.
+
 ## Requests
 
 | Call | |
@@ -126,7 +128,7 @@ Each throws when it doesn't hold, and gives the response back, so they can be ch
 
 ## Clicking through a page
 
-`BrowserSession` runs a page's JavaScript in Node.js, in a small imitation of a browser. It needs Node.js and the Lyn Swift checkout, where that imitation is. As one more test for the list above:
+`browser(url)` runs a page's JavaScript in Node.js, in a small imitation of a browser. It needs Node.js and the Lyn Swift checkout, where that imitation is. As one more test for the list above:
 
 ```swift
 let clicking: @Sendable (AppTester) throws -> Void = { t in
@@ -140,9 +142,23 @@ let clicking: @Sendable (AppTester) throws -> Void = { t in
 }
 ```
 
-Server functions aren't called: say with `mockRpc` what they answer. Without that the answer is `null`. Other steps are `click(selector)`,
-`type(selector, text)`, `dragAndDrop(from, to)` and `wait(ms)`. It knows no layout and only simple selectors. For more, start the app on a port and use a real browser,
-for example with Playwright.
+Here server functions aren't called: say with `mockRpc` what they answer. Without that the answer is `null`. With `AppTester(origin:)` the app that runs answers them:
+
+```swift
+try AppTester(origin: "http://127.0.0.1:8080").browser("/").clickText("Add tea").assertSee("Tea").run(repoRoot: "/Users/ann/lyn-swift")
+```
+
+| Step | |
+| --- | --- |
+| `click("#save")`, `clickText("Save")` | `clickText("About", tag: "a")` for something else than a button |
+| `type("#name", "Ann")` | Sets an input's text |
+| `submit("form")` | Sends a form, as Enter does |
+| `dragAndDrop("#card", "#done")` | |
+| `wait(300)` | Milliseconds, for a timer |
+| `assertSee(text)`, `assertNoErrors()` | |
+
+Selectors are a tag, `.class`, `#id`, `[name]` or `[name="value"]`, alone or put together, and nothing with a space. It knows no layout and no live events. For more, use a real browser, for example with
+Playwright.
 
 ## Without a build
 

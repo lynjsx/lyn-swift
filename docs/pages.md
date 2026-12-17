@@ -190,7 +190,12 @@ func CreateButton() -> LynNode {
 }
 ```
 
-`navigate()` takes the URL only in 0.1.0. Other arguments, such as `shallow:`, are accepted and ignored.
+| `navigate("/orders", …)` | |
+| --- | --- |
+| `replace: true` | The back button doesn't come back to this page |
+| `shallow: true` | Only the URL changes, and the page stays as it is: for filters and tabs that a link should keep. [Snippets](snippets.md#tabs-that-stay-in-the-url) has an example |
+| `title: "Orders"` | With `shallow`: the title |
+| `reload: true` | Loads the page anew, as after signing in: state and `context()` start again |
 
 After a swap the browser sends the event `lyn:navigated` on `document`, for scripts of your own such as analytics.
 

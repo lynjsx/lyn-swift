@@ -12,8 +12,9 @@ lyns check --format=json                       # markup, guards and browser code
 lyns serve --port 8080 --admin                 # builds and runs the app, again on changes; /_lyn/studio, /_lyn/admin
 lyns build                                     # dist/app: one program. Run it with LYN_ENV=production, next to public/ and .env
 lyns compile ui/pages/index.lyns               # the Swift a file becomes
-lyns migrate                                   # database/migrations/*.sql, run in the app's folder
-./dist/app queue:work                          # jobs and schedules run in the built program, not in `lyns`
+lyns migrate                                   # database/migrations/*.sql; ./dist/app migrate
+lyns make:crud Post                            # ui/pages/PostManager.lyns: list, search, add, change and delete rows of `posts`
+lyns queue:work                                # the app's jobs, until stopped; lyns schedule:work for its tasks. ./dist/app takes both too
 ```
 
 `lyn.json`: `{"bootstrap": "app/bootstrap.swift"}`. That file has `func bootstrap(_ app: LynApp) throws`: live channels, jobs, middleware, mail, `app.enableAdmin(...)`. `.swift` files in `ui/` and `app/` are compiled with the app. Everything is one module: no imports between files, unique names. No other Swift packages.
@@ -24,7 +25,7 @@ lyns migrate                                   # database/migrations/*.sql, run 
 
 ```swift
 // ui/pages/index.lyns
-struct Item: Codable {                                  // write the type of every property: browser code reads these fields
+struct Item: Codable {                                  // browser code reads these fields
     let id: Int
     let title: String
 }
@@ -74,10 +75,10 @@ func Index() -> LynNode {                               // the page is the compo
 Handlers and state-dependent code have a part of Swift, with Swift's answers (Ints divide as Ints, `Int("5")` is an Optional). Anything else is a compile error.
 
 - Types: Int (to 2^53), Double, String, Bool, Optional, arrays, dictionaries with String keys, fields of your `Codable` structs, `LynValue`. Creating a struct, its methods, `Date`, `Set`, tuples and enums are server only.
-- Closures are one expression: `{ x in x.name }`, `$0`, `\.name`. Arrays have map, compactMap, flatMap, filter, reduce, sorted, reversed, contains, first(where:), firstIndex, allSatisfy, joined, enumerated().map, prefix, suffix, min, max. Dictionaries: `d.keys.sorted().map { ... }`.
-- Statements in handlers: let/var, if, guard, for-in (no `where`, `break`, `continue`), do/catch (message only: `error.localizedDescription`), `=`, `+=`, append, insert, remove, removeAll, toggle. No `while`, `switch`, `_ = f()`.
-- Functions: max, min, abs, floor, ceil, round, sqrt, pow, clamp, sum, formatNumber, String(format:), Int(), Double(), String(), encodeURIComponent, isAllowed, zIndex, navigate(url), print.
-- `window`, `document`, `localStorage`, `location`, `navigator` work; convert what they give: `String(localStorage.getItem("a") ?? "")`, `let ok = Bool(window.confirm("Sure?"))`. No timers and no closures for browser functions: put a script in `public/`.
+- Closures are `let`s and a value: `{ x in x.name }`, `$0`, `\.name`, `{ x in let y = x.n * 2; return "\(y)" }`. Arrays have map, compactMap, flatMap, filter, reduce, sorted, reversed, contains, first(where:), firstIndex, allSatisfy, joined, enumerated().map, prefix, suffix, min, max. Dictionaries: `d.keys.sorted().map { ... }`.
+- Statements in handlers: let/var, if, guard, for-in (no `where`, `break`, `continue`), do/catch (`error.localizedDescription`, `error.status`, `error.data`), `=`, `+=`, append, insert, remove, removeAll, toggle. No `while`, `switch`. A component's functions can call those above them.
+- Functions: max, min, abs, floor, ceil, round, sqrt, pow, clamp, sum, formatNumber, String(format:), Int(), Double(), String(), encodeURIComponent, isAllowed, zIndex, navigate(url, shallow:, replace:, title:, reload:), confirm, alert, prompt, print.
+- `window`, `document`, `localStorage`, `location`, `navigator` work; convert what they give: `String(localStorage.getItem("a") ?? "")`. Closures for browser functions are Swift's, with `window.` or `document.` in front: `window.setTimeout({ save() }, 300)`, `document.addEventListener("keydown", { e in … })`.
 
 ## Server
 
@@ -85,7 +86,7 @@ Handlers and state-dependent code have a part of Swift, with Swift's answers (In
 - Endpoints: `@Route("POST", "/api/items/{id}")` on a function with a small first letter. Parameters come from the path, query, JSON body or form, by name and type; `req: Request` is the request, and forms need it. Return a `Codable` value, `String`, markup or `Response`.
 - Errors: `RpcError(message, status:, data:)`; `validate(data, rules)` throws a 422. Other errors are logged to standard error (`ErrorLog.use { error, place in }`), and visitors see no details.
 - Data: `db("notes").where("id", 5).first()`, `.insert([...])` returns the id, rows are `[String: LynValue]`, `LynJson.decode(.object(row), as: Note.self)` (a Bool column reads as 0 or 1). `Db.transaction { }`, `ModelRepo(ModelSchema(table:, fillable:))`, `Schema.create`. The default database is `DB_DSN` or `sqlite:database/app.sqlite`.
-- Also: `Session`, `Cache.remember`, `Storage.disk()`, `req.files["file"]`, `Mailer.send(MailMessage()...)`, `Queue.register`/`Queue.dispatch`/`jobProgress`, `Schedule.call(...).cron(...)`, `Outbound.request`.
+- Also: `Session`, `Cache.remember`, `Storage.disk()`, `req.files["file"]`, `Mailer.send(MailMessage()...)`, `Csv.parse`, `Csv.line`, `Queue.register`/`Queue.dispatch`/`jobProgress`, `Schedule.call(...).cron(...)`, `Outbound.request`.
 - Production: `LYN_ENV=production` (or `APP_ENV`; the environment wins over `.env`), `APP_KEY` of 32 bytes or more, and behind a web server `LYN_TRUSTED_PROXIES=127.0.0.1`, or calls over HTTPS are refused.
 
 ## Admin console (`/_lyn/admin`) and Permission Objects
@@ -104,7 +105,7 @@ Handlers and state-dependent code have a part of Swift, with Swift's answers (In
 - [Pages](docs/pages.md): URLs, parameters, titles, layouts, navigation
 - [Shared Context](docs/context.md): `context()`, who may read a key, layers
 - [Swift in the Browser](docs/browser-stdlib.md): what is translated, and what to write instead of the rest
-- [UI Components](docs/ui-components.md): pages of a list, a table, bundles
+- [UI Components](docs/ui-components.md): a table, pages of a list, a page over a table, bundles
 - [JSON Endpoints and Validation](docs/endpoints.md)
 - [Database](docs/database.md): queries, transactions, migrations, models
 - [Cache](docs/cache.md)

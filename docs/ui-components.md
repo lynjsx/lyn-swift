@@ -4,18 +4,22 @@
 
 ```bash
 lyns ui:list
-#   DataTable — Reactive searchable, sortable, multi-select, paginated data table in pure .lyns.
-#   Pagination — Zero-JS SPA-ready pagination navigation bar with windowing and aria-current.
-#   VirtualList — 60fps windowed virtual scroller for 10,000+ rows with live filtering.
-#   CrudPanel — Self-contained reactive CRUD table with search, inline form validation, and pagination.
+#   DataTable — Rows with a search box, columns to sort by and pages, in the browser.
+#   Pagination — Links to the pages of a list, without JavaScript.
+#   VirtualList — A long list that scrolls, with a search box: only the lines in view are in the page.
 lyns ui:add Pagination
 # Installed Pagination to /Users/ann/hello/ui/components/Pagination.lyns
 ```
 
 `--force` overwrites the file if it is there.
 
-**In 0.1.0 these four are only frames**, whatever the list says: `DataTable`, `VirtualList` and `CrudPanel` have the search box and the buttons with their state, but take and show no
-rows. `Pagination` shows "Page 1 of 5" and one link. Fill them in, or start from the ones below, which work as they are.
+| | |
+| --- | --- |
+| `<DataTable rows={try db("users").get()} columns={["name", "email"]} title="Users" perPage={15} />` | The page gets the columns that you name, and all rows: for some hundred, not thousands |
+| `<Pagination page={page} last={12} url="/users?page=" />` | The number comes at the end of `url` |
+| `<VirtualList lines={names} rowHeight={32} height={480} />` | Takes Strings, and sends all of them |
+
+They have class names, `lyn-table`, `lyn-pages` and `lyn-list`, and no styles. Below are smaller ones to start your own from.
 
 ## Pages of a list
 
@@ -105,8 +109,14 @@ lyns make:crud Post
 # Generated CRUD page: /Users/ann/hello/ui/pages/PostManager.lyns
 ```
 
-The file has functions to list, save and delete rows of the table `posts`, and a page `/posts` with a form that adds one. In 0.1.0 the page doesn't show the rows yet, and the functions are
-open to everyone unless you pass `--auth`. The table must exist, with a column `name`. `--force` overwrites the file.
+The page `/posts` lists the rows of the table `posts`, 20 at a time, with a search, a form to add and change them, and a button to delete one. The columns and the checks come from the
+table, so it must exist: run its [migration](database.md#migrations) first. It needs a column `id`.
+
+- **The functions and the page have `@Auth`**: whoever is signed in can use them. For fewer people, put `@Permission("posts.edit")` in its place. `--public` leaves the guard out.
+- Columns whose name contains `password`, `secret`, `token` or `hash` are left out, and the file says which. `created_at` and `updated_at` are filled in.
+- `--fields=title,price:float,in_stock:bool,notes:text:nullable` names the columns yourself.
+
+The file is yours: change it as you like. `--force` writes it again.
 
 `lyns make Card` makes an empty component in `ui/components/`, and `lyns make Counter --island` one with state.
 

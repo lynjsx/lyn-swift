@@ -40,9 +40,7 @@ func Order() -> LynNode {
 ## Types
 
 The compiler has to know the types, because the same signs mean different things for an Int and a Double. It takes them from literals,
-annotations, what your functions return, and the stored properties of your structs.
-
-Write the type of a struct's properties out: `var sent: Bool = false`, as `var sent = false` isn't enough. Where the compiler doesn't know
+annotations, what your functions return, and the stored properties of your structs, where `var sent = false` is a Bool. It also knows what the functions in your `.swift` files return. Where it doesn't know
 a type, it asks for it. Give the value a name and a type:
 
 ```text
@@ -65,7 +63,7 @@ Dates, sets, tuples and enums stay on the server. Turn them into Strings or numb
 - `+ - * / %`, comparisons, `&& || !`, `?:`, `??`, `...` and `..<`, string interpolation. Both sides have one type, as in Swift:
   `Double(n) * 1.5`.
 - Literals of arrays and dictionaries, `xs[i]`, `d["key"]`, `d["key", default: 0]`.
-- Closures of one expression: `{ x in x.name }`, `{ $0 > 2 }`, `\.name`, `+`, `<`.
+- Closures: `{ x in x.name }`, `{ $0 > 2 }`, `\.name`, `+`, `<`. Before its value a closure may have `let`s: `{ x in let y = x.price * 2; return "\(y)" }`. Nothing else: decide with `?:`.
 
 | On | There is |
 | --- | --- |
@@ -94,11 +92,13 @@ Handlers and the functions inside a component also have statements:
 | `let`, `var` | |
 | `if`, `else if`, `if let`, `guard … else { return }` | |
 | `for x in xs`, `for i in 0..<5` | Without `where`, `break` and `continue` |
-| `do { try … } catch { error.localizedDescription }` | One `catch`, for every error |
+| `do { try … } catch { … }` | `error.localizedDescription`, and [what the server sent](components.md#errors-of-a-server-function): `error.status`, `error.data`. `catch let e as RpcError { … } catch { … }` works too |
 | `=`, `+=`, `-=`, `*=`, `/=` | On state, its fields and its elements |
 | `append`, `append(contentsOf:)`, `insert(_:at:)`, `remove(at:)`, `removeAll()`, `removeAll { … }`, `removeFirst()`, `removeLast()`, `reverse()`, `removeValue(forKey:)`, `toggle()` | On state |
-| `save(x)`, `try save(x)` | Calls the server and waits |
-| `navigate("/orders")` | Goes to a page: see [Navigation](pages.md#navigation) |
+| `save(x)`, `try save(x)`, `_ = try save(x)` | Calls the server and waits |
+| `add()` | Another function of the component that stands above this one |
+| `if confirm("Delete it?") { … }`, `guard confirm(…) else { return }` | Asks the visitor. Also `alert(…)` and `prompt(…)`, which gives an Optional |
+| `navigate("/orders")` | Goes to a page. `shallow:`, `replace:`, `title:`, `reload:`: see [Navigation](pages.md#navigation) |
 | `print(x)` | To the browser's console |
 
 ## The event and the browser
@@ -123,18 +123,42 @@ func Theme() -> LynNode {
         <div class={"page \(theme)"} onMount={() => theme = String(localStorage.getItem("theme") ?? "light")}>
             <button onClick={flip}>{theme == "light" ? "Dark" : "Light"}</button>
             <button onClick={() => {
-                let sure = Bool(window.confirm("Forget the theme?"))
-                if sure { localStorage.removeItem("theme"); theme = "light" }
+                if confirm("Forget the theme?") { localStorage.removeItem("theme"); theme = "light" }
             }}>Forget</button>
         </div>
     )
 }
 ```
 
-- Write `window.confirm(…)`, `window.alert(…)` and `window.prompt(…)`, and keep the answer in a `let` with `Bool(…)` or `String(…)` first.
-  Directly in an `if` they are an error in 0.1.0.
-- Closures can't be given to the browser's functions. So there is no `setTimeout`, `addEventListener` or `fetch(…).then`. For requests there are
-  server functions and [`call()`](components.md#requests-with-call). For the rest, see below.
+The browser's functions take closures, in Swift's form and with `window.` or `document.` in front. So there are timers and listeners:
+
+```swift
+// ui/components/search.lyns
+func search(_ q: String) -> [String] { ["Assam", "Sencha"].filter { $0.lowercased().contains(q.lowercased()) } }
+
+func Search() -> LynNode {
+    var q = state("")
+    var timer = state(0)
+    var found: [String] = state([])
+
+    func ask() { found = search(q) }
+
+    return (
+        <section onMount={() => document.addEventListener("keydown", { e in if e.key == "Escape" { q = ""; found = [] } })}>
+            <input value={q} onInput={(e) => {
+                q = e.target.value
+                window.clearTimeout(timer)
+                timer = Int(window.setTimeout({ ask() }, 300)) ?? 0
+            }} />
+            <ul>{found.map { t in <li>{t}</li> }}</ul>
+        </section>
+    )
+}
+```
+
+- A listener on `window` or `document` stays when the component goes. On a page that visitors come back to, use an element's own `onKeyDown` where you can.
+- What gives a Promise is followed with `.then({ r in … })`, as in JavaScript: a handler doesn't wait for it. For requests to your app there are server functions and
+  [`call()`](components.md#requests-with-call), which wait.
 
 ## Your own JavaScript
 
@@ -154,7 +178,7 @@ func CopyButton(text: String) -> LynNode {
 ```
 
 To let a script change a component, send an event to one of its elements: a hidden `<input onInput={…} />` whose value the script sets, for
-example. [Snippets](snippets.md#search-after-a-pause) has one that waits until the visitor stops typing.
+example.
 
 ## What isn't there
 
@@ -167,7 +191,7 @@ example. [Snippets](snippets.md#search-after-a-pause) has one that waits until t
 | `n.isMultiple(of: 2)` | `n % 2 == 0` |
 | `dictionary.map { … }` | `d.keys.sorted().map { k in … }` |
 | `onClick={save}` with a method | A function of the component, or a server function |
-| `error.status` | A return value that says what happened: see [Snippets](snippets.md#form-with-errors-per-field) |
+| `if` in a closure | `?:` |
 
 The errors look like this:
 

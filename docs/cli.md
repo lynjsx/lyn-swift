@@ -71,8 +71,8 @@ jobs:
 | `lyns migrate:status` | Lists them |
 | `lyns migrate:rollback` | Undoes the last batch. `--steps=2` for two |
 
-Run them in the app's folder. With another folder as `[dir]` the SQL files are found there, but `DB_DSN` is still relative to where you are, so another database may be changed. `--dir` names the folder with the
-SQL files. See [Migrations](database.md#migrations) for what to watch.
+They work on the database of the app in the current folder, or in `[dir]` or `--dir=…`. `--path=database/reports` takes the SQL files from another folder of the app. A built app does the same:
+`./dist/app migrate`. See [Migrations](database.md#migrations) for what to watch.
 
 ## Writing files
 
@@ -80,23 +80,22 @@ SQL files. See [Migrations](database.md#migrations) for what to watch.
 | --- | --- |
 | `lyns make Card [dir]` | `ui/components/Card.lyns`. `--island`: one with state |
 | `lyns make:model Post [dir]` | `app/Models/Post.swift`. `-m`: a migration too |
-| `lyns make:crud Post` | `ui/pages/PostManager.lyns`: see [UI Components](ui-components.md#a-page-over-a-table) |
+| `lyns make:crud Post [dir]` | `ui/pages/PostManager.lyns`, a page over a table. `--public`, `--fields=title,price:float`: see [UI Components](ui-components.md#a-page-over-a-table) |
 | `lyns ui:list`, `ui:add`, `ui:export`, `ui:install` | [UI Components](ui-components.md) |
 
 A file that is there stays, unless you add `--force`.
 
 ## Jobs, schedules, services
 
-Jobs and tasks are in your code, so the built program runs them, not `lyns`:
+These run in your app, which `lyns` builds first. The program that `lyns build` makes takes them as well: `./dist/app queue:work`. See [Jobs and Schedules](queue-and-schedule.md).
 
-```bash
-./dist/app queue:work              # --queue mail, --max-jobs 10
-./dist/app queue:status            # also queue:failed, queue:retry 4, queue:retry all
-./dist/app schedule:run            # also schedule:list
-```
-
-While developing the program is `.lyn-cache/app/.build/debug/App`. See [Jobs and Schedules](queue-and-schedule.md). `lyns` takes these commands too, but without your app's jobs and database: `queue:work` says
-`Database connection 'default' is not configured`.
+| Command | Does |
+| --- | --- |
+| `lyns queue:work [dir]` | The jobs, until you stop it. `--queue high,default`, `--stop-when-empty`, `--max-jobs 100` |
+| `lyns queue:status`, `queue:failed` | How many jobs there are, and the failed ones |
+| `lyns queue:retry 4`, `queue:retry all` | Puts failed jobs back |
+| `lyns schedule:work [dir]` | What is due, every minute. `--once`: now, and no more |
+| `lyns schedule:run`, `schedule:list` | What is due now, and all tasks |
 
 `lyns split:plan` and `lyns service:keygen` are for [Microservices](microservices.md).
 

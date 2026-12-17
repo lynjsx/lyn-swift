@@ -60,7 +60,7 @@ func registerOrders() {
         "orders.import", group: "Orders", type: .import, title: "Import orders", order: 4, columns: ["item", "total"],
         params: [RpcParamSpec("csv", type: .string)]
     ) { args, _ in
-        let rows = AdminPanel.parseCsv(args["csv"]?.stringValue ?? "").rows
+        let rows = Csv.parse(args["csv"]?.stringValue ?? "").rows
         try Db.transaction {
             for r in rows { try db("orders").insert(["item": .string(r["item"] ?? ""), "total": .int(Int64(r["total"] ?? "") ?? 0)]) }
         }
@@ -105,7 +105,7 @@ The handler gets the arguments and the request, and returns a `LynValue`. Number
 | `.stats`, `.detail` | An object |
 | `.chart` | An array of `["label": "Tea", "value": 12]` |
 | `.form` | Anything. The parameters are the inputs |
-| `.import` | Anything. A parameter named `csv` gets the text of the file or of what was pasted. `AdminPanel.parseCsv(text)` gives `headers` and `rows`, dictionaries by column name with every value as text |
+| `.import` | Anything. A parameter named `csv` gets the text of the file or of what was pasted. `Csv.parse(text)` gives `headers` and `rows`, dictionaries by column name, in small letters, with every value as text |
 | `.action` | Anything |
 | `.custom` | Anything, shown as JSON |
 
@@ -144,6 +144,8 @@ In production the app doesn't start with the console on and none of the first fo
 `AdminPanel refuses to boot in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD[_HASH]`.
 
 Other settings: `title`, `prefix: "/back-office"`, `builtInLogin: false` (no sign-in page), and `allowedHosts`, or `LYN_ADMIN_HOSTS`, for the host names it answers to.
+
+Who signs in at the console is signed in there only: in your app `Auth.user()` stays who it was. A user of your app who has the `ability` needs no second sign-in.
 
 Abilities, of the console and of items, are asked of everyone, also of those who sign in with `LYN_ADMIN_PASSWORD`: without the role `Admin` above they see
 `Your account does not hold the required ability 'admin.access'`. Someone who is in may use every item without an `ability`. Roles are [another matter](#who-may-change-roles).

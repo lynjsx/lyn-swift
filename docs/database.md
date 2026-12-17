@@ -171,10 +171,9 @@ batch, `--steps=2` the last two.
 
 A file that fails leaves nothing behind, and the ones after it don't run. A line `-- down` by itself separates the two parts; other comments are comments.
 
-Run the commands in the app's folder: `DB_DSN` is relative to the
-folder you are in.
+They work on the app in the current folder, or in the folder after the command: `lyns migrate ../shop`. `--path=database/reports` takes the SQL files from another folder of it.
 
-On a server there is no `lyns`: run them in the bootstrap file, as at the top of this page, and copy the folder along. Add new migrations to the end,
+On a server there is no `lyns`: `./app migrate` does the same, or run them in the bootstrap file, as at the top of this page. Copy the folder along. Add new migrations to the end,
 and don't change one that has run somewhere.
 
 ### Tables in Swift

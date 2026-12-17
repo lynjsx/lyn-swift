@@ -1,6 +1,6 @@
 # Limits
 
-What version 0.1.0 doesn't do, or does differently than you may expect. Known errors are marked **bug**.
+What version 0.1.0 doesn't do, or does differently than you may expect.
 
 ## Platforms
 
@@ -50,10 +50,9 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 ## In the browser
 
 - A part of Swift: the list is in [Swift in the Browser](browser-stdlib.md). The rest is a compile error.
-- No timers, no event listeners of your own, no closures for the browser's functions. A [script of yours](browser-stdlib.md#your-own-javascript) can do that.
-- `catch` has the message of an error only, not its status or data.
-- `navigate()` ignores everything but the URL (**bug**).
-- `window.confirm()` in an `if` is an error (**bug**): keep the answer in a `let`.
+- No `while` and `switch`, and no `break` and `continue` in a loop.
+- A function inside a component can call those that stand above it.
+- Nothing waits for a Promise of the browser's own functions, so `fetch(…).then` gives nothing back. A [script of yours](browser-stdlib.md#your-own-javascript) can do that.
 
 ## Navigation and reloading
 
@@ -89,9 +88,9 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 
 ## Jobs and mail
 
-- `queue:work` ends when there is nothing to do, and `schedule:work` runs once: something has to start them again.
+- A web server doesn't do jobs and tasks by itself: run [`queue:work`](queue-and-schedule.md#background-jobs) and [`schedule:work`](queue-and-schedule.md#schedules) beside it.
 - SMTP without encryption: [Mail](mail.md#where-mail-goes).
 
 ## Tools
 
-- The ready-made `DataTable`, `VirtualList`, `CrudPanel` and `Pagination` are frames without rows: [UI Components](ui-components.md).
+- There is no library of components beyond the three of [`ui:add`](ui-components.md), and no search for those of others.

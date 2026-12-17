@@ -26,8 +26,6 @@ button. The functions of the admin console are in the list too, but answer only 
 
 **Try SQL.** The box runs one `SELECT` and shows up to 200 rows. Statements that write need the box "Allow write queries".
 
-"Share Online" and the previews of shared components aren't there in 0.1.0.
-
 ## The data behind it
 
 The same as JSON, for scripts of your own. Each is a `GET` of `/_lyn/studio/api/…`:

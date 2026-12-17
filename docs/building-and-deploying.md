@@ -19,7 +19,7 @@ It runs on Macs with the processor of the one that built it. It doesn't run on L
 | --- | --- |
 | `dist/app` | The program, under any name |
 | `public/` | Your static files. They aren't in the program |
-| `database/migrations/` | If the bootstrap file runs them |
+| `database/migrations/` | If the bootstrap file runs them, or you run `./app migrate` |
 | `.env` | One for that machine, with its own `APP_KEY`. Not yours |
 
 Copy `lyn.json` too if it has `navigation` or `public` in it. Not needed: `ui/`, `app/`, `.lyn-cache/`.
@@ -39,7 +39,8 @@ The folder that the program is started in is the app's folder: there it looks fo
 | `--admin` | Off | The [admin console](admin.md) |
 | `--service` | | A node for [microservices](microservices.md) |
 
-With a command instead of options it does one thing and ends: `./app queue:work`, `./app schedule:run` and the others of [Jobs and Schedules](queue-and-schedule.md).
+With a command it does something else than serve: `./app queue:work`, `./app schedule:work` and the others of [Jobs and Schedules](queue-and-schedule.md), and `./app migrate` for the
+[database](database.md#migrations).
 
 ## Production mode
 
@@ -115,8 +116,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.example.shop.plist
 sudo launchctl kickstart -k system/com.example.shop      # start it again, after copying a new version
 ```
 
-A second file with `queue:work` as the argument does the [jobs](queue-and-schedule.md#background-jobs): with `KeepAlive` launchd starts it again whenever it has finished, at most every 10 seconds. One with `schedule:run` and
-`<key>StartInterval</key><integer>60</integer>` instead of `KeepAlive` runs the schedule.
+A second file with `queue:work` as the argument does the [jobs](queue-and-schedule.md#background-jobs), and a third with `schedule:work` runs the [schedule](queue-and-schedule.md#schedules). Copying a new
+version doesn't change programs that run: start these again too.
 
 A new version ends all [sessions](auth-and-middleware.md#sessions), as they are in memory, and requests that are running.
 

@@ -27,21 +27,21 @@ let id = try Queue.dispatch("export", payload: ["year": 2025])
 print(id)
 ```
 
-Jobs are rows in the app's database, so they survive a restart. **Something has to work on them**: `lyns serve` doesn't.
+Jobs are rows in the app's database, so they survive a restart. **Something has to work on them**: `lyns serve` doesn't. Start a worker beside it:
 
 ```bash
+lyns queue:work                        # while developing
 ./dist/app queue:work                  # after `lyns build`
-# Processed 1 job(s) on queue 'default'.
+# Working on default. Stop with Ctrl+C.
 ```
 
-It does the jobs that are ready, one after another, and ends. Run it again and again, for example with a small loop in a service of its own:
+It does one job after another and waits for more. `lyns queue:work` builds the app first, and doesn't notice later changes: start it again.
 
-```bash
-while true; do ./dist/app queue:work; sleep 2; done
-```
-
-While developing, use the program that `lyns serve` built: `.lyn-cache/app/.build/debug/App queue:work`. The `lyns` command has a `queue:work` too, but it knows
-neither your jobs nor the database.
+| Option | |
+| --- | --- |
+| `--queue high,default` | These queues. Jobs of the first one go first |
+| `--stop-when-empty` | End when there is nothing to do |
+| `--max-jobs 100` | End after so many |
 
 For a small app a thread of the app itself can do it. Put this in the bootstrap file:
 
@@ -69,6 +69,8 @@ Thread.detachNewThread {
 ### When a job fails
 
 An error in the handler puts the job back, to try again after 5, then 10 seconds, and so on. After `maxAttempts` tries it goes to the failed jobs:
+
+These commands are there for `lyns` too:
 
 ```bash
 ./dist/app queue:status       # {"delayed": 0, "failed": 1, "pending": 0, "reserved": 0}
@@ -146,7 +148,15 @@ try Schedule.call("report") { try Queue.dispatch("report") }.cron("0 8 * * 1-5")
 Schedule.call("sync") { print("sync") }.everyFiveMinutes().when { Env.isProduction() }
 ```
 
-Let cron, or any other timer, start this once a minute. It runs what is due:
+Something has to run them. `schedule:work` keeps going and runs what is due each minute:
+
+```bash
+lyns schedule:work                     # while developing
+./dist/app schedule:work
+# Running scheduled tasks every minute. Stop with Ctrl+C.
+```
+
+Or let cron, or any other timer, start this once a minute. It runs what is due and ends:
 
 ```text
 * * * * * cd /srv/shop && LYN_ENV=production ./app schedule:run
@@ -161,7 +171,7 @@ Let cron, or any other timer, start this once a minute. It runs what is due:
 #   [ran] sync
 ```
 
-The exit code is 1 when a task failed. `schedule:work` does the same as `schedule:run`, once.
+The exit code is 1 when a task failed. `schedule:work --once` is the same as `schedule:run`.
 
 | When | |
 | --- | --- |

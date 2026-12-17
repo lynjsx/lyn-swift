@@ -20,40 +20,37 @@ func Counter() -> LynNode {
 
 ## Form with errors per field
 
-A handler only sees the message of an error. To show one at each field, let the function return them:
+After a failed `validate`, `error.data` has the messages by field:
 
 ```swift
 // ui/pages/contact.lyns
-struct SendResult: Codable {
-    var sent: Bool = false
-    var errors: [String: String] = [:]
-}
-
-func sendMessage(email: String, text: String) -> SendResult {
-    do {
-        _ = try validate(["email": .string(email), "text": .string(text)], ["email": "required|email", "text": "required|min:10|max:2000"])
-        print("Message from \(email)")
-        return SendResult(sent: true)
-    } catch let e as ValidationError {
-        return SendResult(errors: e.errors.compactMapValues(\.first))
-    } catch {
-        return SendResult(errors: ["text": "That didn't work. Try again later."])
-    }
+func sendMessage(email: String, text: String) throws {
+    let clean = try validate(["email": .string(email), "text": .string(text)], ["email": "required|email", "text": "required|min:10|max:2000"])
+    print("Message from \(clean["email"]?.stringValue ?? "")")
 }
 
 func Contact() -> LynNode {
     var email = state("")
     var text = state("")
-    var result: SendResult = state(SendResult())
+    var sent = state(false)
+    var problems: LynValue = state(.null)
+    var message = state("")
 
     return (
-        <form onSubmit={(e) => { e.preventDefault(); result = sendMessage(email: email, text: text) }}>
+        <form onSubmit={(e) => {
+            e.preventDefault()
+            do { try sendMessage(email: email, text: text); sent = true; problems = nil; message = "" } catch {
+                sent = false
+                problems = error.data["errors"] ?? nil
+                message = error.status == 422 ? "" : error.localizedDescription
+            }
+        }}>
             <input value={email} onInput={(e) => email = e.target.value} placeholder="Email" />
-            <small class="error">{result.errors["email"]}</small>
+            <small class="error">{problems["email"]?[0]}</small>
             <textarea value={text} onInput={(e) => text = e.target.value}></textarea>
-            <small class="error">{result.errors["text"]}</small>
+            <small class="error">{problems["text"]?[0]}</small>
             <button>Send</button>
-            {result.sent ? <p>Thank you</p> : nil}
+            <p>{sent ? "Thank you" : message}</p>
         </form>
     )
 }
@@ -80,15 +77,7 @@ func Teas() -> LynNode {
 
 ## Search after a pause
 
-Handlers have no timers, so a small script tells when the visitor stops typing. It sends an event `pause`, which `onPause` hears:
-
-```js
-// public/pause.js
-document.addEventListener('input', (e) => {
-  clearTimeout(e.target.pauseTimer);
-  e.target.pauseTimer = setTimeout(() => e.target.dispatchEvent(new Event('pause', { bubbles: true })), 300);
-});
-```
+A timer starts the search when the visitor stops typing:
 
 ```swift
 // ui/pages/find.lyns
@@ -98,13 +87,17 @@ func findCities(q: String) -> [String] {
 }
 
 func Find() -> LynNode {
-    Page.head("<script src=\"/pause.js\"></script>")
     var q = state("")
+    var timer = state(0)
     let (cities, _, _, loading, search) = call(findCities(q: q), lazy: true)
 
     return (
         <main>
-            <input value={q} onInput={(e) => q = e.target.value} onPause={() => search()} />
+            <input value={q} onInput={(e) => {
+                q = e.target.value
+                window.clearTimeout(timer)
+                timer = Int(window.setTimeout({ search() }, 300)) ?? 0
+            }} />
             <p>{loading ? "Searching" : ""}</p>
             <ul>{(cities.arrayValue ?? []).map { c in <li key={c}>{c}</li> }}</ul>
         </main>
@@ -139,7 +132,7 @@ func Remove() -> LynNode {
 }
 ```
 
-For a plain question, `let sure = Bool(window.confirm("Are you sure?"))` in a handler is enough.
+For a plain question, `if confirm("Are you sure?") { … }` in a handler is enough.
 
 ## Tabs that stay in the URL
 
@@ -155,7 +148,7 @@ func Info(tab: String = "about") -> LynNode {
                 {tabs.map { t in
                     <button key={t} class={t == current ? "on" : ""} onClick={() => {
                         current = t
-                        window.__lyn.navigate("?tab=" + t, ["shallow": true, "replace": true])
+                        navigate("?tab=" + t, shallow: true, replace: true)
                     }}>{t}</button>
                 }}
             </nav>
@@ -272,10 +265,12 @@ func salesJson() -> [Sale] { sales() }
 
 @Route("GET", "/sales.csv")
 func salesCsv() -> Response {
-    let csv = "month,total\n" + sales().map { "\($0.month),\($0.total)\n" }.joined()
+    let csv = Csv.line(["month", "total"]) + sales().map { Csv.line([$0.month, "\($0.total)"]) }.joined()
     return Response(headers: ["Content-Type": "text/csv; charset=utf-8", "Content-Disposition": "attachment; filename=\"sales.csv\""], body: csv)
 }
 ```
+
+`Csv.line` puts quotes where they are needed. `Csv.parse(text)` reads a file: it gives `headers` and `rows`, dictionaries by column name.
 
 ## Elsewhere in the guides
 

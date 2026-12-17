@@ -704,6 +704,7 @@ public final class QueryBuilder: @unchecked Sendable {
         let conn = try Db.connection(connectionName)
         let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
         let (whereSql, binds) = try buildWhereSql()
+        Live.noteRead(table: tableName, rowIds: wheres.compactMap(\.rowIdHint))
         let rows = try conn.query("SELECT COUNT(*) AS cnt FROM \(qTable)\(whereSql)", binds)
         return rows.first?["cnt"]?.intValue ?? 0
     }

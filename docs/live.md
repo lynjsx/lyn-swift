@@ -47,7 +47,7 @@ func Index() throws -> LynNode {
 Open the page in two windows: a message sent in one appears in the other after a moment. The sender's own page doesn't wait for that, as the handler
 fetches the list itself.
 
-How it works: while `listMessages()` runs for the first render, Lyn notes which tables the query builder reads, here `messages`. The page asks the server now
+How it works: while `listMessages()` runs for the first render, Lyn notes which tables it reads, here `messages`. The page asks the server now
 and then for events on the channel `messages`. `insert`, `update` and `delete` of the query builder and of models make such an event, and the page then calls
 `listMessages()` again.
 
@@ -58,7 +58,7 @@ first render had.
 
 | Form | Listens to |
 | --- | --- |
-| `live(try listMessages())` | The tables that the function reads with `get()`, `first()` or a model. For `where("id", 5)`, the channel of that row: `messages:5`. `count()` and SQL given to `Db.select` aren't seen |
+| `live(try listMessages())` | The tables that the function reads with the query builder, with a model, or with SQL given to `Db.query` or `Db.select` (those after `FROM` and `JOIN`). For `where("id", 5)`, the channel of that row: `messages:5` |
 | `live("chat", …)` | The channel you name |
 
 When the last argument is a call of a function of yours, the page calls that function again after an event, with the same arguments. Its

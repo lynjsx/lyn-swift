@@ -268,7 +268,7 @@ Each of these is an error at its line, when the browser needs the value:
 | A `return` inside a loop or a `switch`, in a component with state | ``This component has state, and a `return` inside `switch` can't be followed in the browser. Choose what to return with if/else or `?:` `` |
 | `state()`, `context()`, `live()` or `call()` after a `return` that depends on state | ``state() comes after a return that depends on state, so the server may never come to it: move it above that `if` `` |
 
-A function written inside the component runs in the browser, if it only uses what the browser has.
+A function written inside the component runs in the browser, if it only uses what the browser has. It can call those above it.
 
 ## Components in markup that state changes
 
@@ -399,6 +399,8 @@ func Subscribe() -> LynNode {
 **Every function that a handler calls can be called by anyone** who can reach the app, with any arguments. Check the user and the input in
 the function: see [Auth and Middleware](auth-and-middleware.md#guards).
 
+### Errors of a server function
+
 In `catch`, `error.localizedDescription` is:
 
 | The function threw | Message |
@@ -408,8 +410,34 @@ In `catch`, `error.localizedDescription` is:
 | Any other error | `Server function subscribe() failed`. In development also what it was |
 | (The server couldn't be reached) | `Could not reach the server to call subscribe()` |
 
-Status and data aren't available in a handler. If the page must tell cases apart, return a value that says so:
-see [Form with errors per field](snippets.md#form-with-errors-per-field). An error that isn't caught goes to the browser's console.
+An error that isn't caught goes to the browser's console.
+
+`error.status` is the status, and `error.data` a `LynValue` with the `data` of an `RpcError`. After a failed `validate` it has the messages by field:
+
+```swift
+// ui/pages/seats.lyns
+func book(seat: String) throws {
+    _ = try validate(["seat": .string(seat)], ["seat": "required|max:3"])
+    throw RpcError("This seat is taken", status: 409, data: ["free": ["4A", "9F"]])
+}
+
+func Seats() -> LynNode {
+    var seat = state("")
+    var problem = state("")
+    return (
+        <form onSubmit={(e) => {
+            e.preventDefault()
+            do { try book(seat: seat) } catch {
+                if error.status == 409 { problem = "Taken. Free: \(error.data["free"]?[0]?.stringValue ?? "none")" }
+                else { problem = error.data["errors"]?["seat"]?[0]?.stringValue ?? error.localizedDescription }
+            }
+        }}>
+            <input value={seat} onInput={(e) => seat = e.target.value} />
+            <p>{problem}</p>
+        </form>
+    )
+}
+```
 
 Unexpected errors are in the terminal or the log of the app: see [Logging errors](auth-and-middleware.md#logging-errors).
 

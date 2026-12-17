@@ -91,7 +91,7 @@ public enum CliApplication {
         Generators, UI Kit, Mesh & Tooling:
           make <Name> [dir] [--island]          Create a .lyns component
           make:model <Name> [dir] [-m]          Create an ActiveRecord model (+ migration)
-          make:crud <Model> [dir] [--virtual --auth --force]
+          make:crud <Model> [dir] [--fields=… --public --force]
           make:migration <name> [dir]           Create timestamped SQL migration
           ui:list | ui:add <Name> | ui:export <file> | ui:install <bundle>
           split:plan [dir] [--replicas=1]       Print microservice --split topology
@@ -416,9 +416,15 @@ public enum CliApplication {
     }
 
     private static func cmdMakeCrud(_ args: [String]) throws -> Int32 {
-        guard let model = positionals(args).first else { fputs("Usage: lyns make:crud <Model>\n", stderr); return 1 }
+        guard let model = positionals(args).first else { fputs("Usage: lyns make:crud <Model> [dir] [--fields=title,price:float] [--public] [--force]\n", stderr); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
-        let path = try UiKit.generateCrud(model: model, fields: [], projectDir: dir, useVirtualList: args.contains("--virtual"), requireAuth: args.contains("--auth"), force: args.contains("--force"))
+        let project = LynProject(rootDir: dir)
+        guard FileManager.default.changeCurrentDirectoryPath(project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
+        let dsn = Env.get("DB_DSN") ?? "sqlite:database/app.sqlite"
+        if !Db.isConnected(), !dsn.hasPrefix("sqlite:") || FileManager.default.fileExists(atPath: String(dsn.dropFirst(7))) { _ = try Db.connect(dsn) }
+        let path = try UiKit.generateCrud(
+            model: model, fields: UiKit.crudFields(flagValue("--fields", in: args) ?? ""), projectDir: project.rootDir, isPublic: args.contains("--public"), force: args.contains("--force")
+        )
         print("Generated CRUD page: \(path)")
         return 0
     }

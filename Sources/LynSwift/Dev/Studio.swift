@@ -184,20 +184,6 @@ public final class Studio: @unchecked Sendable {
             profiler.clear()
             return studioResponse(Response.json(["ok": .bool(true)]))
         case "ui/catalog": return studioResponse(apiUiCatalog())
-        case "ui/remote":
-            if let err = requireStudioCall(request) { return err }
-            return studioResponse(apiUiRemote(request))
-        case "ui/remote/preview":
-            if let err = requireStudioCall(request) { return err }
-            return studioResponse(Response.json(["error": .string("Remote component preview unavailable offline")], status: 502))
-        case "ui/remote/demo":
-            if request.header("sec-fetch-site")?.lowercased() != "same-origin" {
-                return studioResponse(Response.text("Forbidden: Sec-Fetch-Site must be same-origin", status: 403))
-            }
-            return studioResponse(Response.html("<!doctype html><html><body><p>Preview requires network access.</p></body></html>"))
-        case "ui/remote/install":
-            if let err = requireMutation(request) { return err }
-            return studioResponse(Response.json(["error": .string("Remote install unavailable offline")], status: 502))
         case "ui/add":
             if let err = requireMutation(request) { return err }
             return studioResponse(apiUiAdd(request))
@@ -598,21 +584,9 @@ public final class Studio: @unchecked Sendable {
         return Response.json([
             "catalog": .array(items),
             "componentsDir": .string("ui/components"),
-            "componentsNamespace": .string("App.Ui.Components"),
             "tables": .array(tables.map { .string($0) }),
             "files": .array(files.map { .string($0) })
         ])
-    }
-
-    private func apiUiRemote(_ request: Request) -> Response {
-        let repo = request.query["repo"] ?? RemoteRegistry.defaultRepo
-        let branch = request.query["branch"] ?? RemoteRegistry.defaultBranch
-        do {
-            let data = try RemoteRegistry.fetchCatalog(repo: repo, branch: branch)
-            return Response.json(["ok": .bool(true), "repo": .string(repo), "branch": .string(branch), "catalog": data])
-        } catch {
-            return Response.json(["ok": .bool(false), "error": .string(error.localizedDescription), "items": .array([])], status: 502)
-        }
     }
 
     private func apiUiAdd(_ request: Request) -> Response {
@@ -632,19 +606,10 @@ public final class Studio: @unchecked Sendable {
         guard let root = project?.rootDir else { return Response.json(["error": .string("No project configured")], status: 400) }
         let body = (try? request.json()) ?? .object([:])
         let model = body["model"]?.stringValue ?? body["table"]?.stringValue ?? ""
-        let virtual = body["virtual"]?.boolValue ?? false
-        let withAuth = body["auth"]?.boolValue ?? false
+        let isPublic = body["public"]?.boolValue ?? false
         let force = body["force"]?.boolValue ?? false
-        let parsedFields: [(name: String, type: String)] = (body["fields"]?.stringValue ?? "")
-            .split(separator: ",")
-            .compactMap { piece -> (name: String, type: String)? in
-                let t = piece.trimmingCharacters(in: .whitespaces)
-                guard !t.isEmpty else { return nil }
-                let parts = t.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                return (name: parts[0], type: parts.count > 1 ? parts[1] : "String")
-            }
         do {
-            let path = try UiKit.generateCrud(model: model, fields: parsedFields, projectDir: root, useVirtualList: virtual, requireAuth: withAuth, force: force)
+            let path = try UiKit.generateCrud(model: model, fields: UiKit.crudFields(body["fields"]?.stringValue ?? ""), projectDir: root, isPublic: isPublic, force: force)
             return Response.json(["ok": .bool(true), "path": .string(path), "files": .array([.string(path)])])
         } catch {
             return Response.json(["error": .string(error.localizedDescription)], status: 400)
