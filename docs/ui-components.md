@@ -115,8 +115,8 @@ open to everyone unless you pass `--auth`. The table must exist, with a column `
 `ui:export` puts a `.lyns` file into a bundle, a JSON file with its name, version and source. `ui:install` puts it into another app:
 
 ```bash
-lyns ui:export ui/components/pager.lyns --version 1.2.0 --out=./pager.lyn-ui.json
-# Exported bundle to ./pager.lyn-ui.json
+lyns ui:export ui/components/pager.lyns --version 1.2.0 --out=pager.lyn-ui.json
+# Exported bundle to pager.lyn-ui.json
 cd ../other-app
 lyns ui:install ../hello/pager.lyn-ui.json
 # Installed bundle to /Users/ann/other-app/ui/components/Pager.lyns

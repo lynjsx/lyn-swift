@@ -96,4 +96,3 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 ## Tools
 
 - The ready-made `DataTable`, `VirtualList`, `CrudPanel` and `Pagination` are frames without rows: [UI Components](ui-components.md).
-- `lyns list` shows no endpoints (**bug**), and `make:model` ignores a folder (**bug**): [Command Line](cli.md).

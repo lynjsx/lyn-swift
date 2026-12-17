@@ -256,4 +256,73 @@ final class ServerFixTests: ServerTestCase {
         // Nothing compiled here, so no time of it
         XCTAssertEqual(try api("overview")["lastCompile"], LynValue.null)
     }
+
+    func testBuildErrorsInBothFormsOfSwiftsTools() {
+        let errors = AppBuilder.errors("""
+        [1/3] Compiling App
+        /a b/ui/x.lyns:5:13: error: cannot find 'y' in scope
+        \u{1B}[1merror: \u{1B}[0m/a b/app/Hits.swift:11:1 extraneous '}' at top level: FixIt(sourceRange: XCBuild.SwiftBuildMessage(path: "/a b/app/Hits.swift", startLine: 11
+        error: /a b/app/Hits.swift:11:1 extraneous '}' at top level
+        error: SwiftDriver App normal arm64 failed with a nonzero exit code. Command line:     cd /a b/app
+        error: Build failed
+        """)
+        XCTAssertEqual(errors.map { "\($0.file):\($0.line) \($0.message)" }, ["/a b/ui/x.lyns:5 cannot find 'y' in scope", "/a b/app/Hits.swift:11 extraneous '}' at top level"])
+    }
+
+    private func lyns(_ args: String...) throws -> (status: Int32, text: String) {
+        // (what the command prints)
+        let pipe = Pipe(), out = dup(1), err = dup(2)
+        fflush(stdout)
+        dup2(pipe.fileHandleForWriting.fileDescriptor, 1); dup2(pipe.fileHandleForWriting.fileDescriptor, 2)
+        let status = CliApplication.run(args: ["lyns"] + args)
+        fflush(stdout)
+        dup2(out, 1); dup2(err, 2); close(out); close(err)
+        try pipe.fileHandleForWriting.close()
+        return (status, String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    }
+
+    func testListHasTheEndpointsAndWhatCanBeCalled() throws {
+        let dir = try folder(["ui/a.lyns": """
+        @Route("POST", "/api/x")
+        @Auth
+        func x() -> Int { return 1 }
+        func inner() -> Int { return 2 }
+        func save() -> Int { return inner() }
+        @Route("/a")
+        func A() -> LynNode { var n = state(0); return (<p onClick={() => n = save()}>{n}</p>) }
+        """])
+        let json = try LynValue.parseJSON(lyns("list", dir, "--json").text)
+        XCTAssertEqual(json["pages"], [["path": "/a", "component": "A"]])
+        XCTAssertEqual(json["endpoints"], [["method": "POST", "path": "/api/x", "name": "x"]])
+        XCTAssertEqual(json["rpcs"], ["save"])
+        XCTAssertTrue(try lyns("list", dir).text.contains("POST /api/x -> x @Auth"))
+    }
+
+    func testCommandsAndTheirFolders() throws {
+        for command in ["check", "list"] {
+            let r = try lyns(command, "/nowhere/at/all")
+            XCTAssertEqual(r.status, 1, command)
+            XCTAssertTrue(r.text.contains("No such folder"), r.text)
+        }
+        let dir = try folder()
+        let files = FileManager.default
+        XCTAssertEqual(try lyns("make:model", "Post", dir, "-m").status, 0)
+        XCTAssertTrue(files.fileExists(atPath: dir + "/app/Models/Post.swift"))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: dir + "/database/migrations").count, 1)
+        XCTAssertEqual(try lyns("make:migration", "more", dir).status, 0)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: dir + "/database/migrations").count, 2)
+        // What is there stays
+        XCTAssertEqual(try lyns("make", "Card", dir).status, 0)
+        try "mine".write(toFile: dir + "/ui/components/Card.lyns", atomically: true, encoding: .utf8)
+        XCTAssertEqual(try lyns("make", "Card", dir).status, 1)
+        XCTAssertEqual(try lyns("make:model", "Post", dir).status, 1)
+        XCTAssertEqual(try String(contentsOfFile: dir + "/ui/components/Card.lyns", encoding: .utf8), "mine")
+        XCTAssertEqual(try lyns("make", "Card", dir, "--force").status, 0)
+        // A bundle into the current folder
+        let here = files.currentDirectoryPath
+        defer { files.changeCurrentDirectoryPath(here) }
+        files.changeCurrentDirectoryPath(dir)
+        XCTAssertEqual(try lyns("ui:export", "ui/components/Card.lyns", "--out=card.json").status, 0)
+        XCTAssertTrue(files.fileExists(atPath: "card.json"))
+    }
 }

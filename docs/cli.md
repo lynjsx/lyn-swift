@@ -10,13 +10,11 @@
 | `lyns serve [dir]` | Builds the app, runs it, and does both again when a file changes: [Hot Reloading](hot-reloading.md) |
 | `lyns build [dir]` | Makes one optimized program, `dist/app`: [Building and Deploying](building-and-deploying.md). `--out=release` for another folder |
 | `lyns check [dir]` | Looks for mistakes: see [below](#check) |
-| `lyns list [dir]` | The pages with their URLs. `--json` for tools |
+| `lyns list [dir]` | The pages and endpoints with their guards, and the functions that browser code calls. `--json` for tools |
 | `lyns compile <file.lyns>` | Prints the Swift that a file becomes. `--out-swift=file`, `--out-js=file` write it, and the JavaScript, to files |
 | `lyns clear [dir]` | Deletes `.lyn-cache/`. The next build compiles the framework again |
 
 `lyns new` changes nothing if the folder has an app already: `hello has .env, lyn.json already: nothing was changed. …`
-
-`lyns list` shows no endpoints in 0.1.0, and under "Server RPCs" every function with a small first letter, also those that can't be called from outside. [Studio](studio.md) lists the endpoints.
 
 ### serve
 
@@ -39,8 +37,7 @@ echo $?
 # 1
 ```
 
-It checks markup, guards, names, and the code that has to run in the browser. The Swift compiler's own errors, such as a wrong type on the server, only show in a build. A folder that doesn't exist counts as an app
-without files: `OK: 0 .lyns file(s) checked with 0 errors.`
+It checks markup, guards, names, and the code that has to run in the browser. The Swift compiler's own errors, such as a wrong type on the server, only show in a build.
 
 | `--format` | |
 | --- | --- |
@@ -69,7 +66,7 @@ jobs:
 
 | Command | Does |
 | --- | --- |
-| `lyns make:migration create_orders` | Makes an SQL file in `database/migrations/` |
+| `lyns make:migration create_orders [dir]` | Makes an SQL file in `database/migrations/` |
 | `lyns migrate` | Runs those that haven't run |
 | `lyns migrate:status` | Lists them |
 | `lyns migrate:rollback` | Undoes the last batch. `--steps=2` for two |
@@ -81,12 +78,12 @@ SQL files. See [Migrations](database.md#migrations) for what to watch.
 
 | Command | Makes |
 | --- | --- |
-| `lyns make Card` | `ui/components/Card.lyns`. `--island`: one with state |
-| `lyns make:model Post` | `app/Models/Post.swift`, in the current folder. `-m`: a migration too |
+| `lyns make Card [dir]` | `ui/components/Card.lyns`. `--island`: one with state |
+| `lyns make:model Post [dir]` | `app/Models/Post.swift`. `-m`: a migration too |
 | `lyns make:crud Post` | `ui/pages/PostManager.lyns`: see [UI Components](ui-components.md#a-page-over-a-table) |
 | `lyns ui:list`, `ui:add`, `ui:export`, `ui:install` | [UI Components](ui-components.md) |
 
-`make` and `make:model` overwrite a file of the same name.
+A file that is there stays, unless you add `--force`.
 
 ## Jobs, schedules, services
 

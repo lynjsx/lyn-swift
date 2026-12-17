@@ -33,6 +33,10 @@ Pages (3):
   GET / -> Index
   GET /about -> About
   GET /blog/{slug} -> BlogPost
+Endpoints (1):
+  POST /api/orders -> createOrder @Auth
+Functions that browser code calls (1):
+  addToCart
 ```
 
 ## Choosing the URL yourself
