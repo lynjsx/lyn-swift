@@ -163,7 +163,13 @@ public final class LynApp: @unchecked Sendable {
             }
         }
 
-        response = Session.applyPendingCookie(to: response)
+        // A response that shared caches may keep never carries a cookie: they would give its session to every visitor
+        if response.header("Cache-Control")?.lowercased().contains("public") == true {
+            response.removeHeader("Set-Cookie")
+            _ = Session.applyPendingCookie(to: Response.text(""))
+        } else {
+            response = Session.applyPendingCookie(to: response)
+        }
         response = applySecurityHeadersIfNeeded(response, request: request)
 
         if let profiler, !request.path.hasPrefix("/_lyn/lyn.js"), request.path != Hmr.path {
