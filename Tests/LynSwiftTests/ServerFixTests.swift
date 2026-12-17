@@ -34,4 +34,16 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(Env.get("LYN_TEST_FILE"), "file")
         XCTAssertEqual(Env.masked().first { $0.key == "LYN_TEST_BOTH" }?.value, "started with")
     }
+
+    func testNewLeavesAnAppThatIsThereAlone() throws {
+        let dir = try folder([".env": "APP_KEY=mine\n", "ui/pages/index.lyns": "mine"])
+        XCTAssertThrowsError(try CliApplication.scaffoldProject(at: dir)) { e in
+            XCTAssertTrue(e.localizedDescription.contains(".env, ui/pages/index.lyns already"), e.localizedDescription)
+        }
+        XCTAssertEqual(CliApplication.run(args: ["lyns", "new", dir]), 1)
+        XCTAssertEqual(try String(contentsOfFile: dir + "/.env", encoding: .utf8), "APP_KEY=mine\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir + "/lyn.json"))
+        // A folder with other things in it is fine
+        XCTAssertEqual(CliApplication.run(args: ["lyns", "new", try folder(["README.md": "x"])]), 0)
+    }
 }

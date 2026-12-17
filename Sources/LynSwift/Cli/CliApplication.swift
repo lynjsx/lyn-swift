@@ -113,6 +113,12 @@ public enum CliApplication {
         let root = URL(fileURLWithPath: dir).standardizedFileURL.path
         let appKey = LynCrypto.randomHex(32) // 64 hex chars (>= 32 bytes for H-03)
 
+        // Never over an app that is there
+        let pages = ["ui/pages/layout.lyns", "ui/pages/index.lyns", "ui/pages/about.lyns"]
+        let there = ([".env", ".gitignore", "lyn.json", "public/app.css"] + (preset == "api" ? ["ui/api.lyns"] : pages))
+            .filter { fm.fileExists(atPath: (root as NSString).appendingPathComponent($0)) }
+        if !there.isEmpty { throw LynFrameworkError("\(dir) has \(there.joined(separator: ", ")) already: nothing was changed. Make the app in another folder, or move what is there first") }
+
         try fm.createDirectory(atPath: (root as NSString).appendingPathComponent("ui/pages"), withIntermediateDirectories: true)
         try fm.createDirectory(atPath: (root as NSString).appendingPathComponent("public"), withIntermediateDirectories: true)
         try fm.createDirectory(atPath: (root as NSString).appendingPathComponent("database/migrations"), withIntermediateDirectories: true)

@@ -14,7 +14,7 @@
 | `lyns compile <file.lyns>` | Prints the Swift that a file becomes. `--out-swift=file`, `--out-js=file` write it, and the JavaScript, to files |
 | `lyns clear [dir]` | Deletes `.lyn-cache/`. The next build compiles the framework again |
 
-**`lyns new` overwrites** files of an app that is already in the folder, its `.env` included.
+`lyns new` changes nothing if the folder has an app already: `hello has .env, lyn.json already: nothing was changed. …`
 
 `lyns list` shows no endpoints in 0.1.0, and under "Server RPCs" every function with a small first letter, also those that can't be called from outside. [Studio](studio.md) lists the endpoints.
 

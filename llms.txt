@@ -7,7 +7,7 @@
 
 ```bash
 export PATH="/path/to/lyn-swift/bin:$PATH"     # clone the repository and run `swift build -c release` in it first
-lyns new my-app && cd my-app                   # --minimal, --api; overwrites an app that is there
+lyns new my-app && cd my-app                   # --minimal, --api
 lyns check --format=json                       # markup, guards and browser code; exit code 1 on errors. Swift's own type errors only show in a build
 lyns serve --port 8080 --admin                 # builds and runs the app, again on changes; /_lyn/studio, /_lyn/admin
 lyns build                                     # dist/app: one program. Run it with LYN_ENV=production, next to public/ and .env
