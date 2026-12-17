@@ -82,7 +82,6 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 ## Database
 
 - SQLite only, over one connection that all requests share.
-- A statement with a comment above it is skipped in a migration (**bug**): [Migrations](database.md#migrations).
 - No nested conditions, no sums or averages in the query builder, no changing of tables in `Schema`.
 - `hidden` and soft deletes of a model don't apply to rows loaded as a relation.
 

@@ -136,6 +136,31 @@ public final class DbConnection: @unchecked Sendable {
         return changes
     }
 
+    /// Runs all statements of a script. SQLite finds where each ends: a `;` can be in a text, a comment or a trigger.
+    public func executeScript(_ sql: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        try sql.withCString { start in
+            var rest: UnsafePointer<CChar>? = start
+            while let at = rest, at.pointee != 0 {
+                var stmt: OpaquePointer?
+                var tail: UnsafePointer<CChar>?
+                let rc = sqlite3_prepare_v2(h, at, -1, &stmt, &tail)
+                let text = tail.map { String(decoding: UnsafeRawBufferPointer(start: at, count: $0 - at), as: UTF8.self) } ?? String(cString: at)
+                func failed() -> LynFrameworkError { LynFrameworkError("SQL failed: \(String(cString: sqlite3_errmsg(h))) [SQL: \(String(cString: at).trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))]") }
+                guard rc == SQLITE_OK else { throw failed() }
+                rest = tail
+                guard let prepared = stmt else { continue } // (only comments, or nothing)
+                defer { sqlite3_finalize(prepared) }
+                let begun = Date()
+                var step = sqlite3_step(prepared)
+                while step == SQLITE_ROW { step = sqlite3_step(prepared) }
+                guard step == SQLITE_DONE else { throw failed() }
+                Db.recordQueryLog(SqlQueryLog(sql: text, bindings: [], durationMs: Date().timeIntervalSince(begun) * 1000, rowCount: 0))
+            }
+        }
+    }
+
     public func insertGetId(_ sql: String, _ bindings: [LynValue] = []) throws -> Int {
         lock.lock(); defer { lock.unlock() }
         _ = try execute(sql, bindings)
@@ -911,9 +936,7 @@ public enum Migrator {
             let sql = try String(contentsOfFile: full, encoding: .utf8)
             let (upSql, _) = splitUpDown(sql)
             try Db.transaction(connection: name) {
-                for stmt in splitStatements(upSql) {
-                    try Db.execute(stmt, connection: name)
-                }
+                try Db.connection(name).executeScript(upSql)
                 try Db.execute("INSERT INTO _lyn_migrations (migration, batch, ran_at) VALUES (?, ?, ?)", [.string(file), .int(Int64(nextBatch)), .string(now)], connection: name)
             }
             executed.append(file)
@@ -938,9 +961,7 @@ public enum Migrator {
             if let sql = try? String(contentsOfFile: full, encoding: .utf8) {
                 let (_, downSql) = splitUpDown(sql)
                 try Db.transaction(connection: name) {
-                    for stmt in splitStatements(downSql) {
-                        try Db.execute(stmt, connection: name)
-                    }
+                    try Db.connection(name).executeScript(downSql)
                     try Db.execute("DELETE FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name)
                 }
             } else {
@@ -958,16 +979,11 @@ public enum Migrator {
         }.sorted()
     }
 
+    /// What is above the line `-- down`, and what is below it.
     private static func splitUpDown(_ sql: String) -> (up: String, down: String) {
-        if let range = sql.range(of: "-- down", options: [.caseInsensitive]) {
+        if let range = sql.range(of: "(?im)^[ \\t]*--[ \\t]*down[ \\t]*\\r?$", options: .regularExpression) {
             return (String(sql[..<range.lowerBound]), String(sql[range.upperBound...]))
         }
         return (sql, "")
-    }
-
-    private static func splitStatements(_ sql: String) -> [String] {
-        sql.split(separator: ";")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("--") }
     }
 }

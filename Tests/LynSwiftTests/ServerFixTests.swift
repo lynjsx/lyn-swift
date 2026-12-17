@@ -65,4 +65,32 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(params?.arrayValue?.map { $0["phpType"] }, ["int", "float"])
         try t.postJson("/_lyn/admin/api/invoke", ["id": "add", "args": ["n": 2, "x": 1.5]], headers: h).assertJsonPath("result", "2 1.5")
     }
+
+    func testEveryStatementOfAMigrationRuns() throws {
+        try Db.connect("sqlite::memory:")
+        let dir = try folder(["1_a.sql": """
+        -- up
+        -- The people; all of them
+        CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT DEFAULT 'a;b');
+        /* and a trigger; */ CREATE TABLE log (name TEXT);
+        -- download counts are elsewhere
+        CREATE TRIGGER t AFTER INSERT ON people BEGIN
+            INSERT INTO log VALUES (NEW.name); -- keep it
+            INSERT INTO log VALUES ('it''s -- fine');
+        END;
+        INSERT INTO people (id) VALUES (1)
+        -- Down
+        -- first the trigger
+        DROP TABLE people;
+        DROP TABLE log;
+        """])
+        XCTAssertEqual(try Migrator.migrate(directory: dir), ["1_a.sql"])
+        XCTAssertEqual(try Db.table("log").get().map { $0["name"] }, ["a;b", "it's -- fine"])
+        XCTAssertEqual(try Migrator.rollback(directory: dir), ["1_a.sql"])
+        XCTAssertFalse(Schema.hasTable("people") || Schema.hasTable("log"))
+        // One that fails leaves nothing, and says where
+        let bad = try folder(["1.sql": "CREATE TABLE x (id INTEGER);\n-- the next one\nCREATE TABEL y (id INTEGER);\n"])
+        XCTAssertThrowsError(try Migrator.migrate(directory: bad)) { XCTAssertTrue($0.localizedDescription.contains("CREATE TABEL y"), $0.localizedDescription) }
+        XCTAssertFalse(Schema.hasTable("x"))
+    }
 }

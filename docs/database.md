@@ -169,10 +169,9 @@ lyns migrate:rollback
 They run in the order of their names, each in a transaction. Applied ones are kept in the table `_lyn_migrations`. `migrate:rollback` undoes the last
 batch, `--steps=2` the last two.
 
-> **Delete the line `-- up` that `make:migration` writes, and put no comment before a statement.** In 0.1.0 a statement that has a `--` comment
-> above it is skipped without an error, and the migration still counts as run.
+A file that fails leaves nothing behind, and the ones after it don't run. A line `-- down` by itself separates the two parts; other comments are comments.
 
-A `;` ends a statement wherever it stands, so it can't be in a text or a trigger. Run the commands in the app's folder: `DB_DSN` is relative to the
+Run the commands in the app's folder: `DB_DSN` is relative to the
 folder you are in.
 
 On a server there is no `lyns`: run them in the bootstrap file, as at the top of this page, and copy the folder along. Add new migrations to the end,
