@@ -331,6 +331,7 @@ enum TestPages {
             ("listen", ("return (<main onMount={() => { let on = { (e: Event) in n = n + 1 }; document.addEventListener(\"click\", on); return { document.removeEventListener(\"click\", on) } }}><button id=\"inc\">inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
             // Locals that change on the way to where they are read
             ("helpers", ("func add(_ k: Int) {\n _ = fetched(n: 1)\n n += k\n}\nfunc one() {\n add(1)\n}\nreturn (<main><button id=\"inc\" onClick={one}>inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
+            ("slices", ("let word = \"some more\".prefix(4)\nlet all = [\"zero\", \"one\"].prefix(1)\nreturn \(page("{n > 0 ? String(word) : all.joined()}"))", two)),
             ("ownswift", ("let word = aWord(1)\nvar label = state(aWord(0))\nreturn \(page("{n > 0 ? word : label}"))", two)),
             ("each", ("var sum = 0\n[3, 4].forEach { sum += $0 }\nreturn \(page("{n > 0 ? \"\\(sum)\" : \"zero\"}"))", ["zero", "7", "7"])),
             ("pop", ("var xs = [\"some\", \"x\"]\nlet last = xs.popLast()\nreturn \(page("{n > 0 && last == \"x\" ? xs.joined() : \"zero\"}"))", two)),
