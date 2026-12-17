@@ -22,12 +22,6 @@ public enum DemoBootstrap {
            let kind = DemoKind(rawValue: hint) {
             return kind
         }
-        // Auto-detect canonical examples/{site,kanban,roster,coop}
-        let base = (std as NSString).lastPathComponent.lowercased()
-        let parent = ((std as NSString).deletingLastPathComponent as NSString).lastPathComponent.lowercased()
-        if parent == "examples", let kind = DemoKind(rawValue: base) {
-            return kind
-        }
         return nil
     }
 
