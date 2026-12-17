@@ -1,8 +1,8 @@
 {
-  "demo": "coop",
   "sources": { "ui": "Coop.Ui" },
   "pages": "ui/pages",
   "public": "public",
   "cache": ".lyn-cache",
+  "bootstrap": "app/bootstrap.swift",
   "navigation": "spa"
 }

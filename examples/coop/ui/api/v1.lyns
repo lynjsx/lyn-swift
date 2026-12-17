@@ -1,22 +1,46 @@
+import Foundation
 import LynSwift
 
 @Route("GET", "/api/v1/health")
-func coop_health() -> LynValue { return .object(["ok": .bool(true), "service": .string("bayanicoop-api")]) }
+func coop_health() -> [String: LynValue] { return ["ok": true, "service": "bayanicoop-api"] }
 
 @Route("GET", "/api/v1/summary")
-func coop_summary() -> LynValue { return .object([:]) }
+func coop_summary() throws -> Summary {
+    return try Summary(
+        cooperative: "BayaniCoop Multi-Purpose Cooperative", activeMembers: Store.all(Member.self).filter(\.isActive).count,
+        loanProducts: Store.all(LoanConfig.self).count, storeProducts: Store.all(Product.self).count,
+        openRaffles: Store.all(Raffle.self).filter { $0.status == "open" }.count, balanceSheet: balanceSheet()
+    )
+}
 
 @Route("GET", "/api/v1/loan-configs")
-func coop_loan_configs() -> LynValue { return .array([]) }
+func coop_loan_configs() throws -> [LoanConfig] { return try Store.all() }
 
 @Route("GET", "/api/v1/loan-quote")
-func coop_loan_quote(configId: Int = 1, principal: Double = 10000, termMonths: Int = 12) -> LynValue { return .object([:]) }
+func coop_loan_quote(configId: Int = 1, principal: Double = 10000, termMonths: Int = 12) throws -> QuoteWithSchedule {
+    return try loansQuote(configId: configId, principal: principal, termMonths: termMonths)
+}
 
 @Route("GET", "/api/v1/store/products")
-func coop_store_products() -> LynValue { return .array([]) }
+func coop_store_products() throws -> [Product] { return try Store.all() }
 
 @Route("GET", "/api/v1/raffles")
-func coop_raffles() -> LynValue { return .array([]) }
+func coop_raffles() throws -> [RaffleSummary] {
+    return try Store.all(Raffle.self).map { r in
+        RaffleSummary(id: r.id, title: r.title, drawDate: r.drawDate, status: r.status, ticketCount: r.tickets.count, prizes: r.prizes)
+    }
+}
 
+/// The signed-in member's own ledger.
 @Route("GET", "/export/ledger.csv")
-func export_ledger_csv() -> String { return "" }
+@Auth
+func export_ledger_csv() throws -> Response {
+    let me = try activeMember()
+    var csv = Csv.line(["id", "date", "reference", "account", "type", "amount", "balance_after", "note"])
+    for t in try Store.all(Txn.self) where t.memberId == me.id {
+        csv += Csv.line([String(t.id), t.createdAt, t.reference, t.accountType, t.txnType, String(format: "%.2f", t.amount), String(format: "%.2f", t.balanceAfter), t.note])
+    }
+    return Response(status: 200, headers: [
+        ("Content-Type", "text/csv; charset=utf-8"), ("Content-Disposition", "attachment; filename=\"bayanicoop-ledger.csv\""), ("Cache-Control", "no-store")
+    ], body: Data(csv.utf8))
+}

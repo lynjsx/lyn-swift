@@ -1,0 +1,30 @@
+import LynSwift
+
+/// nil: nobody is signed in. A member who is approved belongs in the portal.
+func applicant() throws -> Applicant? {
+    guard let m = try currentMember() else { return nil }
+    if m.isActive { try Page.redirect("/") }
+    return Applicant(id: m.id, memberCode: m.memberCode, name: m.name, department: m.department, pledgedShareCapital: m.pledgedShareCapital)
+}
+
+func Pending() -> LynNode {
+    let me = try applicant()
+    if me == nil { Page.redirect("/login") }
+    Page.title("Pending Approval — BayaniCoop")
+    return (
+        <div class="auth-page">
+            <div class="auth-card">
+                <span class="badge badge-warning">Pending Membership Review</span>
+                <h1 style="margin:10px 0 8px">Welcome, {me?.name ?? ""}</h1>
+                <p class="muted">
+                    Member code <code>{me?.memberCode ?? ""}</code> is awaiting staff approval in the Approvals Queue.
+                    Once approved, your pledged Share Capital (₱{formatNumber(me?.pledgedShareCapital ?? 0, 2)}) will be credited.
+                </p>
+                <div class="row-actions" style="margin-top:16px">
+                    <a class="btn btn-primary" href="/pending" data-reload>Refresh Status</a>
+                    <button type="button" class="btn" onClick={() => navigate(signOut(), reload: true)}>Sign Out</button>
+                </div>
+            </div>
+        </div>
+    )
+}

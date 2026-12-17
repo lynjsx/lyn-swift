@@ -1,0 +1,151 @@
+import LynSwift
+
+@Route("/employees")
+func Employees() -> LynNode {
+    let me = try viewer()
+    var data = live(loadEmployees())
+    var flash = state("")
+    var problem = state("")
+    var tab = state("loans")
+    var editing = state(0)
+    var rate = state("")
+    var most = state("")
+    var coMakers = state("")
+    var threshold = state("")
+    var offered = state(true)
+    Page.title("Employees & Config — BayaniCoop")
+
+    let config = data.configs.first { $0.id == editing }
+    let tabs = [["loans", "Configurable Loan Products"], ["roles", "Employees & Roles"], ["inventory", "Store Inventory"], ["audit", "Audit Trail"]]
+
+    func done(message: String) {
+        data = try loadEmployees()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func edit(c: LoanConfig) {
+        editing = c.id
+        rate = "\(c.annualRate)"
+        most = "\(c.maxAmount)"
+        coMakers = "\(c.requiredCoMakers)"
+        threshold = "\(c.boardApprovalAbove)"
+        offered = c.active
+    }
+
+    func save(e: Event) {
+        e.preventDefault()
+        do {
+            _ = try employeesSaveLoanConfig(editing, Double(rate) ?? -1, Double(most) ?? 0, Int(coMakers) ?? -1, Double(threshold) ?? -1, offered)
+            editing = 0
+            done("Saved the loan product.")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func toggleStaff(m: Employee) {
+        do {
+            _ = try employeesSaveRoles(m.id, !m.isEmployee, m.isEmployee ? "none" : "loan_officer", m.isEmployee ? 0.0 : 32000.0, m.isDirector, m.boardRole)
+            done("Updated role for \(m.name)")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func restock(p: Product) {
+        do {
+            _ = try employeesSaveProduct(p.id, p.memberPrice, p.stock + 5)
+            done("Restocked +5 \(p.sku)")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            <div class="tabs">
+                {tabs.map { t in <button key={t[0]} type="button" class={tab == t[0] ? "tab-btn active" : "tab-btn"} onClick={() => tab = t[0]}>{t[1]}</button> }}
+            </div>
+
+            {tab == "loans" ? (
+                <div class="card">
+                    <h2 class="card-title">Loan Product Configurations</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Code</th><th>Name</th><th>Rate / Method</th><th class="num">Max Amount</th><th>Co-Makers</th><th class="num">Board Threshold</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.configs.map { c in
+                                    <tr key={c.id}>
+                                        <td class="mono">{c.code}</td><td>{c.name}{c.active ? "" : " (not offered)"}</td><td>{c.annualRate}% {c.interestMethod}</td><td class="num">₱{formatNumber(c.maxAmount, 2)}</td>
+                                        <td>{c.requiredCoMakers}</td><td class="num">₱{formatNumber(c.boardApprovalAbove, 2)}</td>
+                                        <td>{me.isStaff ? <button type="button" class="btn btn-sm" onClick={() => edit(c)}>Edit</button> : <span>—</span>}</td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                    {editing > 0 ? (
+                        <form class="form-grid config" style="margin-top:16px" onSubmit={save}>
+                            <h3 class="field full">{config?.name ?? ""}</h3>
+                            <label class="field"><span>Annual Rate (%)</span><input name="rate" type="number" step="0.1" value={rate} onInput={(e) => rate = e.target.value} /></label>
+                            <label class="field"><span>Max Amount (₱)</span><input name="most" type="number" value={most} onInput={(e) => most = e.target.value} /></label>
+                            <label class="field"><span>Co-Makers</span><input name="coMakers" type="number" min="0" max="5" value={coMakers} onInput={(e) => coMakers = e.target.value} /></label>
+                            <label class="field"><span>Board Approval Above (₱)</span><input name="threshold" type="number" value={threshold} onInput={(e) => threshold = e.target.value} /></label>
+                            <label class="field full"><span><input type="checkbox" checked={offered} onChange={() => offered.toggle()} /> Offered to members</span></label>
+                            <div class="field full row-actions">
+                                <button type="submit" class="btn btn-primary btn-sm">Save Loan Product</button>
+                                <button type="button" class="btn btn-sm" onClick={() => editing = 0}>Cancel</button>
+                            </div>
+                        </form>
+                    ) : nil}
+                </div>
+            ) : tab == "roles" ? (
+                <div class="card">
+                    <h2 class="card-title">Cooperative Members, Employees &amp; Board Roles</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Code</th><th>Name</th><th>Role</th><th class="num">Salary</th><th>Status</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.members.map { m in
+                                    <tr key={m.id}>
+                                        <td class="mono">{m.memberCode}</td><td>{m.name}</td><td>{m.role}</td><td class="num">{m.salary == nil ? "—" : "₱" + formatNumber(m.salary ?? 0, 2)}</td><td><StatusBadge status={m.status} /></td>
+                                        <td>{me.isDirector && m.status == "active" ? <button type="button" class="btn btn-sm" onClick={() => toggleStaff(m)}>{m.isEmployee ? "Revoke Staff" : "Make Staff"}</button> : <span>—</span>}</td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            ) : tab == "inventory" ? (
+                <div class="card">
+                    <h2 class="card-title">Coop Mart Store Inventory</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>SKU</th><th>Product</th><th>Category</th><th class="num">Member Price</th><th class="num">Stock</th><th>Restock</th></tr></thead>
+                            <tbody>
+                                {data.products.map { p in
+                                    <tr key={p.id}>
+                                        <td class="mono">{p.sku}</td><td>{p.name}</td><td>{p.category}</td><td class="num">₱{formatNumber(p.memberPrice, 2)}</td><td class="num">{p.stock}</td>
+                                        <td>{me.isStaff ? <button type="button" class="btn btn-sm" onClick={() => restock(p)}>+5 Stock</button> : <span>—</span>}</td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            ) : (
+                <div class="card">
+                    <h2 class="card-title">Audit Trail (Latest 25)</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Note</th></tr></thead>
+                            <tbody>
+                                {data.audit.map { a in <tr key={a.id}><td class="mono">{a.createdAt.prefix(16)}</td><td>{a.actorName}</td><td>{a.action}</td><td class="mono">{a.target}</td><td>{a.note}</td></tr> }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+        </div>
+    )
+}

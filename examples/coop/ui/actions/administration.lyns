@@ -1,0 +1,154 @@
+import Foundation
+import LynSwift
+
+// MARK: - Employees and what can be configured
+
+/// Salaries are for staff and directors.
+@Auth
+func loadEmployees() throws -> EmployeesData {
+    let me = try activeMember()
+    return try EmployeesData(
+        configs: Store.all(),
+        members: Store.all(Member.self).map { m in
+            Employee(
+                id: m.id, memberCode: m.memberCode, name: m.name, role: m.role, status: m.status, isEmployee: m.isEmployee, isDirector: m.isDirector,
+                boardRole: m.boardRole, salary: me.isStaff ? m.monthlySalary : nil
+            )
+        },
+        products: Store.all(), audit: Array(Store.all(AuditEntry.self).prefix(25))
+    )
+}
+
+@Auth
+func employeesSaveLoanConfig(configId: Int, annualRate: Double, maxAmount: Double, requiredCoMakers: Int, boardApprovalAbove: Double, active: Bool) throws -> Bool {
+    try Store.change {
+        let me = try staffMember()
+        var config: LoanConfig = try Store.find(configId)
+        guard (0...100).contains(annualRate), maxAmount >= config.minAmount, (0...5).contains(requiredCoMakers), boardApprovalAbove >= 0 else {
+            throw RpcError("The rate is 0 to 100%, the maximum at least \(peso(config.minAmount)), and there are 0 to 5 co-makers.", status: 422)
+        }
+        (config.annualRate, config.maxAmount, config.requiredCoMakers, config.boardApprovalAbove, config.active) = (annualRate, maxAmount, requiredCoMakers, boardApprovalAbove, active)
+        try Store.save(config)
+        try Store.audit(me, "LOAN_CONFIG_SAVED", config.code)
+    }
+    return true
+}
+
+@Auth
+func employeesSaveRoles(memberId: Int, isEmployee: Bool, staffRole: String, salary: Double, isDirector: Bool, boardRole: String) throws -> Bool {
+    guard ["none", "loan_officer", "accountant", "store_clerk", "manager"].contains(staffRole), ["none", "director", "chair", "treasurer"].contains(boardRole), salary >= 0 else {
+        throw RpcError("There is no such role.", status: 422)
+    }
+    try Store.change {
+        let me = try staffMember()
+        guard me.isDirector || me.staffRole == "manager" else { throw RpcError("Director or Manager permission required.", status: 403) }
+        var member: Member = try Store.find(memberId)
+        guard member.isActive else { throw RpcError("This membership isn't active.", status: 422) }
+        if isDirector != member.isDirector || boardRole != member.boardRole, !me.isDirector { throw RpcError("Only directors change the board.", status: 403) }
+        (member.isEmployee, member.staffRole, member.monthlySalary) = (isEmployee, isEmployee ? staffRole : "none", isEmployee ? round2(salary) : 0)
+        (member.isDirector, member.boardRole) = (isDirector, isDirector ? boardRole : "none")
+        try Store.save(member)
+        try Store.audit(me, "ROLE_UPDATED", member.memberCode)
+    }
+    return true
+}
+
+@Auth
+func employeesSaveProduct(productId: Int, memberPrice: Double, stock: Int) throws -> Bool {
+    try Store.change {
+        let me = try staffMember()
+        var product: Product = try Store.find(productId)
+        guard memberPrice > 0, (0...100000).contains(stock) else { throw RpcError("Give a price, and a stock of 0 or more.", status: 422) }
+        (product.memberPrice, product.stock) = (round2(memberPrice), stock)
+        try Store.save(product)
+        try Store.audit(me, "PRODUCT_SAVED", product.sku)
+    }
+    return true
+}
+
+// MARK: - Raffles
+
+@Auth
+func loadRaffles() throws -> RafflesData {
+    let me = try activeMember()
+    let all: [Raffle] = try Store.all()
+    return RafflesData(
+        raffles: all.filter { $0.status == "open" } + all.filter { $0.status != "open" },
+        members: me.isStaff ? try Store.all(Member.self).filter(\.isActive).map(\.person) : []
+    )
+}
+
+private func nextTicket() throws -> Int { return (try Store.all(Raffle.self).flatMap(\.tickets).map(\.id).max() ?? 0) + 1 }
+
+private func openRaffle(_ id: Int) throws -> Raffle {
+    let raffle: Raffle = try Store.find(id)
+    guard raffle.status == "open" else { throw RpcError("This raffle is drawn already.", status: 422) }
+    return raffle
+}
+
+/// Draws a ticket for a prize. Who has won one already wins again only when nobody else has a ticket.
+@Auth
+func submitRaffleDraw(campaignId: Int, prizeIndex: Int) throws -> Bool {
+    try Store.change {
+        let me = try staffMember()
+        var raffle = try openRaffle(campaignId)
+        guard raffle.prizes.indices.contains(prizeIndex), raffle.prizes[prizeIndex].winnerId == nil else { throw RpcError("This prize is drawn already.", status: 422) }
+        let winners = Set(raffle.prizes.compactMap(\.winnerId))
+        let others = raffle.tickets.filter { !winners.contains($0.memberId) }
+        guard let ticket = (others.isEmpty ? raffle.tickets : others).randomElement() else { throw RpcError("No tickets in drum.", status: 422) }
+        (raffle.prizes[prizeIndex].winnerId, raffle.prizes[prizeIndex].winnerName, raffle.prizes[prizeIndex].winningTicket) = (ticket.memberId, ticket.memberName, ticket.code)
+        if raffle.prizes.allSatisfy({ $0.winnerId != nil }) { raffle.status = "completed" }
+        try Store.save(raffle)
+        try Store.audit(me, "RAFFLE_DRAW", ticket.code, "\(ticket.memberName) won \(raffle.prizes[prizeIndex].name)")
+    }
+    return true
+}
+
+/// A ticket for each `divisor` pesos of savings and share capital, up to 10 a member.
+@Auth
+func submitRaffleBulkTickets(campaignId: Int, divisor: Double) throws -> Bool {
+    try Store.change {
+        _ = try staffMember()
+        var raffle = try openRaffle(campaignId)
+        var id = try nextTicket()
+        for m in try Store.all(Member.self) where m.isActive {
+            for _ in 0..<min(10, Int((m.shareCapital + m.regularSavings) / max(1000, divisor))) {
+                raffle.tickets.append(Ticket(id: id, code: String(format: "GA26-%04d", id), memberId: m.id, memberName: m.name, reason: "Bulk savings draw"))
+                id += 1
+            }
+        }
+        try Store.save(raffle)
+    }
+    return true
+}
+
+@Auth
+func submitRaffleTickets(campaignId: Int, memberId: Int, count: Int, reason: String) throws -> Bool {
+    try Store.change {
+        _ = try staffMember()
+        var raffle = try openRaffle(campaignId)
+        let member: Member = try Store.find(memberId)
+        let first = try nextTicket()
+        for id in first..<(first + clamp(count, 1, 20)) {
+            raffle.tickets.append(Ticket(id: id, code: String(format: "GA26-%04d", id), memberId: member.id, memberName: member.name, reason: reason.isEmpty ? "Manual issue" : reason))
+        }
+        try Store.save(raffle)
+    }
+    return true
+}
+
+/// prizesText: a prize on each line, "Grand Prize: ₱10,000 Cash"
+@Auth
+func submitNewRaffleCampaign(title: String, description: String, drawDate: String, prizesText: String) throws -> Bool {
+    let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let prizes = prizesText.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.enumerated().map { i, line in
+        let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        return Prize(tier: parts.count > 1 ? parts[0] : "Prize #\(i + 1)", name: parts.last ?? line)
+    }
+    try Store.change {
+        _ = try staffMember()
+        guard (3...160).contains(name.count), !prizes.isEmpty, prizes.count <= 20 else { throw RpcError("A title and 1 to 20 prizes are required.", status: 422) }
+        try Store.add(Raffle(id: Store.nextId(Raffle.self), title: name, description: description, drawDate: drawDate.isEmpty ? addMonths(today(), 1) : drawDate, status: "open", prizes: prizes, tickets: []))
+    }
+    return true
+}

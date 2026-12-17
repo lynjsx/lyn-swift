@@ -1,0 +1,128 @@
+import Foundation
+import LynSwift
+
+private func peers(of me: Member) throws -> [Person] { return try Store.all(Member.self).filter { $0.isActive && $0.id != me.id }.map(\.person) }
+
+@Auth
+func loadLoans() throws -> LoansData {
+    let me = try activeMember()
+    return try LoansData(
+        configs: Store.all(LoanConfig.self).filter { !$0.isAppliance && $0.active }, loans: Store.all(Loan.self).filter { $0.memberId == me.id },
+        requests: Store.all(CoMakerRequest.self).filter { $0.coMakerId == me.id }, peers: peers(of: me)
+    )
+}
+
+/// What a loan would cost, month by month. Public: GET /api/v1/loan-quote
+func loansQuote(configId: Int, principal: Double, termMonths: Int) throws -> QuoteWithSchedule {
+    let config: LoanConfig = try Store.find(configId)
+    guard principal > 0, principal < 1e12, (1...360).contains(termMonths) else { throw RpcError("Give an amount, and a term of 1 to 360 months.", status: 422) }
+    return QuoteWithSchedule(quote: config.quote(principal, months: termMonths), schedule: config.schedule(principal, months: termMonths, from: today()))
+}
+
+@Auth
+func loansApply(configId: Int, principal: Double, termMonths: Int, purpose: String, coMakerIds: [Int]) throws -> Bool {
+    try Store.change {
+        let config: LoanConfig = try Store.find(configId)
+        if config.isAppliance { throw RpcError("Apply for this one on the Appliance Loans page.", status: 422) }
+        try Loans.apply(activeMember(), config, round2(principal), months: termMonths, purpose: purpose.trimmingCharacters(in: .whitespacesAndNewlines), coMakers: coMakerIds)
+    }
+    return true
+}
+
+/// Pays the next installment. Staff take the borrower's cash, or post it from the borrower's savings.
+@Auth
+func loansRepay(loanId: Int, method: String) throws -> Bool {
+    guard ["savings", "cash"].contains(method) else { throw RpcError("Pay from savings, or in cash.", status: 422) }
+    try Store.change {
+        let me = try activeMember()
+        var loan: Loan = try Store.find(loanId)
+        guard loan.memberId == me.id || me.isStaff else { throw RpcError("Loan not found", status: 404) }
+        guard loan.status == "active", let next = loan.schedule.firstIndex(where: { !$0.paid }) else { throw RpcError("Loan is not active.", status: 422) }
+        let due = loan.schedule[next]
+        var borrower: Member = try Store.find(loan.memberId)
+        borrower.rewardPoints += 15
+        if method == "savings" {
+            guard borrower.regularSavings >= due.total else { throw RpcError("Insufficient regular savings balance.", status: 422) }
+            try Store.post(&borrower, .regularSavings, -due.total, "loan_repayment", reference: "\(loan.loanNumber)-\(next + 1)", note: "Loan installment #\(next + 1)")
+        } else { try Store.save(borrower) }
+        try Store.treasury { t in
+            if method == "cash" { t.cashOnHand += due.total }
+            t.interestEarned += due.interest
+        }
+        (loan.schedule[next].paid, loan.schedule[next].paidAt) = (true, today())
+        loan.remainingBalance = round2(loan.schedule.filter { !$0.paid }.reduce(0) { $0 + $1.total })
+        if loan.schedule.allSatisfy(\.paid) { loan.status = "paid" }
+        try Store.save(loan)
+        try Store.audit(me, "LOAN_REPAY", loan.loanNumber, "Paid installment #\(next + 1) (\(peso(due.total)))")
+    }
+    return true
+}
+
+@Auth
+func loansCoMakerDecision(requestId: Int, decision: String, note: String = "") throws -> Bool {
+    guard ["accept", "decline"].contains(decision) else { throw RpcError("Accept or decline.", status: 422) }
+    try Store.change {
+        let me = try activeMember()
+        var request: CoMakerRequest = try Store.find(requestId)
+        guard request.coMakerId == me.id else { throw RpcError("Only the assigned co-maker can respond.", status: 403) }
+        guard request.status == "pending" else { throw RpcError("You have answered this already.", status: 422) }
+        (request.status, request.note) = (decision == "accept" ? "accepted" : "declined", note)
+        try Store.save(request)
+        var loan: Loan = try Store.find(request.loanId)
+        if loan.status == "awaiting_comakers" {
+            if decision == "decline" { try Loans.reject(&loan) }
+            else if try Store.all(CoMakerRequest.self).filter({ $0.loanId == loan.id }).allSatisfy({ $0.status == "accepted" }) { loan.status = "pending_staff" }
+            try Store.save(loan)
+        }
+        try Store.audit(me, "COMAKER_\(decision.uppercased())", request.loanNumber)
+    }
+    return true
+}
+
+// MARK: - Appliances
+
+@Auth
+func loadAppliances() throws -> AppliancesData {
+    let me = try activeMember()
+    return try AppliancesData(
+        products: Store.all(Product.self).filter(\.applianceEligible), loans: Store.all(Loan.self).filter { $0.isAppliance && (me.isStaff || $0.memberId == me.id) },
+        peers: peers(of: me), rate: Store.all(LoanConfig.self).first { $0.isAppliance }?.annualRate ?? 10
+    )
+}
+
+@Auth
+func submitApplianceLoan(productId: Int, termMonths: Int, downPayment: Double, coMakerIds: [Int]) throws -> Bool {
+    try Store.change {
+        let product: Product = try Store.find(productId)
+        guard product.applianceEligible, product.stock > 0 else { throw RpcError("Product unavailable for appliance loan.", status: 422) }
+        guard let config = try Store.all(LoanConfig.self).first(where: { $0.isAppliance }) else { throw RpcError("Appliance loans aren't offered now.", status: 422) }
+        let down = round2(max(0, downPayment))
+        try Loans.apply(
+            activeMember(), config, round2(max(0, product.memberPrice - down)), months: termMonths, purpose: "Appliance financing — \(product.name)",
+            coMakers: coMakerIds, product: product, downPayment: down
+        )
+    }
+    return true
+}
+
+@Auth
+func submitApplianceDelivery(loanId: Int) throws -> Bool {
+    try Store.change {
+        let me = try staffMember()
+        var loan: Loan = try Store.find(loanId)
+        guard loan.deliveryStatus == "approved_for_release" else { throw RpcError("This appliance isn't released yet.", status: 422) }
+        loan.deliveryStatus = "delivered"
+        try Store.save(loan)
+        if let id = loan.orderId {
+            var order: Order = try Store.find(id)
+            order.status = "completed"
+            try Store.save(order)
+        } else if let id = loan.productId {
+            var product: Product = try Store.find(id)
+            product.stock = max(0, product.stock - 1)
+            try Store.save(product)
+        }
+        try Store.audit(me, "APPLIANCE_DELIVERED", loan.loanNumber)
+    }
+    return true
+}

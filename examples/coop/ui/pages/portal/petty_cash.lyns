@@ -1,0 +1,110 @@
+import LynSwift
+
+@Route("/petty-cash")
+func PettyCashPage() -> LynNode {
+    let me = try viewer()
+    var data = live(loadPettyCash())
+    var flash = state("")
+    var problem = state("")
+    var payee = state("")
+    var category = state("Office Supplies")
+    var purpose = state("")
+    var amount = state("1500")
+    var reference = state("EST-201")
+    var fundAmount = state("3000")
+    var fundNote = state("Treasury replenishment")
+    Page.title("Petty Cash — BayaniCoop")
+
+    func done(message: String) {
+        data = try loadPettyCash()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func request(e: Event) {
+        e.preventDefault()
+        do {
+            _ = try submitPettyVoucher(payee, category, purpose, Double(amount) ?? 0, reference)
+            payee = ""
+            done("Voucher requested!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func replenish(e: Event) {
+        e.preventDefault()
+        do {
+            _ = try submitReplenish(Double(fundAmount) ?? 0, fundNote)
+            done("Petty cash replenished!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func step(id: Int, action: String, message: String) {
+        do {
+            _ = try submitVoucherStep(id, action)
+            done(message)
+        } catch { failed(error.localizedDescription) }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            {data.fund.balance <= data.fund.lowThreshold ? <div class="alert alert-warning">⚠ Petty cash balance is below the low-water threshold (₱{formatNumber(data.fund.lowThreshold, 2)}). Please replenish.</div> : nil}
+            <div class="grid grid-3">
+                <Stat label="Petty Cash Balance" value={"₱" + formatNumber(data.fund.balance, 2)} note={"Custodian: " + data.fund.custodianName} />
+                <Stat label="Fund Ceiling" value={"₱" + formatNumber(data.fund.fundLimit, 2)} />
+                <Stat label="Replenishable Room" value={"₱" + formatNumber(max(0, data.fund.fundLimit - data.fund.balance), 2)} />
+            </div>
+
+            {me.isStaff ? (
+                <div class="grid grid-2" style="margin-top:16px">
+                    <div class="card">
+                        <h2 class="card-title">Request Petty Cash Voucher (PCV)</h2>
+                        <form class="form-grid voucher" style="margin-top:10px" onSubmit={request}>
+                            <label class="field"><span>Payee</span><input name="payee" value={payee} onInput={(e) => payee = e.target.value} required /></label>
+                            <label class="field"><span>Category</span><input name="category" value={category} onInput={(e) => category = e.target.value} /></label>
+                            <label class="field"><span>Amount (₱)</span><input name="amount" type="number" min="1" value={amount} onInput={(e) => amount = e.target.value} /></label>
+                            <label class="field"><span>Reference</span><input name="reference" value={reference} onInput={(e) => reference = e.target.value} /></label>
+                            <label class="field full"><span>Purpose</span><input name="purpose" value={purpose} onInput={(e) => purpose = e.target.value} /></label>
+                            <div class="field full"><button type="submit" class="btn btn-primary btn-sm">Submit PCV Request</button></div>
+                        </form>
+                    </div>
+                    <div class="card">
+                        <h2 class="card-title">Replenish Fund from Treasury</h2>
+                        <form class="form-grid replenish" style="margin-top:10px" onSubmit={replenish}>
+                            <label class="field"><span>Amount (₱)</span><input name="fundAmount" type="number" min="1" value={fundAmount} onInput={(e) => fundAmount = e.target.value} /></label>
+                            <label class="field"><span>Note</span><input name="fundNote" value={fundNote} onInput={(e) => fundNote = e.target.value} /></label>
+                            <div class="field full"><button type="submit" class="btn btn-accent btn-sm">Replenish Fund</button></div>
+                        </form>
+                    </div>
+                </div>
+            ) : nil}
+
+            <div class="card" style="margin-top:16px">
+                <h2 class="card-title">Petty Cash Vouchers</h2>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Voucher #</th><th>Payee</th><th>Purpose</th><th class="num">Amount</th><th>Status</th><th>Workflow</th></tr></thead>
+                        <tbody>
+                            {data.vouchers.map { v in
+                                <tr key={v.id}>
+                                    <td class="mono">{v.voucherNumber}</td><td>{v.payee}</td><td>{v.purpose}</td><td class="num">₱{formatNumber(v.amount, 2)}</td><td><StatusBadge status={v.status} /></td>
+                                    <td class="row-actions">{!me.isStaff ? <span>—</span> : v.status == "requested" ? (
+                                        <>
+                                            <button type="button" class="btn btn-primary btn-sm" onClick={() => step(v.id, "approve", "Approved")}>Approve</button>
+                                            <button type="button" class="btn btn-danger btn-sm" onClick={() => step(v.id, "reject", "Rejected")}>Reject</button>
+                                        </>
+                                    ) : v.status == "approved" ? <button type="button" class="btn btn-accent btn-sm" onClick={() => step(v.id, "disburse", "Disbursed")}>Disburse</button>
+                                      : v.status == "disbursed" ? <button type="button" class="btn btn-primary btn-sm" onClick={() => step(v.id, "liquidate", "Liquidated!")}>Liquidate</button> : <span class="muted">Done</span>}</td>
+                                </tr>
+                            }}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    )
+}

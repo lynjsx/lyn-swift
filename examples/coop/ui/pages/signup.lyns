@@ -1,0 +1,52 @@
+import LynSwift
+
+func Signup() -> LynNode {
+    Page.title("Apply for Membership — BayaniCoop")
+    var name = state("")
+    var email = state("")
+    var phone = state("0917-555-0199")
+    var department = state("Operations")
+    var address = state("Quezon City")
+    var pledge = state("5000")
+    var password = state("")
+    var problem = state("")
+    var busy = state(false)
+
+    func submit(e: Event) {
+        e.preventDefault()
+        busy = true
+        problem = ""
+        do {
+            navigate(try signUp(name, email, password, phone, department, address, Double(pledge) ?? 0), reload: true)
+        } catch {
+            problem = error.localizedDescription
+        }
+        busy = false
+    }
+
+    return (
+        <div class="auth-page">
+            <div class="auth-card" style="max-width:540px">
+                <div class="brand" style="margin-bottom:14px">
+                    <div class="brand-mark">BC</div>
+                    <div>
+                        <div class="brand-title" style="color:var(--text)">Membership Application</div>
+                        <div class="brand-sub" style="color:var(--muted)">Join BayaniCoop Multi-Purpose Cooperative</div>
+                    </div>
+                </div>
+                {!problem.isEmpty ? <div class="alert alert-danger">{problem}</div> : nil}
+                <form class="form-grid" onSubmit={submit}>
+                    <label class="field"><span>Full Name</span><input name="name" value={name} onInput={(e) => name = e.target.value} required /></label>
+                    <label class="field"><span>Email</span><input name="email" type="email" value={email} onInput={(e) => email = e.target.value} required /></label>
+                    <label class="field"><span>Phone</span><input name="phone" value={phone} onInput={(e) => phone = e.target.value} /></label>
+                    <label class="field"><span>Department</span><input name="department" value={department} onInput={(e) => department = e.target.value} /></label>
+                    <label class="field full"><span>Address</span><input name="address" value={address} onInput={(e) => address = e.target.value} /></label>
+                    <label class="field"><span>Pledged Share Capital (₱)</span><input name="pledge" type="number" min="1000" value={pledge} onInput={(e) => pledge = e.target.value} /></label>
+                    <label class="field"><span>Password (6+ chars)</span><input name="password" type="password" value={password} onInput={(e) => password = e.target.value} required /></label>
+                    <div class="field full"><button type="submit" class="btn btn-primary" disabled={busy} style="width:100%">{busy ? "Submitting..." : "Submit Application"}</button></div>
+                </form>
+                <p class="muted" style="margin-top:12px;font-size:.85rem">Already a member? <a href="/login">Sign in</a></p>
+            </div>
+        </div>
+    )
+}

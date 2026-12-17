@@ -1,0 +1,94 @@
+import Foundation
+import LynSwift
+
+@Auth
+func loadBalances() throws -> BalancesData {
+    let me = try activeMember()
+    return try BalancesData(
+        me: me.balances, txns: Store.all(Txn.self).filter { $0.memberId == me.id }, loans: Store.all(Loan.self).filter { $0.memberId == me.id },
+        sheet: me.isStaff ? balanceSheet() : nil
+    )
+}
+
+@Auth
+func loadSavings() throws -> SavingsData {
+    let me = try activeMember()
+    return SavingsData(me: me.balances, members: me.isStaff ? try Store.all(Member.self).filter(\.isActive).map(\.person) : [])
+}
+
+private func positive(_ amount: Double) throws -> Double {
+    let a = round2(amount)
+    guard a > 0, a < 1e12 else { throw RpcError("Amount must be positive.", status: 422) }
+    return a
+}
+
+/// To one's own account; staff post for other members too, as a teller does.
+@Auth
+func savingsDeposit(targetMemberId: Int, accountType: String, amount: Double, note: String) throws -> Bool {
+    let me = targetMemberId == (try activeMember().id) ? try activeMember() : try staffMember()
+    let account = try Account(named: accountType)
+    let sum = try positive(amount)
+    try Store.change {
+        var member: Member = try Store.find(targetMemberId)
+        guard member.isActive else { throw RpcError("This membership isn't active.", status: 422) }
+        try Store.post(&member, account, sum, "deposit", prefix: "DEP", note: note.isEmpty ? "Deposit" : note)
+        try Store.treasury { $0.cashOnHand += sum }
+        try Store.audit(me, "SAVINGS_DEPOSIT", member.memberCode, "\(peso(sum)) to \(accountType)")
+    }
+    return true
+}
+
+/// What a member can take out of an account: share capital keeps ₱1,000.
+private func take(_ member: Member, _ account: Account, _ sum: Double) throws {
+    let left = member[account] - sum
+    if account == .shareCapital && left < 1000 { throw RpcError("Share capital must retain at least ₱1,000 minimum balance.", status: 422) }
+    if left < 0 { throw RpcError("Insufficient balance.", status: 422) }
+}
+
+@Auth
+func savingsWithdraw(accountType: String, amount: Double, note: String) throws -> Bool {
+    let account = try Account(named: accountType)
+    let sum = try positive(amount)
+    try Store.change {
+        var me = try activeMember()
+        try take(me, account, sum)
+        try Store.post(&me, account, -sum, "withdrawal", prefix: "WDR", note: note.isEmpty ? "Withdrawal" : note)
+        try Store.treasury { $0.cashOnHand -= sum }
+        try Store.audit(me, "SAVINGS_WITHDRAW", me.memberCode, "\(peso(sum)) from \(accountType)")
+    }
+    return true
+}
+
+@Auth
+func savingsTransfer(fromAccount: String, toAccount: String, amount: Double) throws -> Bool {
+    let from = try Account(named: fromAccount), to = try Account(named: toAccount)
+    let sum = try positive(amount)
+    guard from != to else { throw RpcError("Select two different accounts.", status: 422) }
+    try Store.change {
+        var me = try activeMember()
+        try take(me, from, sum)
+        let reference = "TRF-\(try Store.nextId(Txn.self))"
+        try Store.post(&me, from, -sum, "transfer_out", reference: reference, note: "Transfer to \(toAccount)")
+        try Store.post(&me, to, sum, "transfer_in", reference: reference, note: "Transfer from \(fromAccount)")
+    }
+    return true
+}
+
+@Auth
+func savingsPostDividends(savingsPct: Double, cbuPct: Double) throws -> Bool {
+    let me = try staffMember()
+    guard (0...25).contains(savingsPct), (0...25).contains(cbuPct) else { throw RpcError("Rates are from 0% to 25%.", status: 422) }
+    try Store.change {
+        var paid = 0.0
+        for var member in try Store.all(Member.self) where member.isActive {
+            let interest = round2(member.regularSavings * savingsPct / 100), dividend = round2(member.shareCapital * cbuPct / 100)
+            if interest > 0 { try Store.post(&member, .regularSavings, interest, "interest", prefix: "INT", note: "Savings interest (\(savingsPct)%)") }
+            if dividend > 0 { try Store.post(&member, .shareCapital, dividend, "dividend", prefix: "DIV", note: "Share capital dividend (\(cbuPct)%)") }
+            paid += interest + dividend
+        }
+        let total = paid
+        try Store.treasury { $0.dividendsPaid += total }
+        try Store.audit(me, "DIVIDEND_POST", "ALL_ACTIVE", "Distributed \(peso(total))")
+    }
+    return true
+}
