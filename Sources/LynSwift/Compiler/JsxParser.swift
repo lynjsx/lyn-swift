@@ -219,6 +219,30 @@ public enum JsxParser {
         return chars.count
     }
 
+    /// Where the code of a string literal's interpolations is.
+    static func interpolations(_ chars: [Character], _ r: Range<Int>) -> [Range<Int>] {
+        var i = r.lowerBound
+        var hashes = 0
+        while i < r.upperBound && chars[i] == "#" { hashes += 1; i += 1 }
+        var out: [Range<Int>] = []
+        while i < r.upperBound {
+            guard chars[i] == "\\", i + hashes + 1 < r.upperBound, (1...max(hashes, 1)).allSatisfy({ hashes == 0 || chars[i + $0] == "#" }) else { i += 1; continue }
+            i += hashes + 1
+            guard chars[i] == "(" else { i += 1; continue }
+            let from = i + 1
+            var depth = 0
+            while i < r.upperBound {
+                if let end = stringEnd(chars, i) { i = end; continue }
+                if chars[i] == "(" { depth += 1 } else if chars[i] == ")" { depth -= 1 }
+                if depth == 0 { break }
+                i += 1
+            }
+            out.append(from..<max(from, min(i, r.upperBound)))
+            i += 1
+        }
+        return out
+    }
+
     /// The element that starts at pos, and where it ends.
     static func parseElement(source: String, chars: [Character], at pos: Int, file: String) throws -> (JsxElement, Int) {
         var p = Parser(source: source, chars: chars, pos: pos, file: file)

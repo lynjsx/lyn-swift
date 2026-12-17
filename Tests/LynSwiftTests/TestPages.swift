@@ -300,6 +300,15 @@ enum TestPages {
             ("hand", ("var label = \"zero\"\nif n > 0 { label = \"some\" }\nvar seen = state(\"zero\")\nreturn (<main><button id=\"inc\" onClick={() => { n += 1; seen = label }}>inc</button><p id=\"label\">{seen}</p></main>)", two)),
             ("idx", ("let names = [\"zero\", \"some\", \"many\"]\nlet label = n < names.count ? names[n] : \"lots\"\nreturn \(page("{label}"))", three)),
             ("append", ("var all = [\"zero\"]\nif n > 0 { all.append(\"some\") }\nreturn \(page("{all.last ?? \"\"}"))", two)),
+            ("ifexpr", ("let label = if n > 1 { \"many\" } else if n > 0 { \"some\" } else { \"zero\" }\nreturn \(page("{label}"))", three)),
+            ("lines", ("let label = \"\"\"\n  \\(n > 0 ? \"so\" : \"ze\")\\\n  \\(n > 0 ? \"me\" : \"ro\")\n  \"\"\"\nreturn \(page("{label}"))", two)),
+            ("keypath", ("let all = [item(1), item(2)]\nlet label = all.filter { $0.id <= n }.map(\\.label).joined(separator: \"+\")\nreturn \(page("{label}"))", ["", "#1", "#1+#2"])),
+            // Locals that change on the way to where they are read
+            ("each", ("var sum = 0\n[3, 4].forEach { sum += $0 }\nreturn \(page("{n > 0 ? \"\\(sum)\" : \"zero\"}"))", ["zero", "7", "7"])),
+            ("pop", ("var xs = [\"some\", \"x\"]\nlet last = xs.popLast()\nreturn \(page("{n > 0 && last == \"x\" ? xs.joined() : \"zero\"}"))", two)),
+            ("mutfn", ("var word = \"x\"\nfunc set() { word = \"some\" }\nset()\nreturn \(page("{n > 0 ? word : \"zero\"}"))", two)),
+            ("field", ("var d: [String: [String]] = [\"a\": []]\nd[\"a\"]?.append(\"some\")\nreturn \(page("{n > 0 ? d[\"a\"]?.joined() ?? \"\" : \"zero\"}"))", two)),
+            ("chain", ("let one = item(3)\nvar label = \"zero\"\nif one.id == 4 { label = \"x\" } else if n > 0 && one.label == \"#3\" { label = \"some\" }\nreturn \(page("{label}"))", two)),
             // Props and the server decide which return applies, and each comes alive
             ("island", ("let vip = [1, 2].count == 2\nif vip { return \(page("{n > 0 ? \"some\" : \"zero\"}")) }\nreturn (<p>no</p>)", two)),
             ("loop", ("var label = \"\"\nfor part in [\"ze\", \"ro\"] { label += part }\nif n > 0 { label = \"some\" }\nreturn \(page("{label}"))", two)),

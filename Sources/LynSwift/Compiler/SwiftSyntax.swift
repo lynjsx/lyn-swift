@@ -373,10 +373,8 @@ struct SwiftParser {
             let tok = toks[k]
             if tok.kind == .ident && !(k > 0 && toks[k - 1].text == "." && toks[k - 1].kind == .op) { out.append(tok.text) }
             if tok.kind == .string {
-                out += (try? interpolated(tok).flatMap { p -> [String] in
-                    if case .code(let e) = p { return Reads.names(e) }
-                    return []
-                }) ?? []
+                // (of any string literal, also one this parser doesn't take apart)
+                for code in JsxParser.interpolations(src.chars, tok.range) { if let e = try? SwiftParser.expression(src, code) { out += Reads.names(e) } }
             }
             if let el = tok.jsx, let j = try? jsx(el, tok.range) { out += Reads.names(Ex(.jsx(j), tok.range)) }
         }
@@ -837,6 +835,7 @@ struct SwiftParser {
             switch tok.text {
             case "true", "false": i += 1; return Ex(.bool(tok.text == "true"), tok.range)
             case "nil", "null": i += 1; return Ex(.null, tok.range)
+            case "if" where i == 0 || ["=", "return", "("].contains(toks[i - 1].text): return try ifExpression()
             case "if", "switch", "let", "var", "in", "else", "return", "super", "inout", "func", "case": throw Unknown()
             default:
                 if tok.text.hasPrefix("@") || tok.text.hasPrefix("#") { throw Unknown() }
@@ -874,12 +873,39 @@ struct SwiftParser {
             return Ex(pairs.isEmpty ? .array(items) : .dict(pairs), tok.range.lowerBound..<last)
         case .punct where tok.text == "{":
             return try closure()
+        case .op where tok.text == "\\" && at(1).text == "." && at(2).kind == .ident: // \.name is { $0.name }
+            i += 1
+            var e = Ex(.id("$0"), tok.range)
+            while isOp(".") && at(1).kind == .ident {
+                i += 1
+                e = Ex(.member(e, try name(), optional: false), tok.range.lowerBound..<last)
+            }
+            let r = tok.range.lowerBound..<last
+            return Ex(.closure(Closure(params: ["$0"], body: [Stmt(.expr(e), r)], bodyRange: r)), r)
         case .op where tok.text == "." && at(1).kind == .ident:
             i += 1
             return Ex(.dot(try name()), tok.range.lowerBound..<last)
         default:
             throw Unknown()
         }
+    }
+
+    /// `if a { x } else { y }` as a value: a ? x : y
+    private mutating func ifExpression() throws -> Ex {
+        let start = t.range.lowerBound
+        i += 1
+        var tests: [Ex] = []
+        for c in try conditions() { if case .test(let e) = c.k { tests.append(e) } else { throw Unknown() } }
+        func value(_ p: inout SwiftParser) throws -> Ex {
+            let (body, _) = try p.block()
+            guard body.count == 1, case .expr(let e) = body[0].k else { throw Unknown() }
+            return e
+        }
+        let a = try value(&self)
+        try expect("else")
+        let b = isWord("if") ? try ifExpression() : try value(&self)
+        let test = tests.dropFirst().reduce(tests[0]) { Ex(.binary("&&", $0, $1), $0.r.lowerBound..<$1.r.upperBound) }
+        return Ex(.ternary(test, a, b), start..<last)
     }
 
     /// The parts of a string literal.
@@ -890,11 +916,28 @@ struct SwiftParser {
         while c[a] == "#" { hashes += 1; a += 1 }
         let multi = a + 5 < tok.range.upperBound && c[a + 1] == "\"" && c[a + 2] == "\""
         a += multi ? 3 : 1
-        let end = tok.range.upperBound - hashes - (multi ? 3 : 1)
-        if multi || end < a { throw Unknown() } // (multi-line strings: indentation rules the server's compiler applies)
+        var end = tok.range.upperBound - hashes - (multi ? 3 : 1)
+        if end < a { throw Unknown() }
+        var indent = 0
+        if multi {
+            // Its lines, without the indentation of the closing quotes
+            guard c[a] == "\n" else { throw Unknown() }
+            while end > a && c[end - 1] != "\n" { end -= 1; indent += 1 }
+            a += 1
+            end -= 1
+            if end < a { return [] }
+        }
         var parts: [Ex.Part] = []
         var text = ""
+        var lineStart = multi
         while a < end {
+            if lineStart {
+                lineStart = false
+                var k = 0
+                while k < indent && a < end && c[a] != "\n" { a += 1; k += 1 }
+                continue
+            }
+            if multi && c[a] == "\n" { lineStart = true }
             if c[a] == "\\" && hashes == 0 {
                 let n = c[a + 1]
                 a += 2
@@ -913,6 +956,7 @@ struct SwiftParser {
                 case "n": text.append("\n")
                 case "t": text.append("\t")
                 case "r": text.append("\r")
+                case "\n": lineStart = multi // (a line that goes on)
                 case "0": text.append("\0")
                 case "u":
                     guard c[a] == "{", let close = c[a...].firstIndex(of: "}"),

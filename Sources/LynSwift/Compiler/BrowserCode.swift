@@ -78,6 +78,7 @@ extension ComponentCompiler {
             return Code("s[\(js(s.name))]".simplified, v.type, origin: s)
         case .slot(let s):
             if dry > 0 { return Code("", v.type) }
+            if s.type == .node { throw error("The browser can't make this markup again: '\(s.name)' is the server's. Show and hide an element around it instead, with `hidden={!open}`", at) }
             let c = slotCapture(s)
             try need(c, cx.phi)
             return Code("p[\(js(c.key))]".simplified, v.type, origin: c)
@@ -557,9 +558,11 @@ extension ComponentCompiler {
         case .named("Error") where n == "localizedDescription": return Code("\(base.js).message", .string)
         case .named(let name):
             if let d = symbols.types[name] {
+                if d.codesItself && dry == 0 { throw error("\(name) has its own CodingKeys or encode(to:), so the compiler can't tell what '\(n)' is in its JSON. Compute it in a `let`, or make rows of another struct", e.r.lowerBound) }
                 if let t = d.field(n) { return plain(t) }
                 if dry == 0 { throw error("\(name) has no stored property '\(n)', and a computed one is only on the server", e.r.lowerBound) }
             }
+            else if dry == 0 { throw error("The compiler doesn't know \(name), so not what the browser has of it: declare the struct in a .lyns or .swift file of the project", e.r.lowerBound) }
             return plain(.unknown)
         case .unknown:
             if cx.handler || dry > 0 { return plain(.unknown) }
@@ -625,7 +628,7 @@ extension ComponentCompiler {
                     guard cx.handler else { throw error("\(n)() starts the request: call it in an event handler", e.r.lowerBound) }
                     let a = try args.map { try code($0.value, cx).js }
                     return Code("s.__call(\(([String(i)] + a).joined(separator: ",")))", .unknown)
-                default: throw error("'\(n)' isn't a function", e.r.lowerBound)
+                default: throw error("The browser can call a function written as `func \(n)(...) { ... }` in the component, and '\(n)' isn't one", e.r.lowerBound)
                 }
             }
             if let d = symbols.functions[n] { return try server(d, args, e, cx) }

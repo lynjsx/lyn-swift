@@ -116,6 +116,20 @@ public final class LynProject: @unchecked Sendable {
         return found.sorted()
     }
 
+    /// The project's own Swift: in its source folders, in `app/`, and the bootstrap file.
+    func swiftFiles() -> [String] {
+        var out: Set<String> = []
+        for folder in config.sources.keys + ["app"] {
+            let base = (rootDir as NSString).appendingPathComponent(folder)
+            guard let en = FileManager.default.enumerator(atPath: base) else { continue }
+            while let rel = en.nextObject() as? String {
+                if rel.hasSuffix(".swift") && !rel.hasPrefix(".") && !rel.contains("/.") { out.insert((base as NSString).appendingPathComponent(rel)) }
+            }
+        }
+        if let b = config.bootstrap { out.insert(b) }
+        return out.sorted()
+    }
+
     /// What every file declares, and what is wrong with that: a file that can't be read, a name declared twice.
     func declarations(replacing: (path: String, text: String)? = nil) -> (Symbols, [CompileError]) {
         var symbols = Symbols()
@@ -132,6 +146,11 @@ public final class LynProject: @unchecked Sendable {
                 }
                 symbols.add(scan)
             } catch let e as CompileError { errors.append(e) } catch { errors.append(CompileError(error.localizedDescription, file: path)) }
+        }
+        // The types of the project's own Swift: their fields are what the browser gets (what else is there is swiftc's)
+        for path in swiftFiles() {
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8), let scan = try? FileScan(Src(text, file: path)) else { continue }
+            for t in scan.types where symbols.types[t.name] == nil { symbols.types[t.name] = t }
         }
         symbols.complete = true
         return (symbols, errors)

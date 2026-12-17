@@ -36,20 +36,6 @@ public final class AppBuilder {
         return isRoot(built) ? built : nil
     }
 
-    /// The project's own Swift: in its source folders, in `app/`, and the bootstrap file.
-    func swiftFiles() -> [String] {
-        var out: Set<String> = []
-        for folder in project.config.sources.keys + ["app"] {
-            let base = (project.rootDir as NSString).appendingPathComponent(folder)
-            guard let en = fm.enumerator(atPath: base) else { continue }
-            while let rel = en.nextObject() as? String {
-                if rel.hasSuffix(".swift") && !rel.hasPrefix(".") && !rel.contains("/.") { out.insert((base as NSString).appendingPathComponent(rel)) }
-            }
-        }
-        if let b = project.config.bootstrap { out.insert(b) }
-        return out.sorted()
-    }
-
     /// Writes the package; a file that is the same stays as it is, so only what changed is compiled again.
     public func write() throws {
         guard let root = Self.frameworkRoot() else {
@@ -72,7 +58,7 @@ public final class AppBuilder {
                 hot && !fn.minifiedJs.isEmpty ? fn.minifiedJs + SourceMapGenerator.inlineComment(sourceFile: "\(project.relativePath(f.filePath))#\(fn.name)", sourceMapJson: f.sourceMapJson) : fn.minifiedJs
             }
         }
-        for path in swiftFiles() {
+        for path in project.swiftFiles() {
             guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { throw LynFrameworkError("Can't read \(path)") }
             files[name(path, ".swift")] = "#sourceLocation(file: \(swiftLiteral(path)), line: 1)\n" + text
         }
@@ -200,7 +186,7 @@ public final class AppBuilder {
     /// What the app is built from, as it is now.
     private func fingerprint() -> String {
         var out = ""
-        for path in project.discoverSourceFiles() + swiftFiles() + ["lyn.json", ".env"].map({ (project.rootDir as NSString).appendingPathComponent($0) }) {
+        for path in project.discoverSourceFiles() + project.swiftFiles() + ["lyn.json", ".env"].map({ (project.rootDir as NSString).appendingPathComponent($0) }) {
             let a = try? fm.attributesOfItem(atPath: path)
             out += "\(path):\((a?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0):\((a?[.size] as? NSNumber)?.intValue ?? -1)\n"
         }

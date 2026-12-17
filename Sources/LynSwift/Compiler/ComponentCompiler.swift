@@ -272,7 +272,7 @@ final class ComponentCompiler {
             isStatic = false
             if self.isReactive(v) { reactive = true }
         }
-        if asksPath(e) { isStatic = false; reactive = true }
+        if asksPath(e) || src[e.r].contains("Page.path(") { isStatic = false; reactive = true }
         let m = Reads.markup(e)
         if m.events { isStatic = false; reactive = true }
         if m.any {
@@ -424,10 +424,14 @@ final class ComponentCompiler {
             switch s.k {
             case .local(let names, let type, let value, let isVar):
                 try local(s, names, type, value, isVar, &f)
+                try changedInside(s, s.r, Set(names), &f)
             case .assign(let op, let target, let value):
                 try assign(s, op, target, value, &f)
+                try changedInside(s, s.r, root(target).map { [$0] } ?? [], &f)
             case .expr(let e):
+                appended = nil
                 if let halt = try statement(s, e, &f) { return (halt, false) }
+                try changedInside(s, s.r, appended.map { [$0] } ?? [], &f)
             case .function(let name, let params, let ret, let body):
                 let names = f.env.names
                 declare(name, val(.unset, .unknown), &f.env)
@@ -444,12 +448,14 @@ final class ComponentCompiler {
                 returns.append(e.r)
                 return (leaf(e, f), false)
             case .ifs(let conds, let then, let other):
+                for c in conds { try changedInside(s, c.r, [], &f) }
                 let (tree, falls) = try branch(s, conds, then, other, &f)
                 if case .falls = tree.k { continue }
                 if !falls { return (tree, false) }
                 let (rest, restFalls) = try run(stmts[(i + 1)...], &f)
                 return (subst(tree, rest), restFalls)
             case .guards(let conds, let body):
+                for c in conds { try changedInside(s, c.r, [], &f) }
                 let (tree, falls) = try guarded(s, conds, body, &f)
                 if !falls { return (tree, false) }
                 let (rest, restFalls) = try run(stmts[(i + 1)...], &f)
@@ -557,6 +563,32 @@ final class ComponentCompiler {
         }
     }
 
+    /// Locals that a statement changes on the way: in a closure (`items.forEach { total += $0 }`), by a method that
+    /// mutates (`stack.popLast()`), with `&`, or by a function written in the component.
+    private func changedInside(_ s: Stmt, _ r: Range<Int>, _ handled: Set<String>, _ f: inout Flow) throws {
+        let (names, direct, _) = try SwiftParser.scan(src, r)
+        var all = Set(direct)
+        for n in names { if let v = f.env[n], case .function(let fn) = v.k { all.formUnion(try SwiftParser.scan(src, fn.range).changed) } }
+        for n in all.subtracting(handled).sorted() {
+            guard let id = f.env.names[n], let old = f.env.vals[id] else { continue }
+            switch old.k {
+            case .slot, .ex, .cond: break
+            default: continue // (state in a function that only handlers call; a name without a value)
+            }
+            let isStatic = names.allSatisfy { x in f.env[x].map { if case .slot = $0.k { return true } else { return !isReactive($0) } } ?? true }
+            changed(n, id, old, s, isStatic, "is changed here", &f)
+        }
+    }
+    private func root(_ e: Ex) -> String? {
+        switch e.k {
+        case .id(let n): return n
+        case .member(let b, _, _), .index(let b, _, _), .force(let b), .paren(let b): return root(b)
+        default: return nil
+        }
+    }
+
+    private var appended: String?
+
     private func checkNoHook(_ e: Ex) throws {
         var at: Int?
         Reads.each(e) { x in if Self.hook(x) != nil, case .call(let f, _) = x.k, case .id(let n) = f.k, self.symbols.functions[n] == nil { at = x.r.lowerBound }; return true }
@@ -637,14 +669,13 @@ final class ComponentCompiler {
         let b = e.bare
         if case .call(let callee, let args) = b.k, case .member(let on, let method, _) = callee.k {
             if case .id("Page") = on.k { return try page(s, b, method, args, &f) }
-            if case .id(let n) = on.k, let id = f.env.names[n], let old = f.env.vals[id], !Self.totalMethods.contains(method) {
-                if case .state = old.k { throw error("'\(n)' is state: change it in an event handler, not while the component renders", s.r.lowerBound) }
+            if case .id(let n) = on.k, let id = f.env.names[n], let old = f.env.vals[id] {
+                if case .state = old.k, !Self.totalMethods.contains(method) { throw error("'\(n)' is state: change it in an event handler, not while the component renders", s.r.lowerBound) }
                 if method == "append", args.count == 1, args[0].label == nil, case .array = old.type {
                     let here = s.r.lowerBound..<s.r.lowerBound
                     let plus = Ex(.binary("+", on, Ex(.array([args[0].value]), here)), here)
                     f.env.vals[id] = computed(n, plus, old.type, at: s.r.upperBound, f)
-                } else {
-                    changed(n, id, old, s, reads(b, f.env).isStatic, "is changed by \(method)() here", &f)
+                    appended = n
                 }
             }
         }
@@ -1094,7 +1125,7 @@ final class ComponentCompiler {
             let c = capture(s.name, key: "slot\(s.order)")
             s.capture = c
             c.source = .name(s.name)
-            if s.type == .node { c.problem = error("The browser can't make this markup again: 'children' is the server's. Show and hide an element around it instead, with `hidden={!open}`", s.at) }
+            
             let hold = "__lyn.hold(\(c.id), \(swiftLiteral(s.type.kindCode ?? "")), \(s.name))"
             edits.after.append((s.at, s.at > 0 && src.chars[s.at - 1] == "{" ? " \(hold);" : "; \(hold)", c.id))
         }

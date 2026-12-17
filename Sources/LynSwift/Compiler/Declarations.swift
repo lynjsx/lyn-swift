@@ -127,6 +127,8 @@ struct FuncDecl {
 struct TypeDecl {
     let name: String
     let fields: [(name: String, type: Type)]
+    /// Whether it says itself how it is written as JSON: then the names there aren't its properties'
+    var codesItself = false
     func field(_ n: String) -> Type? { fields.first { $0.name == n }?.type }
 }
 
@@ -221,7 +223,10 @@ struct FileScan {
                 var j = i + 2
                 while toks[j].kind != .end && toks[j].text != "{" { j += 1 }
                 guard let close = match(j) else { throw src.error("Unclosed '{' after \(t.text) \(name)", t.range.lowerBound) }
-                if t.text == "struct" { types.append(TypeDecl(name: name, fields: Self.fields(src, toks, j + 1, close))) }
+                if t.text == "struct" {
+                    let own = toks[j..<close].contains { $0.kind == .ident && ["CodingKeys", "encode"].contains($0.text) }
+                    types.append(TypeDecl(name: name, fields: Self.fields(src, toks, j + 1, close), codesItself: own))
+                }
                 i = close + 1
                 gap = toks[close].range.upperBound
                 isPrivate = false
