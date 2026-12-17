@@ -77,7 +77,6 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 - Answers are sent whole: no streams, no WebSockets, no server-sent events that stay open. [Live updates](live.md) ask the server from time to time.
 - HTTP/1.1 without compression, range requests or connections that stay open, and IPv4 only. A web server in front can add most of that.
 - Forms to endpoints need a `Request` parameter: [Endpoints](endpoints.md#the-request).
-- `.intValue` of a `LynValue` that a visitor sent isn't safe yet (**bug**): [Security](security.md#what-isnt-safe-yet).
 - Errors aren't logged: [Logging errors](auth-and-middleware.md#logging-errors).
 
 ## Database

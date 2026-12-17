@@ -76,8 +76,7 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
     public var intValue: Int? {
         switch self {
         case .int(let i): return Int(i)
-        case .double(let d) where d.isFinite && d.rounded() == d && d >= Double(Int.min) && d <= Double(Int.max):
-            return Int(d)
+        case .double(let d): return Int(exactly: d)
         default: return nil
         }
     }
@@ -85,8 +84,7 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
     public var int64Value: Int64? {
         switch self {
         case .int(let i): return i
-        case .double(let d) where d.isFinite && d.rounded() == d && d >= Double(Int64.min) && d < Double(Int64.max):
-            return Int64(d)
+        case .double(let d): return Int64(exactly: d)
         default: return nil
         }
     }

@@ -107,7 +107,7 @@ func hook(req: Request) throws -> [String: Int] {
 | `req.routeParams["id"]` | Path parameters, as text |
 | `req.header("user-agent")`, `req.headers` | Header; names in small letters in the dictionary |
 | `req.cookie("theme")`, `req.cookies` | Cookies |
-| `try req.json()` | The JSON body as a `LynValue`. Invalid JSON throws an error that answers 400. Decode it into a struct, as above, rather than read numbers [with `.intValue`](security.md#what-isnt-safe-yet) |
+| `try req.json()` | The JSON body as a `LynValue`. Invalid JSON throws an error that answers 400 |
 | `req.formFields["name"]`, `req.files["photo"]` | A form's fields and [files](uploads-and-storage.md) |
 | `req.body`, `req.bodyString` | The body as `Data` or text |
 | `req.bearerToken` | The token of `Authorization: Bearer …` |

@@ -424,7 +424,7 @@ public final class Studio: @unchecked Sendable {
         guard let table = request.query["table"], DbConnection.isValidIdent(table) else {
             return Response.json(["error": .string("Invalid table name")], status: 400)
         }
-        let page = max(1, Int(request.query["page"] ?? "1") ?? 1)
+        let page = max(1, min(1_000_000_000, Int(request.query["page"] ?? "1") ?? 1))
         let perPage = max(1, min(100, Int(request.query["perPage"] ?? request.query["limit"] ?? "25") ?? 25))
         do {
             let total = try Db.table(table).count()

@@ -345,7 +345,7 @@ public struct Request: Sendable {
             }
         } else if s.filter({ $0 == ":" }).count == 1 {
             // IPv4:port
-            s = String(s.split(separator: ":")[0])
+            s = String(s.prefix { $0 != ":" })
         }
         var addr4 = in_addr()
         if inet_pton(AF_INET, s, &addr4) == 1 { return s }
