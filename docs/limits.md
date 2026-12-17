@@ -52,7 +52,7 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 - A part of Swift: the list is in [Swift in the Browser](browser-stdlib.md). The rest is a compile error.
 - No `while` and `switch`, and no `break` and `continue` in a loop.
 - A function inside a component can call those that stand above it.
-- Nothing waits for a Promise of the browser's own functions, so `fetch(…).then` gives nothing back. A [script of yours](browser-stdlib.md#your-own-javascript) can do that.
+- A handler doesn't wait for a Promise of the browser's own functions: follow it with `.then({ r in … })`, as in [Swift in the Browser](browser-stdlib.md#the-event-and-the-browser).
 
 ## Navigation and reloading
 
