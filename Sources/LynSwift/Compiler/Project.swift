@@ -345,14 +345,17 @@ public final class LynProject: @unchecked Sendable {
                     if dir == pagesAbs { break }
                     dir = (dir as NSString).deletingLastPathComponent
                 }
-                // Those with @Route; a file without any is the page its path says, when it has one component to be it
+                // Those with @Route, and the one that is the page its path says: named as the file or, without any
+                // @Route there, the last
                 let routed = f.components.filter { $0.route != nil }
                 for c in routed { pages.append(PlannedPage(pattern: c.route!.path, component: c, layouts: chain.reversed(), file: f.filePath)) }
-                if routed.isEmpty, let c = f.components.last {
-                    if c.name == "NotFound" { notFound = notFound ?? c.name; continue }
+                func plain(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+                let others = f.components.filter { $0.route == nil && $0.name != "NotFound" }
+                if let c = others.first(where: { plain($0.name) == plain(base(f)) }) ?? (routed.isEmpty ? others.last : nil) {
                     let rel = String(f.filePath.dropFirst(pagesAbs.count + 1))
                     pages.append(PlannedPage(pattern: RouteTable.urlPath(fromRelativePagePath: rel), component: c, layouts: chain.reversed(), file: f.filePath))
-                } else if notFound == nil, let c = f.components.first(where: { $0.name == "NotFound" && $0.route == nil }) { notFound = c.name }
+                }
+                if notFound == nil, let c = f.components.first(where: { $0.name == "NotFound" && $0.route == nil }) { notFound = c.name }
             } else {
                 for c in f.components { if let r = c.route { pages.append(PlannedPage(pattern: r.path, component: c, layouts: root.map { [$0] } ?? [], file: f.filePath)) } }
             }
