@@ -46,4 +46,23 @@ final class ServerFixTests: ServerTestCase {
         // A folder with other things in it is fine
         XCTAssertEqual(CliApplication.run(args: ["lyns", "new", try folder(["README.md": "x"])]), 0)
     }
+
+    /// The console's page runs a function where only the console can: /_lyn/rpc doesn't know it.
+    func testTheConsolesPageRunsAdminFunctions() throws {
+        ServerRegistry.register(ServerRegistry.Entry(name: "add", params: [RpcParamSpec("n", type: .int), RpcParamSpec("x", type: .double)], exposed: false) { _, a in .string("\(a["n"]!) \(a["x"]!)") })
+        Admin.registerCompiled(id: "add", spec: AdminSpec(type: .form), params: [RpcParamSpec("n", type: .int), RpcParamSpec("x", type: .double)], attributes: HandlerAttributes())
+        let app = LynApp()
+        try app.enableAdmin()
+        let t = AppTester(app)
+        let h = [AdminPanel.headerName: "1"]
+        _ = t.postJson("/_lyn/admin/api/dev-login", [:], headers: h)
+        let page = try t.get("/_lyn/admin").assertOk().body
+        XCTAssertTrue(page.contains("adminApi('invoke'"))
+        XCTAssertFalse(page.contains("X-Lyn-Rpc"), "the page calls /_lyn/rpc")
+        // The form reads a number as one, by its type
+        XCTAssertTrue(page.contains("p.phpType === 'int'"))
+        let params = try t.get("/_lyn/admin/api/schema", headers: h).json()["items"]?[0]?["params"]
+        XCTAssertEqual(params?.arrayValue?.map { $0["phpType"] }, ["int", "float"])
+        try t.postJson("/_lyn/admin/api/invoke", ["id": "add", "args": ["n": 2, "x": 1.5]], headers: h).assertJsonPath("result", "2 1.5")
+    }
 }

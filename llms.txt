@@ -91,7 +91,7 @@ Handlers and state-dependent code have a part of Swift, with Swift's answers (In
 ## Admin console (`/_lyn/admin`) and Permission Objects
 
 - Turn it on with `--admin`, or `try app.enableAdmin(AdminPanelConfig(title:, ability:, guard:, authenticate:, requireLogin:, autoDiscover:, allowedHosts:))`. In production it needs `ability`, `guard`, `authenticate` or `LYN_ADMIN_PASSWORD`/`LYN_ADMIN_PASSWORD_HASH`.
-- Items: `Admin.register("orders.list", group: "Orders", type: .table, title: "Orders", params: [RpcParamSpec("q", type: .string)]) { args, request in ... }` returns a `LynValue`. Types: `.table`, `.stats`, `.chart`, `.log`, `.detail`, `.form`, `.import`, `.action`, `.custom`. Functions with `@Admin(group:, type:, title:, ...)` are listed, but in 0.1.0 the page can't run them.
+- Items: `Admin.register("orders.list", group: "Orders", type: .table, title: "Orders", params: [RpcParamSpec("q", type: .string)]) { args, request in ... }` returns a `LynValue`. Types: `.table`, `.stats`, `.chart`, `.log`, `.detail`, `.form`, `.import`, `.action`, `.custom`. Functions with `@Admin(group:, type:, title:, ...)` are items too.
 - Permission Objects are the permission keys the app knows: from `permission="orders.delete"` in markup, `@Permission("orders.view")`, `isAllowed("orders.edit")` (alias `is_allowed`) and `Permissions.define(key, label:, category:)`. Roles hold keys (`orders.*`, `*`), groups hold roles and users; manage them in the console, or with `Permissions.createRole`, `createUserGroup` and `assignRoleToUser`.
 - Endpoints under `/api/admin/` are listed too, and stay open to everyone without a guard of their own.
 

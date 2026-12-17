@@ -105,7 +105,6 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 
 ## Tools
 
-- The admin console's page can't run functions with `@Admin` (**bug**). `Admin.register` works: [Admin Console](admin.md#with-admin).
 - `lyns lsp` stops answering after the first messages (**bug**): [Editors](editors.md#the-language-server).
 - Parts of Studio's pages are empty (**bug**): [Studio](studio.md#what-doesnt-work-in-010).
 - The ready-made `DataTable`, `VirtualList`, `CrudPanel` and `Pagination` are frames without rows: [UI Components](ui-components.md).

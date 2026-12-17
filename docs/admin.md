@@ -124,8 +124,6 @@ func biggestOrders() throws -> [[String: LynValue]] {
 `@Admin` takes `group`, `type`, `title`, `description`, `icon`, `order`, `ability`, `columns`, `confirm`, `danger`, `submitLabel` and `hidden`, with the meanings above. The function's parameters are the
 inputs. Nobody else can call it: for others it is a function that doesn't exist. Give it a guard of its own (`@Auth`, `@Permission`) if a page calls it too.
 
-> **In 0.1.0 the console's page lists these functions, but can't run them**: it shows `Unknown server function 'biggestOrders'`. They work through [the API](#the-api). For the page, use `Admin.register`.
-
 ### Endpoints that are found by their name
 
 The console also lists endpoints whose URL starts with `/api/admin/` or `/admin/` or whose name starts with `admin_`, grouped by the next part of the URL. Their type is guessed from the name and the method.

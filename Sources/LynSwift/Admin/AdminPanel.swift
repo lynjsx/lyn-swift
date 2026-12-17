@@ -636,6 +636,8 @@ public final class AdminPanel: @unchecked Sendable {
                 obj["name"] = .string(p.name)
                 obj["label"] = .string(f?.label ?? Self.humanize(p.name))
                 obj["type"] = .string(p.type.rawValue)
+                // (what the page's form makes of its text)
+                obj["phpType"] = .string(p.type == .double ? "float" : p.type == .array || p.type == .object ? "array" : p.type.rawValue)
                 obj["input"] = .string(input)
                 obj["required"] = .bool(req)
                 obj["optional"] = .bool(!req)

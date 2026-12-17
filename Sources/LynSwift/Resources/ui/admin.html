@@ -818,7 +818,7 @@ function create_admin_user(string $name, string $email, string $role = 'member')
             <tr>
               <td><strong>2. Public RPC Functions</strong></td>
               <td><code>rpc:Namespace\\fn</code></td>
-              <td><code>POST ${esc(schema.rpcPath || '/_lyn/rpc')}</code></td>
+              <td><code>POST ${esc(schema.prefix)}/api/invoke</code></td>
               <td>Add <code>#[Admin(...)]</code> to any server function called by a browser event handler.</td>
               <td>Via <code>${esc(schema.rpcPath || '/_lyn/rpc')}</code></td>
             </tr>
@@ -2764,16 +2764,6 @@ async function executeItem(id, userTriggered) {
       ok = res.ok;
       const text = await res.text();
       try { payload = text ? JSON.parse(text) : null; } catch { payload = text; }
-    } else if (it.kind === 'rpc') {
-      const res = await fetch(schema.rpcPath || '/_lyn/rpc', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' },
-        body: JSON.stringify({ fn: it.fn, args: vals }),
-      });
-      status = res.status;
-      const data = await res.json();
-      ok = res.ok && data.ok !== false;
-      payload = ok ? data.result : data;
     } else {
       const res = await adminApi('invoke', {
         method: 'POST',
