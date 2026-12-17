@@ -1,0 +1,28 @@
+import LynSwift
+
+/// What the last action gave: a message, or what went wrong.
+func Notice(flash: String, problem: String) -> LynNode {
+    return (
+        <div>
+            {!flash.isEmpty ? <div class="alert alert-success" style="margin-bottom:12px">{flash}</div> : nil}
+            {!problem.isEmpty ? <div class="alert alert-danger" style="margin-bottom:12px">{problem}</div> : nil}
+        </div>
+    )
+}
+
+func StatusBadge(status: String) -> LynNode {
+    let good = ["active", "approved", "completed", "passed", "paid", "liquidated", "delivered", "accepted"].contains(status)
+    let bad = ["rejected", "declined", "cancelled"].contains(status)
+    let waits = ["pending", "pending_board", "pending_staff", "pending_approval", "awaiting_comakers", "requested", "open"].contains(status)
+    return (<span class={"badge \(good ? "badge-success" : bad ? "badge-danger" : waits ? "badge-warning" : "badge-info")"}>{status.replacingOccurrences(of: "_", with: " ")}</span>)
+}
+
+func Stat(label: String, value: String, note: String = "") -> LynNode {
+    return (
+        <div class="stat-card">
+            <div class="stat-label">{label}</div>
+            <div class="stat-value">{value}</div>
+            {!note.isEmpty ? <div class="stat-note">{note}</div> : nil}
+        </div>
+    )
+}

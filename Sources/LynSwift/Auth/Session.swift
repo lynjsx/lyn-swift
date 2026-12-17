@@ -14,19 +14,32 @@ public enum Session {
         public var flash: [String: LynValue]
         public var csrfToken: String
         public var expiresAt: TimeInterval
+        /// When the browser last got the cookie, which expires there by itself
+        var cookieAt: TimeInterval = Date().timeIntervalSince1970
     }
 
     private struct Store {
         var sessions: [String: Record] = [:]
-        var activeId: String?
         var secureCookieOverride: Bool?
-        var pendingCookie: Cookie?
+        var ttl = Session.defaultTtlSeconds
     }
 
     private static let store = Locked(Store())
+    /// This request's session, and the cookie its response sets
+    private static let mine = PerRequest<(activeId: String?, pendingCookie: Cookie?)>((nil, nil))
 
     public static func reset() {
         store.withLock { $0 = Store() }
+        mine.clear()
+    }
+
+    /// How long a session lasts after its last use: 2 hours, unless you say otherwise.
+    public static func configure(ttlSeconds: Int) {
+        store.withLock { $0.ttl = max(1, ttlSeconds) }
+    }
+
+    private static func cookie(_ id: String, _ ttl: Int, secure: Bool) -> Cookie {
+        Cookie(name: cookieName, value: id, path: "/", maxAge: ttl, httpOnly: true, secure: secure, sameSite: "Lax")
     }
 
     public static func configureSecureCookie(_ secure: Bool?) {
@@ -55,10 +68,13 @@ public enum Session {
                 st.sessions = st.sessions.filter { $0.value.expiresAt > now }
             }
             if let sid = incomingId, var rec = st.sessions[sid], rec.expiresAt > now {
-                rec.expiresAt = now + Double(defaultTtlSeconds)
+                rec.expiresAt = now + Double(st.ttl)
+                mine.current.activeId = sid
+                // The browser's cookie goes on with the session, now and then
+                let renew = now - rec.cookieAt > Double(st.ttl) / 12
+                mine.current.pendingCookie = renew ? cookie(sid, st.ttl, secure: secure) : nil
+                if renew { rec.cookieAt = now }
                 st.sessions[sid] = rec
-                st.activeId = sid
-                st.pendingCookie = nil
                 return sid
             }
             let newId = LynCrypto.randomHex(32)
@@ -67,19 +83,11 @@ public enum Session {
                 data: [:],
                 flash: [:],
                 csrfToken: LynCrypto.randomHex(32),
-                expiresAt: now + Double(defaultTtlSeconds)
+                expiresAt: now + Double(st.ttl)
             )
             st.sessions[newId] = rec
-            st.activeId = newId
-            st.pendingCookie = Cookie(
-                name: cookieName,
-                value: newId,
-                path: "/",
-                maxAge: defaultTtlSeconds,
-                httpOnly: true,
-                secure: secure,
-                sameSite: "Lax"
-            )
+            mine.current.activeId = newId
+            mine.current.pendingCookie = cookie(newId, st.ttl, secure: secure)
             return newId
         }
     }
@@ -88,7 +96,7 @@ public enum Session {
         let now = Date().timeIntervalSince1970
         let secure = isSecureCookie()
         return store.withLock { st in
-            if let id = st.activeId, let rec = st.sessions[id], rec.expiresAt > now {
+            if let id = mine.current.activeId, let rec = st.sessions[id], rec.expiresAt > now {
                 return id
             }
             let newId = LynCrypto.randomHex(32)
@@ -97,18 +105,10 @@ public enum Session {
                 data: [:],
                 flash: [:],
                 csrfToken: LynCrypto.randomHex(32),
-                expiresAt: now + Double(defaultTtlSeconds)
+                expiresAt: now + Double(st.ttl)
             )
-            st.activeId = newId
-            st.pendingCookie = Cookie(
-                name: cookieName,
-                value: newId,
-                path: "/",
-                maxAge: defaultTtlSeconds,
-                httpOnly: true,
-                secure: secure,
-                sameSite: "Lax"
-            )
+            mine.current.activeId = newId
+            mine.current.pendingCookie = cookie(newId, st.ttl, secure: secure)
             return newId
         }
     }
@@ -168,18 +168,10 @@ public enum Session {
                 data: oldData,
                 flash: [:],
                 csrfToken: LynCrypto.randomHex(32),
-                expiresAt: now + Double(defaultTtlSeconds)
+                expiresAt: now + Double(st.ttl)
             )
-            st.activeId = newId
-            st.pendingCookie = Cookie(
-                name: cookieName,
-                value: newId,
-                path: "/",
-                maxAge: defaultTtlSeconds,
-                httpOnly: true,
-                secure: secure,
-                sameSite: "Lax"
-            )
+            mine.current.activeId = newId
+            mine.current.pendingCookie = cookie(newId, st.ttl, secure: secure)
             return newId
         }
     }
@@ -188,11 +180,11 @@ public enum Session {
     public static func invalidate(request: Request? = nil) {
         let secure = isSecureCookie(for: request)
         store.withLock { st in
-            if let oldId = st.activeId {
+            if let oldId = mine.current.activeId {
                 st.sessions.removeValue(forKey: oldId)
             }
-            st.activeId = nil
-            st.pendingCookie = Cookie(
+            mine.current.activeId = nil
+            mine.current.pendingCookie = Cookie(
                 name: cookieName,
                 value: "",
                 path: "/",
@@ -206,11 +198,11 @@ public enum Session {
 
     /// Attaches any pending `Set-Cookie` header to an outgoing response.
     public static func applyPendingCookie(to response: Response) -> Response {
-        guard let cookie = store.withLock({ st -> Cookie? in
-            let c = st.pendingCookie
-            st.pendingCookie = nil
+        guard let cookie = { () -> Cookie? in
+            let c = mine.current.pendingCookie
+            mine.current.pendingCookie = nil
             return c
-        }) else {
+        }() else {
             return response
         }
         return response.withCookie(cookie)

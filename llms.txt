@@ -1,20 +1,125 @@
-# Lyn-Swift (.lyns · v0.1.0)
+# Lyn Swift (.lyns · v0.1.0)
 
-> Full-stack reactive web framework in Swift 6 with zero external SwiftPM dependencies and no Node.js required at runtime. Components are Swift functions returning JSX in `.lyns` files. Static components ship 0 bytes of JavaScript; interactive islands hydrate with an embedded minified runtime (`/_lyn/lyn.js`) and tree-shaken `__pe.swift.*` helpers; lowercase Swift functions called from event handlers execute automatically over `POST /_lyn/rpc`.
+> Version: v0.1.0 (preview) · Repository: https://github.com/lynjsx/lyn-swift
+> Full-stack web framework for Swift 6.0+ on macOS 14+ (not Linux), without package dependencies. A `.lyns` file is Swift with markup. A top-level function that starts with a capital and returns `LynNode` is a component; others are plain Swift on the server. The server runs your compiled Swift and sends HTML; event handlers, and everything that depends on state, are translated to JavaScript. A handler that calls a top-level function calls it on the server (`POST /_lyn/rpc`), without `await`.
+
+## Commands
 
 ```bash
-swift build
-swift test
-./bin/lyns new my-app       # presets: default, --minimal, --api, --saas
-./bin/lyns check            # file:line:col compiler & security checks
-./bin/lyns serve --admin    # dev server + SSE HMR + Studio (/_lyn/studio) + Admin (/_lyn/admin)
+export PATH="/path/to/lyn-swift/bin:$PATH"     # clone the repository and run `swift build -c release` in it first
+lyns new my-app && cd my-app                   # --minimal, --api
+lyns check --format=json                       # markup, guards and browser code; exit code 1 on errors. Swift's own type errors only show in a build
+lyns serve --port 8080 --admin                 # builds and runs the app, again on changes; /_lyn/studio, /_lyn/admin
+lyns build                                     # dist/app: one program. Run it with LYN_ENV=production, next to public/ and .env
+lyns compile ui/pages/index.lyns               # the Swift a file becomes
+lyns migrate                                   # database/migrations/*.sql; ./dist/app migrate
+lyns make:crud Post                            # ui/pages/PostManager.lyns: list, search, add, change and delete rows of `posts`
+lyns queue:work                                # the app's jobs, until stopped; lyns schedule:work for its tasks. ./dist/app takes both too
 ```
 
-Key rules when writing `.lyns`:
-- PascalCase `func` = UI Component (`<Name prop={...} />`); lowercase `func` = server function (auto-RPC when called from a handler).
-- Declare `var x = state(...)`, `var y = context("key", ...)`, `var rows = live(...)`, and `let (data, status, error, loading, run, progress) = call(...)` at the top level of a component only.
-- No `async`/`await` inside `.lyns` components or handlers; server RPC calls await automatically.
-- Security annotations work identically on Pages, Layouts, Endpoints, and RPCs via `@Route(...)`, `@Auth`, `@Auth("ability")`, `@Permission("key")`, `@RateLimit(max: 60, decaySeconds: 60)`, `@Middleware("Name")`, `@Service("name")`, and `@Admin(...)` (or `//lyn:*` comment directives).
-- Use `<div permission="key">` or `isAllowed("key")` for Granular RBAC; `permission=` is stripped during SSR and synced to browser hydration via `<meta name="lyn-permissions">`.
-- `srcdoc={...}` and lowercase `on*={...}` on HTML elements are compile errors (H-25); URL attributes (`href`, `src`, `action`, `formaction`, `poster`, `cite`, `xlink:href`, `srcset`) are sanitized identically on server and browser; `Page.redirect()` rejects cross-origin targets unless `external: true` (H-09).
-- Production mode (`LYN_ENV=production|prod` or `APP_ENV=production|prod`): Studio, HMR, debug error pages, and unguarded Admin refuse to boot; signing secrets require >= 32 bytes (`Env.checkSecret`, H-03); session cookies default to `Secure` (H-11).
+`lyn.json`: `{"bootstrap": "app/bootstrap.swift"}`. That file has `func bootstrap(_ app: LynApp) throws`: live channels, jobs, middleware, mail, `app.enableAdmin(...)`. `.swift` files in `ui/` and `app/` are compiled with the app. Everything is one module: no imports between files, unique names. No other Swift packages.
+
+## A page
+
+`ui/pages/index.lyns` is `/`, `ui/pages/blog/[slug].lyns` is `/blog/{slug}`; or put `@Route("/x/{id}")` on a component.
+
+```swift
+// ui/pages/index.lyns
+struct Item: Codable {                                  // browser code reads these fields
+    let id: Int
+    let title: String
+}
+
+func save(title: String) throws -> Item {               // called by a handler, so anyone can call it: check input and user
+    _ = try validate(["title": .string(title)], ["title": "required|max:80"])
+    return Item(id: try db("items").insert(["title": .string(title)]), title: title)
+}
+
+func Index() -> LynNode {                               // the page is the component named like the file, or else the last one
+    Page.title("Home")
+    var title = state("")                               // top of the component only
+    var items: [Item] = state([])                       // a type where the first value doesn't show it
+    var message = state("")
+    let count = items.count                             // derived: computed again in the browser
+
+    var label = "Nothing yet"
+    if count > 0 { label = "\(count) items" }           // `if`, `guard`, `if let` and `?:` follow state
+
+    return (
+        <main>
+            <input value={title} onInput={(e) => title = e.target.value} />
+            <button disabled={title.isEmpty} onClick={() => {
+                do { items.append(try save(title: title)); title = ""; message = "" } catch { message = error.localizedDescription }
+            }}>Save</button>
+            <p>{label} {message}</p>
+            <ul>{items.map { i in <li key={i.id}>{i.title}</li> }}</ul>
+            {count > 9 ? <p>That is a lot.</p> : nil}
+        </main>
+    )
+}
+```
+
+## Rules
+
+- Components take values, not event handlers. `children: LynNode` is what stands between the tags. Share state with `var x = context("key", first)`.
+- `var rows = live(try listRows())` shows a function's rows and follows the tables it reads, if the bootstrap file opens the channel: `Live.channel("rows") { user, _ in user != nil }`. `let (data, status, error, loading, run, progress) = call(search(q: q), lazy: true)`, or a URL with `method:`, `body:`, `headers:`; `data` is a `LynValue`.
+- A server function can't be called where state decides (`if open { x = load() }`): call it in a `let` above the first condition on state, or in a handler. A local that browser code reads can't be changed in a loop, `switch` or `do`.
+- No `async`/`await` in `.lyns` files.
+- A condition without state is decided by the server, and data that only its other branch reads isn't sent. Still in the page: the code and literals of every branch and handler, and the fields that browser code reads (all of a value it uses as a whole, or that is in a `context()`).
+- Every parameter of a page can be set from the URL: never decide access by one. Ask `Auth.user()`, `isAllowed("key")` or use a guard.
+- A trap (`xs[i]` out of range, `!` on `nil`, overflow) stops the whole server. Use `guard` and `throw RpcError("No such item", status: 404)`.
+- `permission="key"` on an element or component hides it; it doesn't protect the function behind it.
+
+## Swift in the browser
+
+Handlers and state-dependent code have a part of Swift, with Swift's answers (Ints divide as Ints, `Int("5")` is an Optional). Anything else is a compile error.
+
+- Types: Int (to 2^53), Double, String, Bool, Optional, arrays, dictionaries with String keys, fields of your `Codable` structs, `LynValue`. Creating a struct, its methods, `Date`, `Set`, tuples and enums are server only.
+- Closures are `let`s and a value: `{ x in x.name }`, `$0`, `\.name`, `{ x in let y = x.n * 2; return "\(y)" }`. Arrays have map, compactMap, flatMap, filter, reduce, sorted, reversed, contains, first(where:), firstIndex, allSatisfy, joined, enumerated().map, prefix, suffix, min, max. Dictionaries: `d.keys.sorted().map { ... }`.
+- Statements in handlers: let/var, if, guard, for-in (no `where`, `break`, `continue`), do/catch (`error.localizedDescription`, `error.status`, `error.data`), `=`, `+=`, append, insert, remove, removeAll, toggle. No `while`, `switch`. A component's functions can call those above them.
+- Functions: max, min, abs, floor, ceil, round, sqrt, pow, clamp, sum, formatNumber, String(format:), Int(), Double(), String(), encodeURIComponent, isAllowed, zIndex, navigate(url, shallow:, replace:, title:, reload:), confirm, alert, prompt, print.
+- `window`, `document`, `localStorage`, `location`, `navigator` work; convert what they give: `String(localStorage.getItem("a") ?? "")`. Closures for browser functions are Swift's, not arrows: `window.setTimeout({ save() }, 300)`, `document.addEventListener("keydown", { e in … })`.
+
+## Server
+
+- Guards on pages, layouts, endpoints and functions that handlers call: `@Auth`, `@Auth("ability")`, `@Permission("key")`, `@RateLimit(max: 60, decaySeconds: 60, by: "ip")`, `@Middleware("Name")` (registered with `Attributes.registerMiddleware`). On other components only `@Auth` and `@Permission`, which hide them. Values are literals. A guard that would never run is a compile error; calls from your own server code aren't guarded.
+- Endpoints: `@Route("POST", "/api/items/{id}")` on a function with a small first letter. Parameters come from the path, query, JSON body or form, by name and type; `req: Request` is the request, and forms need it. Return a `Codable` value, `String`, markup or `Response`.
+- Errors: `RpcError(message, status:, data:)`; `validate(data, rules)` throws a 422. Other errors are logged to standard error (`ErrorLog.use { error, place in }`), and visitors see no details.
+- Data: `db("notes").where("id", 5).first()`, `.insert([...])` returns the id, rows are `[String: LynValue]`, `LynJson.decode(.object(row), as: Note.self)` (a Bool column reads as 0 or 1). `Db.transaction { }`, `ModelRepo(ModelSchema(table:, fillable:))`, `Schema.create`. The default database is `DB_DSN` or `sqlite:database/app.sqlite`.
+- Also: `Session`, `Cache.remember`, `Storage.disk()`, `req.files["file"]`, `Mailer.send(MailMessage()...)`, `Csv.parse`, `Csv.line`, `Queue.register`/`Queue.dispatch`/`jobProgress`, `Schedule.call(...).cron(...)`, `Outbound.request`.
+- Production: `LYN_ENV=production` (or `APP_ENV`; the environment wins over `.env`), `APP_KEY` of 32 bytes or more, and behind a web server `LYN_TRUSTED_PROXIES=127.0.0.1`, or calls over HTTPS are refused.
+
+## Admin console (`/_lyn/admin`) and Permission Objects
+
+- Turn it on with `--admin`, or `try app.enableAdmin(AdminPanelConfig(title:, ability:, guard:, authenticate:, requireLogin:, autoDiscover:, allowedHosts:))`. In production it needs `ability`, `guard`, `authenticate` or `LYN_ADMIN_PASSWORD`/`LYN_ADMIN_PASSWORD_HASH`.
+- Items: `Admin.register("orders.list", group: "Orders", type: .table, title: "Orders", params: [RpcParamSpec("q", type: .string)]) { args, request in ... }` returns a `LynValue`. Types: `.table`, `.stats`, `.chart`, `.log`, `.detail`, `.form`, `.import`, `.action`, `.custom`. Functions with `@Admin(group:, type:, title:, ...)` are items too.
+- Permission Objects are the permission keys the app knows: from `permission="orders.delete"` in markup, `@Permission("orders.view")`, `isAllowed("orders.edit")` (alias `is_allowed`) and `Permissions.define(key, label:, category:)`. Roles hold keys (`orders.*`, `*`), groups hold roles and users; manage them in the console, or with `Permissions.createRole`, `createUserGroup` and `assignRoleToUser`.
+- Endpoints under `/api/admin/` are listed too, and stay open to everyone without a guard of their own.
+
+## Guides
+
+- [Getting Started](docs/getting-started.md): install, first page, layout of a project, `lyn.json`, `.env`
+- [Snippets](docs/snippets.md): short recipes
+- [Command Line](docs/cli.md): every `lyns` command, CI
+- [Components](docs/components.md): markup, props, state, `if`, events, server functions, `call()`
+- [Pages](docs/pages.md): URLs, parameters, titles, layouts, navigation
+- [Shared Context](docs/context.md): `context()`, who may read a key, layers
+- [Swift in the Browser](docs/browser-stdlib.md): what is translated, and what to write instead of the rest
+- [UI Components](docs/ui-components.md): a table, pages of a list, a page over a table, bundles
+- [JSON Endpoints and Validation](docs/endpoints.md)
+- [Database](docs/database.md): queries, transactions, migrations, models
+- [Cache](docs/cache.md)
+- [Uploads and Storage](docs/uploads-and-storage.md)
+- [Mail](docs/mail.md)
+- [Auth, Permissions and Middleware](docs/auth-and-middleware.md): guards, gates, sessions, tokens, OAuth
+- [Admin Console](docs/admin.md)
+- [Security](docs/security.md)
+- [Live Updates](docs/live.md)
+- [Jobs and Schedules](docs/queue-and-schedule.md)
+- [Microservices](docs/microservices.md)
+- [Hot Reloading](docs/hot-reloading.md)
+- [Lyn Studio](docs/studio.md)
+- [Editors](docs/editors.md)
+- [Testing](docs/testing.md)
+- [Building and Deploying](docs/building-and-deploying.md)
+- [Limits](docs/limits.md): what it doesn't do

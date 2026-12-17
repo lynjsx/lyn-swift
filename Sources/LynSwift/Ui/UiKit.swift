@@ -85,7 +85,7 @@ public func z_index_next(_ layer: String = "modal") -> Int { ZIndex.next(layer) 
 public func zIndexCurrent(_ layer: String = "modal") -> Int { ZIndex.current(layer) }
 public func zIndexRelease(_ layer: String, value: Int) -> Bool { ZIndex.release(layer, value: value) }
 
-// MARK: - Built-in UIKit (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`) & Portable `.lyn-ui.json` Bundles
+// MARK: - Built-in UIKit (`DataTable`, `Pagination`, `VirtualList`) & Portable `.lyn-ui.json` Bundles
 
 public struct UiComponentSpec: Sendable {
     public let name: String
@@ -101,27 +101,21 @@ public enum UiKit {
         [
             UiComponentSpec(
                 name: "DataTable",
-                description: "Reactive searchable, sortable, multi-select, paginated data table in pure .lyns.",
+                description: "Rows with a search box, columns to sort by and pages, in the browser.",
                 tags: ["table", "search", "sort", "pagination"],
                 source: dataTableSource
             ),
             UiComponentSpec(
                 name: "Pagination",
-                description: "Zero-JS SPA-ready pagination navigation bar with windowing and aria-current.",
+                description: "Links to the pages of a list, without JavaScript.",
                 tags: ["pagination", "navigation", "static"],
                 source: paginationSource
             ),
             UiComponentSpec(
                 name: "VirtualList",
-                description: "60fps windowed virtual scroller for 10,000+ rows with live filtering.",
+                description: "A long list that scrolls, with a search box: only the lines in view are in the page.",
                 tags: ["virtual", "list", "performance"],
                 source: virtualListSource
-            ),
-            UiComponentSpec(
-                name: "CrudPanel",
-                description: "Self-contained reactive CRUD table with search, inline form validation, and pagination.",
-                tags: ["crud", "form", "admin"],
-                source: crudPanelSource
             )
         ]
     }
@@ -132,6 +126,7 @@ public enum UiKit {
 
     @discardableResult
     public static func add(_ name: String, toProjectDir projectDir: String, force: Bool = false) throws -> String {
+        if name.lowercased() == "crudpanel" { throw LynFrameworkError("There is no CrudPanel: `lyns make:crud <Model>` writes a page for a table") }
         guard let spec = get(name) else {
             throw LynFrameworkError("Unknown UIKit component '\(name)'. Available: \(catalog().map(\.name).joined(separator: ", "))")
         }
@@ -193,188 +188,373 @@ public enum UiKit {
         return dest
     }
 
+    /// A page to find, add, change and delete the rows of a model's table, as a `.lyns` file in `ui/pages`.
+    /// - fields: what the form asks for, as (name, type), where the type may end with `:nullable`. Empty: the table's
+    ///   columns, from the default database.
     @discardableResult
     public static func generateCrud(
         model: String,
-        fields: [(name: String, type: String)],
+        fields: [(name: String, type: String)] = [],
         projectDir: String,
-        useVirtualList: Bool = false,
-        requireAuth: Bool = false,
+        isPublic: Bool = false,
         force: Bool = false
     ) throws -> String {
-        let safeModel = model.replacingOccurrences(of: "[^A-Za-z0-9_]", with: "", options: .regularExpression)
-        guard !safeModel.isEmpty else { throw LynFrameworkError("Invalid model name") }
-        let lower = safeModel.lowercased()
-        let table = lower.hasSuffix("s") ? lower : "\(lower)s"
-        let authAttr = requireAuth ? "@Auth\n" : ""
-        let fieldsList = fields.isEmpty ? [("name", "String"), ("status", "String")] : fields
-        let colsHeader = fieldsList.map { "<th>\($0.name.capitalized)</th>" }.joined(separator: "")
+        let letters = model.split { !$0.isASCII || !($0.isLetter || $0.isNumber) }.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        guard letters.first?.isLetter ?? false else { throw LynFrameworkError("'\(model)' isn't a model's name: Post, or a table's: blog_posts") }
+        // Post and posts are the table posts; blog_posts stays what it is
+        let tables = Db.isConnected() ? try Db.connection().tables() : []
+        let snake = model.contains("_") ? model.lowercased() : letters.replacingOccurrences(of: "([a-z0-9])([A-Z])", with: "$1_$2", options: .regularExpression).lowercased()
+        let table = tables.first { $0.lowercased() == snake } ?? (snake.hasSuffix("s") ? snake : snake.hasSuffix("y") ? snake.dropLast() + "ies" : snake + "s")
+        let name = letters.hasSuffix("ies") ? letters.dropLast(3) + "y" : letters.hasSuffix("s") && !letters.hasSuffix("ss") ? String(letters.dropLast()) : letters
+        let plural = name.hasSuffix("y") ? name.dropLast() + "ies" : name.hasSuffix("s") ? name + "es" : name + "s"
 
+        let columns = tables.contains(table) ? try Db.connection().columns(of: table) : []
+        var all: [CrudField] = []
+        var stamps: [String] = [], hidden: [String] = []
+        if fields.isEmpty {
+            guard !columns.isEmpty else {
+                throw LynFrameworkError("There is no table '\(table)' to read the columns of\(tables.isEmpty ? "" : " (there is \(tables.joined(separator: ", ")))"). Run the migration that makes it first")
+            }
+            func flag(_ c: [String: LynValue], _ key: String) -> Bool { (c[key]?.intValue ?? 0) != 0 }
+            for c in columns {
+                let column = c["name"]?.stringValue ?? "", type = (c["type"]?.stringValue ?? "").lowercased()
+                let needed = flag(c, "notnull") && (c["dflt_value"] ?? .null).isNull
+                if flag(c, "pk") { continue }
+                if ["created_at", "updated_at", "deleted_at"].contains(column) {
+                    if column == "updated_at" || needed { stamps.append("        clean[\"\(column)\"] = \(type.contains("int") ? ".int(Int64(Date().timeIntervalSince1970))" : ".string(ISO8601DateFormatter().string(from: Date()))")") }
+                } else if column.lowercased().contains(/password|secret|token|hash/) { hidden.append(column) } else { all.append(CrudField(column, type, needed: flag(c, "notnull"))) }
+            }
+            guard columns.contains(where: { $0["name"]?.stringValue == "id" }) else { throw LynFrameworkError("The table '\(table)' has no column 'id', which the page finds its rows by") }
+        } else {
+            for f in fields {
+                guard f.name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else { throw LynFrameworkError("'\(f.name)' isn't a column's name") }
+                all.append(CrudField(f.name, f.type.lowercased(), needed: !f.type.lowercased().hasSuffix("nullable")))
+            }
+        }
+        guard !all.isEmpty else { throw LynFrameworkError("The table '\(table)' has no columns to edit") }
+
+        func lines(_ fields: [CrudField], _ indent: Int, _ line: (CrudField) -> String) -> String {
+            fields.map(line).joined(separator: "\n" + String(repeating: " ", count: indent))
+        }
+        let auth = isPublic ? "" : "@Auth\n"
+        let texts = all.filter { $0.kind == .text || $0.kind == .long }
+        let rules = lowerFirst(name) + "Rules"
+        let search = texts.isEmpty ? "db(\"\(table)\").where(\"id\", search)" : texts.enumerated().map { "\($0.offset == 0 ? "query.where" : ".orWhere")(\"\($0.element.name)\", \"LIKE\", \"%\\(search)%\")" }.joined()
         let source = """
+        import Foundation
         import LynSwift
 
-        \(authAttr)@RateLimit(max: 60, decaySeconds: 60)
-        func list_\(table)() throws -> LynValue {
-            return .array(try Db.table("\(table)").orderBy("id", "DESC").get().map { .object($0) })
+        // Made by `lyns make:crud \(name)`. It is yours now: change it as you like.
+        // \(isPublic ? "Everyone can change the rows: put @Auth or @Permission on the functions and the page before others can reach it." : "@Auth lets in whoever is signed in. For fewer people, put @Permission(\"\(table).edit\") in its place.")\(hidden.isEmpty ? "" : "\n// Left out: \(hidden.joined(separator: ", "))")
+
+        private let \(rules): [String: String] = [
+            \(lines(all, 4) { "\"\($0.name)\": \"\($0.rules)\"\($0.name == all.last?.name ? "" : ",")" })
+        ]
+
+        struct \(name)Page: Codable {
+            var rows: [[String: LynValue]] = []
+            var total: Int = 0
+            var page: Int = 1
+            var last: Int = 1
         }
 
-        \(authAttr)@RateLimit(max: 30, decaySeconds: 60)
-        func save_\(lower)(name: String) throws -> LynValue {
-            _ = try validate(["name": .string(name)], ["name": "required|string|min:2"])
-            let id = try Db.table("\(table)").insert(["name": .string(name)])
-            return .object(["id": .int(Int64(id)), "name": .string(name)])
+        \(auth)func list\(plural)(search: String, page: Int) throws -> \(name)Page {
+            let query = try db("\(table)").select(\((["id"] + all.map(\.name)).map { "\"\($0)\"" }.joined(separator: ", ")))
+            if !search.isEmpty { \(texts.isEmpty ? "query.where(\"id\", search)" : search) }
+            let found = try query.orderBy("id", "DESC").paginate(page: page, perPage: 20)
+            return try LynJson.decode(["rows": found["data"] ?? [], "total": found["total"] ?? 0, "page": found["page"] ?? 1, "last": found["lastPage"] ?? 1])
         }
 
-        \(authAttr)@RateLimit(max: 30, decaySeconds: 60)
-        func delete_\(lower)(id: Int) throws -> Bool {
-            _ = try Db.table("\(table)").where("id", "=", .int(Int64(id))).delete()
-            return true
+        /// With id 0 it adds a row.
+        \(auth)func save\(name)(id: Int, fields: [String: String]) throws -> Int {
+            var given: [String: LynValue] = [:]
+            for name in \(rules).keys { given[name] = fields[name].flatMap { $0.isEmpty ? nil : .string($0) } ?? .null }
+            \(stamps.isEmpty ? "let" : "var") clean = try validate(given, \(rules))
+        \(stamps.filter { $0.contains("updated_at") }.map { $0.dropFirst(4) + "\n" }.joined())    if id > 0 {
+                guard try db("\(table)").where("id", id).update(clean) > 0 else { throw RpcError("This row is gone", status: 404) }
+                return id
+            }
+        \(stamps.filter { !$0.contains("updated_at") }.map { $0.dropFirst(4) + "\n" }.joined())    return try db("\(table)").insert(clean)
         }
 
-        \(authAttr)@Route("/\(table)")
-        func \(safeModel)Manager() -> LynNode {
-            Page.title("\(safeModel) Manager")
+        \(auth)func delete\(name)(id: Int) throws {
+            try db("\(table)").where("id", id).delete()
+        }
+
+        @Route("/\(table.replacingOccurrences(of: "_", with: "-"))")
+        \(auth)func \(name)Manager() -> LynNode {
+            Page.title("\(CrudField.label(table))")
+            var list = state(try list\(plural)(search: "", page: 1))
             var search = state("")
-            var draftName = state("")
-            var status = state("")
+            var editing = state(-1) // 0: a new one
+            var draft: [String: String] = state([:])
+            var problem = state("")
+
+            func load(_ page: Int) {
+                do { list = try list\(plural)(search: search, page: page); problem = "" } catch { problem = error.localizedDescription }
+            }
+            func add() {
+                draft = [\(all.filter { $0.kind == .flag }.map { "\"\($0.name)\": \"0\"" }.joined(separator: ", ").nilIfEmpty ?? ":")]
+                editing = 0
+                problem = ""
+            }
+            func edit(_ row: [String: LynValue]) {
+                draft = [
+                    \(lines(all, 12) { "\"\($0.name)\": row[\"\($0.name)\"]?.coercedString ?? \"\"\($0.name == all.last?.name ? "" : ",")" })
+                ]
+                editing = row["id"]?.intValue ?? 0
+                problem = ""
+            }
+            func save(_ e: Event) {
+                e.preventDefault()
+                do {
+                    _ = try save\(name)(id: editing, fields: draft)
+                    editing = -1
+                    list = try list\(plural)(search: search, page: list.page)
+                    problem = ""
+                } catch { problem = error.localizedDescription }
+            }
+            func remove(_ id: Int) {
+                guard confirm("Delete this row?") else { return }
+                do {
+                    try delete\(name)(id: id)
+                    list = try list\(plural)(search: search, page: list.page)
+                    problem = ""
+                } catch { problem = error.localizedDescription }
+            }
+
             return (
-                <section class="crud-page">
-                    <header class="crud-header">
-                        <h1>\(safeModel) Manager\(useVirtualList ? " (VirtualList)" : "")</h1>
-                        <input value={search} placeholder="Search \(table)..." onInput={(e) => search = e.target.value} />
+                <main class="crud">
+                    <header>
+                        <h1>\(CrudField.label(table))</h1>
+                        <form onSubmit={(e) => { e.preventDefault(); load(1) }}>
+                            <input type="search" aria-label="Search" placeholder="Search" value={search} onInput={(e) => search = e.target.value} />
+                            <button>Search</button>
+                        </form>
+                        <button type="button" onClick={add}>New</button>
                     </header>
-                    <div class="crud-form">
-                        <input value={draftName} placeholder="New \(lower) name..." onInput={(e) => draftName = e.target.value} />
-                        <button onClick={() => status = save_\(lower)(draftName)}>Add \(safeModel)</button>
-                    </div>
-                    <p>{status}</p>
-                    <table class="crud-table">
-                        <thead><tr>\(colsHeader)</tr></thead>
-                        <tbody><tr><td>Filter: {search}</td></tr></tbody>
+                    {!problem.isEmpty ? <p role="alert">{problem}</p> : nil}
+                    {editing >= 0 ? (
+                        <form class="crud-form" onSubmit={save}>
+                            \(lines(all, 20) { $0.input })
+                            <button>Save</button>
+                            <button type="button" onClick={() => editing = -1}>Cancel</button>
+                        </form>
+                    ) : nil}
+                    <table>
+                        <thead><tr><th>Id</th>\(all.filter { $0.kind != .long }.map { "<th>\($0.label)</th>" }.joined())<th></th></tr></thead>
+                        <tbody>
+                            {list.rows.map { row in
+                                <tr key={row["id"]?.intValue ?? 0}>
+                                    <td>{row["id"]}</td>
+                                    \(lines(all.filter { $0.kind != .long }, 28) { "<td>{\($0.kind == .flag ? "[\"1\", \"true\"].contains(row[\"\($0.name)\"]?.coercedString ?? \"\") ? \"Yes\" : \"No\"" : "row[\"\($0.name)\"]")}</td>" })
+                                    <td>
+                                        <button type="button" onClick={() => edit(row)}>Edit</button>
+                                        <button type="button" onClick={() => remove(row["id"]?.intValue ?? 0)}>Delete</button>
+                                    </td>
+                                </tr>
+                            }}
+                        </tbody>
                     </table>
-                </section>
+                    <footer>
+                        <button type="button" disabled={list.page <= 1} onClick={() => load(list.page - 1)}>Back</button>
+                        <span>Page {list.page} of {list.last}, {list.total} rows</span>
+                        <button type="button" disabled={list.page >= list.last} onClick={() => load(list.page + 1)}>Next</button>
+                    </footer>
+                </main>
             )
         }
+
         """
 
         let pagesDir = (projectDir as NSString).appendingPathComponent("ui/pages")
-        try FileManager.default.createDirectory(atPath: pagesDir, withIntermediateDirectories: true)
-        let dest = (pagesDir as NSString).appendingPathComponent("\(safeModel)Manager.lyns")
+        let dest = (pagesDir as NSString).appendingPathComponent("\(name)Manager.lyns")
         if FileManager.default.fileExists(atPath: dest) && !force {
             throw LynFrameworkError("CRUD page already exists at \(dest) (pass --force to overwrite)")
         }
         _ = try FileCompiler.compile(source: source, filePath: dest)
+        try FileManager.default.createDirectory(atPath: pagesDir, withIntermediateDirectories: true)
         try source.write(toFile: dest, atomically: true, encoding: .utf8)
         return dest
     }
 
-    public static let dataTableSource = """
+    private static func lowerFirst(_ s: String) -> String { s.prefix(1).lowercased() + s.dropFirst() }
+
+    /// `title,price:float,notes:text:nullable`
+    static func crudFields(_ text: String) -> [(name: String, type: String)] {
+        text.split(separator: ",").map { piece in
+            let parts = piece.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            return (parts.first ?? "", parts.count > 1 ? parts[1] : "string")
+        }
+    }
+
+    /// A column in the page that make:crud writes.
+    private struct CrudField {
+        enum Kind { case text, long, whole, number, flag, date }
+        let name: String
+        let kind: Kind
+        let needed: Bool
+        let length: String?
+
+        init(_ name: String, _ type: String, needed: Bool) {
+            self.name = name
+            self.needed = needed
+            let n = name.lowercased()
+            length = type.firstMatch(of: /char\((\d+)\)/).map { String($0.1) }
+            if type.contains("bool") || type.hasPrefix("tinyint(1)") || n.hasPrefix("is_") || n.hasPrefix("has_") { kind = .flag }
+            else if type.contains("int") { kind = .whole }
+            else if type.contains(/real|floa|doub|num|dec/) { kind = .number }
+            else if type == "date" || type == "date:nullable" || n.hasSuffix("_date") || n.hasSuffix("_on") { kind = .date }
+            else if length == nil, n.contains(/body|note|descr|content|text|comment|bio|address/) { kind = .long } else { kind = .text }
+        }
+
+        static func label(_ name: String) -> String {
+            let words = name.replacingOccurrences(of: "_", with: " ")
+            return words.prefix(1).uppercased() + words.dropFirst()
+        }
+        var label: String { Self.label(name) }
+        var rules: String {
+            let first = needed ? "required" : "nullable"
+            switch kind {
+            case .text: return "\(first)|max:\(length ?? "255")"
+            case .long: return "\(first)|max:\(length ?? "20000")"
+            case .whole: return first + "|integer"
+            case .number: return first + "|numeric"
+            case .flag: return first + "|boolean"
+            case .date: return first + "|date"
+            }
+        }
+        var input: String {
+            let value = "value={draft[\"\(name)\"] ?? \"\"} onInput={(e) => draft[\"\(name)\"] = e.target.value}\(needed ? " required" : "")"
+            switch kind {
+            case .flag: return "<label><input type=\"checkbox\" checked={draft[\"\(name)\"] == \"1\" || draft[\"\(name)\"] == \"true\"} onChange={(e) => draft[\"\(name)\"] = e.target.checked ? \"1\" : \"0\"} /> \(label)</label>"
+            case .long: return "<label>\(label) <textarea \(value)></textarea></label>"
+            case .whole: return "<label>\(label) <input type=\"number\" step=\"1\" \(value) /></label>"
+            case .number: return "<label>\(label) <input type=\"number\" step=\"any\" \(value) /></label>"
+            case .date: return "<label>\(label) <input type=\"date\" \(value) /></label>"
+            case .text: return "<label>\(label) <input \(value) /></label>"
+            }
+        }
+    }
+
+    public static let dataTableSource = #"""
     import LynSwift
 
-    func DataTable(title: String = "Records", perPage: Int = 15, searchPlaceholder: String = "Search...") -> LynNode {
+    /// Rows with a search box, columns to sort by and pages, all in the browser. The page gets only the columns named here.
+    ///
+    ///     <DataTable rows={try db("users").get()} columns={["name", "email"]} />
+    func DataTable(rows: [[String: LynValue]], columns: [String], title: String = "", perPage: Int = 15) -> LynNode {
+        let cells: [[String]] = rows.map { row in columns.map { row[$0]?.coercedString ?? "" } }
+        let heads: [String] = columns.map { $0.replacingOccurrences(of: "_", with: " ").capitalized }
+
         var search = state("")
-        var sortDir = state("ASC")
+        var sort = state(-1)
+        var up = state(true)
         var page = state(1)
-        var pageSize = state(perPage)
+
+        let needle = search.lowercased()
+        let found = cells.filter { row in needle.isEmpty || row.contains { $0.lowercased().contains(needle) } }
+        let sorted = sort < 0 ? found : found.sorted { a, b in
+            let x = up ? a[sort] : b[sort]
+            let y = up ? b[sort] : a[sort]
+            return Double(x) != nil && Double(y) != nil ? (Double(x) ?? 0) < (Double(y) ?? 0) : x.lowercased() < y.lowercased()
+        }
+        let last = max(1, (sorted.count + perPage - 1) / perPage)
+        let at = min(page, last)
+
+        func by(_ column: Int) {
+            up = sort == column ? !up : true
+            sort = column
+            page = 1
+        }
+
         return (
-            <section class="lyn-datatable">
-                <header class="lyn-dt-bar">
-                    <h3>{title}</h3>
-                    <input value={search} placeholder={searchPlaceholder} onInput={(e) => { search = e.target.value; page = 1; }} />
-                    <button onClick={() => sortDir = sortDir == "ASC" ? "DESC" : "ASC"}>Sort {sortDir}</button>
+            <section class="lyn-table">
+                <header>
+                    {title.isEmpty ? nil : <h3>{title}</h3>}
+                    <input type="search" aria-label="Search" placeholder="Search" value={search} onInput={(e) => { search = e.target.value; page = 1 }} />
                 </header>
-                <p class="lyn-dt-meta">Page {page} · {pageSize} per page · Filter: {search}</p>
-                <div class="lyn-dt-pager">
-                    <button onClick={() => page = max(1, page - 1)}>Prev</button>
-                    <button onClick={() => page = page + 1}>Next</button>
-                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            {heads.enumerated().map { i, head in
+                                <th aria-sort={sort == i ? (up ? "ascending" : "descending") : "none"}>
+                                    <button type="button" onClick={() => by(i)}>{head} {sort == i ? (up ? "↑" : "↓") : ""}</button>
+                                </th>
+                            }}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {sorted.dropFirst((at - 1) * perPage).prefix(perPage).map { row in <tr>{row.map { cell in <td>{cell}</td> }}</tr> }}
+                    </tbody>
+                </table>
+                <footer>
+                    <button type="button" disabled={at <= 1} onClick={() => page = at - 1}>Back</button>
+                    <span>{sorted.isEmpty ? "Nothing found" : "Page \(at) of \(last), \(sorted.count) rows"}</span>
+                    <button type="button" disabled={at >= last} onClick={() => page = at + 1}>Next</button>
+                </footer>
             </section>
         )
     }
-    """
+    """#
 
-    public static let paginationSource = """
+    public static let paginationSource = #"""
     import LynSwift
 
-    func Pagination(page: Int = 1, lastPage: Int = 1, total: Int = 0, baseUrl: String = "?page=") -> LynNode {
+    /// Links to the pages of a list, without JavaScript. The number comes at the end of `url`.
+    ///
+    ///     <Pagination page={page} last={12} url="/users?page=" />
+    func Pagination(page: Int, last: Int, url: String = "?page=") -> LynNode {
+        let last = max(1, last)
+        let page = min(max(1, page), last) // it may come from the URL
+        let from = max(1, min(page - 2, last - 4))
+        let shown = Array(from...min(last, from + 4))
         return (
-            <nav class="lyn-pagination" aria-label="Pagination">
-                <span>Page {page} of {lastPage} ({total} total)</span>
-                <a href={baseUrl} aria-current="page">Page {page}</a>
+            <nav class="lyn-pages" aria-label="Pages">
+                {page > 1 ? <a href={"\(url)\(page - 1)"} rel="prev">Back</a> : nil}
+                {from > 1 ? <a href={"\(url)1"}>1</a> : nil}
+                {from > 2 ? <span>…</span> : nil}
+                {shown.map { n in <a href={"\(url)\(n)"} aria-current={n == page ? "page" : nil}>{n}</a> }}
+                {from + 4 < last - 1 ? <span>…</span> : nil}
+                {from + 4 < last ? <a href={"\(url)\(last)"}>{last}</a> : nil}
+                {page < last ? <a href={"\(url)\(page + 1)"} rel="next">Next</a> : nil}
             </nav>
         )
     }
-    """
+    """#
 
-    public static let virtualListSource = """
+    public static let virtualListSource = #"""
     import LynSwift
 
-    func VirtualList(rowHeight: Int = 40, height: Int = 460, searchPlaceholder: String = "Filter rows...") -> LynNode {
-        var top = state(0)
+    /// A long list that scrolls: of its lines only those in view are in the page. Each is `rowHeight` pixels high.
+    ///
+    ///     <VirtualList lines={names} />
+    func VirtualList(lines: [String], rowHeight: Int = 32, height: Int = 480) -> LynNode {
         var search = state("")
-        var picked = state(-1)
+        var top = state(0)
+
+        let needle = search.lowercased()
+        let found = lines.filter { needle.isEmpty || $0.lowercased().contains(needle) }
+        let first = max(0, min(top / rowHeight, found.count) - 5)
+        let shown = found.dropFirst(first).prefix(height / rowHeight + 10)
+
         return (
-            <section class="lyn-virtuallist">
-                <input value={search} placeholder={searchPlaceholder} onInput={(e) => { search = e.target.value; top = 0; }} />
-                <div class="lyn-vl-viewport" onScroll={(e) => top = floor(e.target.scrollTop / max(1, rowHeight))}>
-                    <p>Window offset {top} · Selected {picked} · Query {search}</p>
+            <section class="lyn-list">
+                <header>
+                    <input type="search" aria-label="Search" placeholder="Search" value={search} onInput={(e) => { search = e.target.value; top = 0 }} />
+                    <span>{found.count} of {lines.count}</span>
+                </header>
+                <div style={"height:\(height)px;overflow-y:auto"} onScroll={(e) => top = Int(e.target.scrollTop)}>
+                    <ul style={"height:\(found.count * rowHeight - first * rowHeight)px;margin:0;padding:\(first * rowHeight)px 0 0;list-style:none;overflow:hidden"}>
+                        {shown.map { line in <li style={"height:\(rowHeight)px;line-height:\(rowHeight)px;overflow:hidden;white-space:nowrap"}>{line}</li> }}
+                    </ul>
                 </div>
             </section>
         )
     }
-    """
-
-    public static let crudPanelSource = """
-    import LynSwift
-
-    func CrudPanel(title: String = "Items", perPage: Int = 10) -> LynNode {
-        var search = state("")
-        var page = state(1)
-        var showForm = state(false)
-        var draft = state("")
-        var error = state("")
-        return (
-            <section class="lyn-crudpanel">
-                <header>
-                    <h3>{title}</h3>
-                    <input value={search} placeholder="Search..." onInput={(e) => { search = e.target.value; page = 1; }} />
-                    <button onClick={() => showForm = !showForm}>+ New</button>
-                </header>
-                {showForm ? <div class="lyn-crud-form"><input value={draft} onInput={(e) => draft = e.target.value} /><p>{error}</p></div> : nil}
-                <p>Page {page} · {perPage}/page · Filter: {search}</p>
-            </section>
-        )
-    }
-    """
+    """#
 }
 
-public enum RemoteRegistry {
-    public static let defaultRepo = "lyn-framework/components"
-    public static let defaultBranch = "main"
-
-    public static func fetchCatalog(repo: String = defaultRepo, branch: String = defaultBranch) throws -> LynValue {
-        let url = "https://raw.githubusercontent.com/\(repo)/\(branch)/registry.json"
-        let res = try Outbound.request(method: "GET", url: url, headers: ["Accept": "application/json", "User-Agent": "Lyn-Swift"], timeout: 10)
-        guard (200...299).contains(res.status) else {
-            throw LynFrameworkError("Failed to fetch remote component catalog (\(res.status))")
-        }
-        return try LynValue.parseJSON(res.body)
-    }
-
-    public static func recordLockfile(projectDir: String, component: String, sha256: String, repo: String, commit: String) throws {
-        let lockPath = (projectDir as NSString).appendingPathComponent("lyn-ui.lock.json")
-        var entries = OrderedMap()
-        if let data = try? Data(contentsOf: URL(fileURLWithPath: lockPath)),
-           let existing = try? LynValue.parseJSON(data),
-           let compObj = existing["components"]?.objectValue {
-            entries = compObj
-        }
-        entries[component] = .object([
-            ("repo", .string(repo)),
-            ("commit", .string(commit)),
-            ("sha256", .string(sha256))
-        ])
-        let lock = LynValue.object([("lockfileVersion", .int(1)), ("components", .object(entries))])
-        try lock.toJSONString(pretty: true).write(toFile: lockPath, atomically: true, encoding: .utf8)
-    }
+extension String {
+    fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
 }

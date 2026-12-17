@@ -1,0 +1,136 @@
+import LynSwift
+
+@Route("/store")
+func CoopMart() -> LynNode {
+    let me = try viewer()
+    var data = live(loadStore())
+    var flash = state("")
+    var problem = state("")
+    var tab = state("catalog")
+    var category = state("All")
+    var search = state("")
+    var cart: [String: Int] = state([:]) // how many, by the product's id
+    var payment = state("savings_deduct")
+    var delivery = state("pickup")
+    Page.title("Online Store — BayaniCoop")
+
+    let categories = ["All"] + data.products.map { $0.category }.reduce([]) { all, c in all.contains(c) ? all : all + [c] }
+    let needle = search.lowercased()
+    let shown = data.products.filter { p in (category == "All" || p.category == category) && (needle.isEmpty || "\(p.name) \(p.sku)".lowercased().contains(needle)) }
+    let inCart = data.products.filter { (cart["\($0.id)"] ?? 0) > 0 }
+    let count = inCart.reduce(0) { $0 + (cart["\($1.id)"] ?? 0) }
+    let total = inCart.reduce(0.0) { $0 + $1.memberPrice * Double(cart["\($1.id)"] ?? 0) }
+
+    func done(message: String) {
+        data = try loadStore()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func order() {
+        do {
+            _ = try submitStoreOrder(cart, payment, delivery)
+            cart = [:]
+            done("Order placed!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func mark(id: Int, status: String) {
+        do {
+            _ = try submitStoreOrderStatus(id, status)
+            done(status == "completed" ? "Order completed!" : "Marked ready for release")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            <div class="tabs">
+                <button type="button" class={tab == "catalog" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "catalog"}>Catalog &amp; Cart ({count})</button>
+                <button type="button" class={tab == "orders" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "orders"}>My Orders ({data.mine.count})</button>
+                {me.isStaff ? <button type="button" class={tab == "fulfill" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "fulfill"}>Staff Fulfillment ({data.all.count})</button> : nil}
+            </div>
+
+            {tab == "catalog" ? (
+                <div class="grid grid-3">
+                    <div style="grid-column:span 2">
+                        <div class="row-actions" style="margin-bottom:12px">
+                            {categories.map { c in <button key={c} type="button" class={c == category ? "btn btn-sm btn-primary" : "btn btn-sm"} onClick={() => category = c}>{c}</button> }}
+                            <input name="search" placeholder="Search products..." value={search} onInput={(e) => search = e.target.value} />
+                        </div>
+                        <div class="grid grid-2">
+                            {shown.map { p in
+                                <div key={p.id} class="card">
+                                    <span class="badge badge-info">{p.category}</span>
+                                    <h3 style="margin:8px 0 4px">{p.name}</h3>
+                                    <div class="muted mono" style="font-size:.8rem">{p.sku} · Stock: {p.stock}</div>
+                                    <p><strong>₱{formatNumber(p.memberPrice, 2)}</strong> <span class="muted" style="text-decoration:line-through;font-size:.82rem">₱{formatNumber(p.retailPrice, 2)}</span></p>
+                                    <button type="button" class="btn btn-primary btn-sm add" disabled={p.stock <= (cart["\(p.id)"] ?? 0)} onClick={() => cart["\(p.id)"] = (cart["\(p.id)"] ?? 0) + 1}>{p.stock > 0 ? "+ Add to Cart" : "Out of Stock"}</button>
+                                </div>
+                            }}
+                        </div>
+                    </div>
+                    <div class="card cart">
+                        <h2 class="card-title">Cart Checkout</h2>
+                        {inCart.isEmpty ? <p class="muted">Your cart is empty.</p> : (
+                            <>
+                                {inCart.map { p in
+                                    <div key={p.id} class="row-actions" style="justify-content:space-between;margin:6px 0">
+                                        <span>{p.name} × {cart["\(p.id)"] ?? 0}</span>
+                                        <button type="button" class="btn btn-sm" onClick={() => cart["\(p.id)"] = nil}>×</button>
+                                    </div>
+                                }}
+                                <p style="margin-top:10px">Total: <strong>₱{formatNumber(total, 2)}</strong></p>
+                                <label class="field">
+                                    <span>Payment</span>
+                                    <select name="payment" value={payment} onChange={(e) => payment = e.target.value}><option value="savings_deduct">Deduct from Regular Savings</option><option value="cash_pickup">Cash on Pickup</option></select>
+                                </label>
+                                <label class="field" style="margin-top:8px">
+                                    <span>Fulfillment</span>
+                                    <select name="delivery" value={delivery} onChange={(e) => delivery = e.target.value}><option value="pickup">Branch Pickup</option><option value="delivery">Delivery</option></select>
+                                </label>
+                                <button type="button" class="btn btn-primary" style="width:100%;margin-top:12px" onClick={order}>Place Order</button>
+                            </>
+                        )}
+                    </div>
+                </div>
+            ) : tab == "orders" ? (
+                <div class="card">
+                    <h2 class="card-title">My Coop Mart Orders</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Order #</th><th class="num">Total</th><th>Payment</th><th>Status</th></tr></thead>
+                            <tbody>
+                                {data.mine.map { o in <tr key={o.id}><td class="mono">{o.orderNumber}</td><td class="num">₱{formatNumber(o.totalAmount, 2)}</td><td>{o.paymentMethod}</td><td><StatusBadge status={o.status} /></td></tr> }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            ) : (
+                <div class="card">
+                    <h2 class="card-title">Staff Order Fulfillment</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Order #</th><th>Member</th><th class="num">Total</th><th>Status</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.all.map { o in
+                                    <tr key={o.id}>
+                                        <td class="mono">{o.orderNumber}</td><td>{o.memberName}</td><td class="num">₱{formatNumber(o.totalAmount, 2)}</td><td><StatusBadge status={o.status} /></td>
+                                        <td class="row-actions">
+                                            {o.status == "pending_fulfillment" ? <button type="button" class="btn btn-sm" onClick={() => mark(o.id, "ready_for_release")}>Ready</button> : nil}
+                                            {o.status == "pending_fulfillment" || o.status == "ready_for_release" ? <button type="button" class="btn btn-primary btn-sm" onClick={() => mark(o.id, "completed")}>Complete</button> : nil}
+                                        </td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+        </div>
+    )
+}

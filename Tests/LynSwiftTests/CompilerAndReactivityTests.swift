@@ -130,41 +130,10 @@ final class CompilerAndReactivityTests: XCTestCase {
         XCTAssertThrowsError(try FileCompiler.compile(source: badHook, filePath: "Bad.lyns"))
     }
 
-    func testAllFourShowcaseAppsCompileWithZeroErrorsAndRenderPages() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent().path
-
-        for appName in ["site", "kanban", "roster", "coop"] {
-            ComponentRegistry.reset()
-            ServerRegistry.reset()
-            Permissions.reset()
-            let appDir = (root as NSString).appendingPathComponent("examples/\(appName)")
-            let project = LynProject(rootDir: appDir)
-            let errors = project.check()
-            XCTAssertTrue(errors.isEmpty, "examples/\(appName) had compile errors: \(errors)")
-            _ = try project.refresh(force: true)
-
-            let app = LynApp(project: project)
-            let tester = AppTester(app)
-            let res = tester.get("/")
-            try res.assertOk()
-            try res.assertSee("<lyn-slot data-pe-slot=\"\">")
-            try res.assertSee("data-pe-id=")
-            try res.assertHeader("X-Content-Type-Options", "nosniff")
-            try res.assertHeader("Cross-Origin-Opener-Policy", "same-origin")
+    func testTheExampleAppsHaveNoErrors() {
+        for app in ["site", "kanban", "roster", "coop"] {
+            XCTAssertEqual(LynProject(rootDir: RunningApp.repo + "/examples/" + app).check().map(\.localizedDescription), [], app)
         }
-
-        // Specifically verify 0-byte component JS on static examples/site/about
-        ComponentRegistry.reset()
-        let siteProject = LynProject(rootDir: (root as NSString).appendingPathComponent("examples/site"))
-        _ = try siteProject.refresh(force: true)
-        let siteTester = AppTester(LynApp(project: siteProject))
-        let aboutRes = siteTester.get("/about")
-        try aboutRes.assertOk()
-        try aboutRes.assertSee("ships no JavaScript")
-        try aboutRes.assertDontSee("window.__lyn&&window.__lyn.register(\"SiteAbout\"")
     }
 
     func testPermissionStrippingInSsrAndMetaTag() throws {

@@ -1,0 +1,14 @@
+import LynSwift
+
+func NotFound() -> LynNode {
+    Page.title("404 Not Found — SprintFlow")
+    return (
+        <div class="page">
+            <div class="panel" style="text-align:center; padding: 48px 24px">
+                <h1>404 · Board Not Found</h1>
+                <p class="muted" style="margin: 12px 0 20px">There is no page at <code>{Page.path()}</code>.</p>
+                <a href="/" class="btn btn-primary">Return to Kanban Board</a>
+            </div>
+        </div>
+    )
+}

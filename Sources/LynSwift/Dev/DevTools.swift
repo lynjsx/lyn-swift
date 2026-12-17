@@ -28,6 +28,15 @@ public struct ProfiledRequest: Sendable {
             ("timestamp", .int(timestamp)),
             ("method", .string(method)),
             ("path", .string(path)),
+            ("uri", .string(path)),
+            ("time", .string(Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(date: .omitted, time: .standard))),
+            ("ip", .string(clientIp)),
+            ("route", ["kind": .string(routeKind), "handler": .string(handler), "pattern": .string(path)]),
+            ("queryCount", .int(Int64(queries.count))),
+            ("totalSqlMs", .double((queries.reduce(0) { $0 + $1.durationMs } * 100).rounded() / 100)),
+            ("params", payloadPreview.isEmpty ? [:] : ["body": .string(payloadPreview)]),
+            ("headers", .object(requestHeaders.mapValues { .string($0) })),
+            ("response", ["size": .int(Int64(responseBytes)), "headers": .object(responseHeaders.mapValues { .string($0) })]),
             ("status", .int(Int64(status))),
             ("durationMs", .double((durationMs * 100).rounded() / 100)),
             ("responseBytes", .int(Int64(responseBytes))),
@@ -36,7 +45,7 @@ public struct ProfiledRequest: Sendable {
             ("handler", .string(handler)),
             ("user", user.map { .object($0) } ?? .null),
             ("impersonating", .bool(impersonating)),
-            ("context", .object(contextSnapshot)),
+            ("context", ["user": user.map { .object($0) } ?? .null, "values": .object(contextSnapshot), "isImpersonating": .bool(impersonating)]),
             ("requestHeaders", .object(requestHeaders.mapValues { .string($0) })),
             ("responseHeaders", .object(responseHeaders.mapValues { .string($0) })),
             ("payloadPreview", .string(payloadPreview)),
@@ -59,6 +68,7 @@ public struct ProfiledQuery: Sendable {
             ("sql", .string(sql)),
             ("bindings", .array(bindings)),
             ("durationMs", .double((durationMs * 100).rounded() / 100)),
+            ("rows", .int(Int64(rowCount))),
             ("rowCount", .int(Int64(rowCount)))
         ])
     }
@@ -295,8 +305,13 @@ public final class Hmr: @unchecked Sendable {
     public static let path = "/_lyn/hmr"
     public let project: LynProject
 
-    public init(project: LynProject) {
+    private let buildStatus: String?
+
+    /// buildStatus: where `lyns serve` writes about the app's builds, for a compiled app: it changes when a build ends,
+    /// not when a file does.
+    public init(project: LynProject, buildStatus: String? = nil) {
         self.project = project
+        self.buildStatus = buildStatus
     }
 
     public func fingerprint() -> (code: String, css: String) {
@@ -327,9 +342,11 @@ public final class Hmr: @unchecked Sendable {
             }
         }
 
-        for folder in project.config.sources.keys.sorted() {
+        if let buildStatus {
+            codeAcc = (try? String(contentsOfFile: buildStatus, encoding: .utf8)) ?? ""
+        } else { for folder in project.config.sources.keys.sorted() {
             scan((project.rootDir as NSString).appendingPathComponent(folder), extensions: ["lyns", "swift"], into: &codeAcc)
-        }
+        } }
         scan(project.publicDir, extensions: ["css"], into: &cssAcc)
 
         let codeHash = String(LynCrypto.sha256Hex(codeAcc).prefix(16))

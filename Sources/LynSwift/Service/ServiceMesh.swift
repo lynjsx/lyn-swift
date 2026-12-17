@@ -257,11 +257,11 @@ public enum Mesh {
         var selfService: String = "app"
         var services: [String: ServiceEndpoint] = [:]
         var rrCounters: [String: Int] = [:]
-        var currentHop: Int = 0
         var bootedFromEnv: Bool = false
     }
 
     private static let state = Locked(State())
+    private static let currentHop = PerRequest(0)
 
     public static func reset() {
         state.withLock { $0 = State() }
@@ -282,7 +282,7 @@ public enum Mesh {
     }
 
     public static func setCurrentHop(_ hop: Int) {
-        state.withLock { $0.currentHop = max(0, hop) }
+        currentHop.current = max(0, hop)
     }
 
     public static func register(name: String, urls: [String], prefixes: [String] = [], timeout: TimeInterval = 5.0, retries: Int = 1) {
@@ -347,10 +347,17 @@ public enum Mesh {
         }
     }
 
+    /// Whether this app knows of any service that runs elsewhere. If not, its @Service functions run here.
+    public static func isSplit() -> Bool {
+        bootFromEnvIfNeeded()
+        return state.withLock { !$0.services.isEmpty }
+    }
+
     /// Calls a remote microservice replica with loop detection (508), round-robin failover, and fresh single-use ServiceAuth tokens (H-18).
     public static func call(service: String, fn: String, args: LynValue, request: Request) throws -> LynValue {
         bootFromEnvIfNeeded()
-        let (hop, caller, endpoint) = state.withLock { ($0.currentHop, $0.selfService, $0.services[service]) }
+        let hop = currentHop.current
+        let (caller, endpoint) = state.withLock { ($0.selfService, $0.services[service]) }
         if hop >= maxHops {
             throw RpcError("Microservice call loop detected (hop limit \(maxHops) reached)", status: 508)
         }

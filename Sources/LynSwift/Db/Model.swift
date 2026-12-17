@@ -5,12 +5,14 @@ public enum ModelCast: String, Sendable {
     case int, double, bool, string, json
 }
 
-/// ActiveRecord relation definitions for N+1-free batched `with(...)` eager loading (H-21 safe: explicit schema, no arbitrary method reflection).
+/// What `with("...")` can load, each with one more query. The related rows are records of their own model: its hidden
+/// columns, casts and soft deletes hold for them. (A closure, as two models can be related to each other.)
 public enum ModelRelationDef: Sendable {
-    case hasOne(relatedTable: String, foreignKey: String, localKey: String)
-    case hasMany(relatedTable: String, foreignKey: String, localKey: String)
-    case belongsTo(relatedTable: String, foreignKey: String, ownerKey: String)
-    case belongsToMany(relatedTable: String, pivotTable: String, foreignPivotKey: String, relatedPivotKey: String, localKey: String, relatedKey: String)
+    public typealias Related = @Sendable () -> ModelRepo
+    case hasOne(Related, foreignKey: String, localKey: String = "id")
+    case hasMany(Related, foreignKey: String, localKey: String = "id")
+    case belongsTo(Related, foreignKey: String, ownerKey: String = "id")
+    case belongsToMany(Related, pivotTable: String, foreignPivotKey: String, relatedPivotKey: String, localKey: String = "id", relatedKey: String = "id")
 }
 
 /// Schema specification for an ActiveRecord `ModelRepo`.
@@ -362,55 +364,42 @@ public final class ModelRepo: @unchecked Sendable {
 
     /// Batched N+1-free eager loading for `hasOne`, `hasMany`, `belongsTo`, and `belongsToMany` (H-21 safe).
     private func eagerLoad(_ models: inout [ModelRecord]) throws {
+        /// The related rows whose column is one of these, by it, as their model shows them
+        func related(_ to: ModelRelationDef.Related, _ column: String, _ keys: [LynValue]) throws -> [String: [LynValue]] {
+            let repo = to()
+            var out: [String: [LynValue]] = [:]
+            for row in keys.isEmpty ? [] : try repo.baseQuery().whereIn(column, keys).get() {
+                guard let key = row[column]?.coercedString else { continue }
+                out[key, default: []].append(ModelRecord(schema: repo.schema, attributes: row, exists: true).toValue())
+            }
+            return out
+        }
         for relName in eagerRelations {
             guard let def = schema.relations[relName] else {
                 throw LynFrameworkError("Unknown relation '\(relName)' on model '\(schema.table)'")
             }
+            func keys(_ column: String) -> [LynValue] { models.compactMap { $0.attributes[column] }.filter { !$0.isNull } }
+            func set(_ column: String, _ value: (String) -> LynValue) {
+                for i in models.indices { models[i].loadedRelations[relName] = value(models[i].attributes[column]?.coercedString ?? "") }
+            }
             switch def {
-            case .hasOne(let relTable, let fk, let lk):
-                let keys = models.compactMap { $0.attributes[lk] }
-                let rows = try Db.table(relTable, connection: connectionName).whereIn(fk, keys).get()
-                var byFk: [String: [String: LynValue]] = [:]
-                for r in rows { if let k = r[fk]?.coercedString { byFk[k] = r } }
-                for i in models.indices {
-                    let k = models[i].attributes[lk]?.coercedString ?? ""
-                    models[i].loadedRelations[relName] = byFk[k].map { .object($0) } ?? .null
-                }
-            case .hasMany(let relTable, let fk, let lk):
-                let keys = models.compactMap { $0.attributes[lk] }
-                let rows = try Db.table(relTable, connection: connectionName).whereIn(fk, keys).get()
-                var byFk: [String: [LynValue]] = [:]
-                for r in rows { if let k = r[fk]?.coercedString { byFk[k, default: []].append(.object(r)) } }
-                for i in models.indices {
-                    let k = models[i].attributes[lk]?.coercedString ?? ""
-                    models[i].loadedRelations[relName] = .array(byFk[k] ?? [])
-                }
-            case .belongsTo(let relTable, let fk, let ok):
-                let keys = models.compactMap { $0.attributes[fk] }
-                let rows = try Db.table(relTable, connection: connectionName).whereIn(ok, keys).get()
-                var byOk: [String: [String: LynValue]] = [:]
-                for r in rows { if let k = r[ok]?.coercedString { byOk[k] = r } }
-                for i in models.indices {
-                    let k = models[i].attributes[fk]?.coercedString ?? ""
-                    models[i].loadedRelations[relName] = byOk[k].map { .object($0) } ?? .null
-                }
-            case .belongsToMany(let relTable, let pivotTable, let fpk, let rpk, let lk, let rk):
-                let keys = models.compactMap { $0.attributes[lk] }
-                let pivots = try Db.table(pivotTable, connection: connectionName).whereIn(fpk, keys).get()
-                let relatedIds = pivots.compactMap { $0[rpk] }
-                let relRows = relatedIds.isEmpty ? [] : try Db.table(relTable, connection: connectionName).whereIn(rk, relatedIds).get()
-                var relById: [String: [String: LynValue]] = [:]
-                for r in relRows { if let id = r[rk]?.coercedString { relById[id] = r } }
+            case .hasOne(let to, let fk, let lk):
+                let rows = try related(to, fk, keys(lk))
+                set(lk) { rows[$0]?.last ?? .null }
+            case .hasMany(let to, let fk, let lk):
+                let rows = try related(to, fk, keys(lk))
+                set(lk) { .array(rows[$0] ?? []) }
+            case .belongsTo(let to, let fk, let ok):
+                let rows = try related(to, ok, keys(fk))
+                set(fk) { rows[$0]?.last ?? .null }
+            case .belongsToMany(let to, let pivotTable, let fpk, let rpk, let lk, let rk):
+                let pivots = try Db.table(pivotTable, connection: connectionName).whereIn(fpk, keys(lk)).get()
+                let rows = try related(to, rk, pivots.compactMap { $0[rpk] })
                 var byParent: [String: [LynValue]] = [:]
                 for p in pivots {
-                    if let pid = p[fpk]?.coercedString, let rid = p[rpk]?.coercedString, let row = relById[rid] {
-                        byParent[pid, default: []].append(.object(row))
-                    }
+                    if let parent = p[fpk]?.coercedString, let id = p[rpk]?.coercedString { byParent[parent, default: []] += rows[id] ?? [] }
                 }
-                for i in models.indices {
-                    let k = models[i].attributes[lk]?.coercedString ?? ""
-                    models[i].loadedRelations[relName] = .array(byParent[k] ?? [])
-                }
+                set(lk) { .array(byParent[$0] ?? []) }
             }
         }
     }

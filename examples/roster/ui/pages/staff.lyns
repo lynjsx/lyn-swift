@@ -1,0 +1,227 @@
+import LynSwift
+
+@Auth
+func Staff(dept: String = "ALL", q: String = "") -> LynNode {
+    let isManager = Auth.can("manage_roster")
+    var dir = live(list_staff_directory())
+    var toast = context("toast", "")
+    var department = state(dept.isEmpty ? "ALL" : dept.uppercased())
+    var search = state(q)
+    Page.title("Staff & Departments (\(dir.employees.count)) — ShiftGrid")
+
+    let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
+    let people = dir.employees
+        .filter { department == "ALL" || $0.dept_code == department }
+        .filter { needle.isEmpty || "\($0.name) \($0.title) \($0.skills)".lowercased().contains(needle) }
+
+    // The editor
+    var open = state(false)
+    var layer = state(zIndex("modal"))
+    var id = state(0)
+    var name = state("")
+    var email = state("")
+    var departmentId = state(0)
+    var role = state("staff")
+    var title = state("")
+    var rate = state(32.0)
+    var maxHours = state(40)
+    var skills = state("")
+    var failure = state("")
+    var busy = state(false)
+
+    /// 36, 37.5: hours without a zero behind the point
+    func hours(_ h: Double) -> String {
+        return h == floor(h) ? "\(Int(h))" : "\(h)"
+    }
+
+    func add() {
+        id = 0
+        name = ""
+        email = ""
+        departmentId = dir.departments.first?.id ?? 0
+        role = "staff"
+        title = ""
+        rate = 32.0
+        maxHours = 40
+        skills = ""
+        failure = ""
+        layer = zIndexNext("modal")
+        open = true
+    }
+
+    func edit(m: StaffMember) {
+        id = m.id
+        name = m.name
+        email = m.email
+        departmentId = m.department_id
+        role = m.role
+        title = m.title
+        rate = m.hourly_rate
+        maxHours = m.max_hours_week
+        skills = m.skills
+        failure = ""
+        layer = zIndexNext("modal")
+        open = true
+    }
+
+    func close() {
+        zIndexRelease("modal", value: layer)
+        open = false
+    }
+
+    func save(e: Event) {
+        e.preventDefault()
+        busy = true
+        failure = ""
+        do {
+            _ = try save_employee(id, name, email, departmentId, role, title, rate, maxHours, skills)
+            dir = try list_staff_directory()
+            toast = id > 0 ? "Updated \(name)." : "Added \(name) to roster."
+            close()
+        } catch {
+            failure = error.localizedDescription
+        }
+        busy = false
+    }
+
+    func toggle(employee: Int) {
+        do {
+            let active = try toggle_employee_active(employee)
+            dir = try list_staff_directory()
+            toast = active ? "Employee reactivated." : "Employee deactivated."
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func choose(code: String) {
+        department = department == code ? "ALL" : code
+        navigate(department == "ALL" ? "/staff" : "/staff?dept=" + encodeURIComponent(department), shallow: true)
+    }
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Staff &amp; Departments</h1>
+                    <p class="muted">Utilization for week of {dir.weekLabel} · Skills, pay rates &amp; weekly hour caps</p>
+                </div>
+                {isManager ? <button type="button" class="btn btn-primary" onClick={add}>+ Add Employee</button> : nil}
+            </header>
+
+            <section class="dept-cards">
+                {dir.departments.map { d in
+                    <button key={d.id} type="button" class={department == d.code ? "dept-card active" : "dept-card"} onClick={() => choose(d.code)}>
+                        <div class="row-between">
+                            <strong><span class="dot" style={"background:\(d.color)"}></span>{d.name}</strong>
+                            <span class="pill pill-subtle">{d.code}</span>
+                        </div>
+                        <div class="small muted">Min {d.min_daily_staff}/day · Budget ${formatNumber(d.weekly_budget)}/wk</div>
+                    </button>
+                }}
+            </section>
+
+            <div class="toolbar">
+                <input type="search" class="search-input" placeholder="Search staff by name, title, or skill (e.g. ACLS)..." value={search} onInput={(e) => search = e.target.value} />
+                {department != "ALL" ? <button type="button" class="btn btn-sm btn-ghost" onClick={() => choose(department)}>Clear {department} Filter</button> : nil}
+            </div>
+
+            <div class="staff-grid">
+                {people.map { m in
+                    <article key={m.id} class={m.active ? "staff-card" : "staff-card inactive"}>
+                        <div class="row-between">
+                            <div class="row-gap">
+                                <div class="avatar" style={"background:\(m.dept_color)"}>{m.name.prefix(2).uppercased()}</div>
+                                <div>
+                                    <strong>{m.name}</strong>
+                                    <div class="small muted">{m.title} · {m.dept_code}</div>
+                                </div>
+                            </div>
+                            <span class={m.active ? "pill pill-ok" : "pill pill-subtle"}>{m.active ? m.role.uppercased() : "INACTIVE"}</span>
+                        </div>
+
+                        <div class="staff-stats">
+                            <div><span class="muted">Rate</span><strong>${formatNumber(m.hourly_rate, 2)}/h</strong></div>
+                            <div><span class="muted">Cap</span><strong>{m.max_hours_week}h/wk</strong></div>
+                            <div><span class="muted">Scheduled</span><strong>{hours(m.week_hours)}h ({m.util_pct}%)</strong></div>
+                        </div>
+
+                        <div class="progress-track">
+                            <div class={m.util_pct > 100 ? "progress-fill fill-danger" : "progress-fill"} style={"width:\(min(100, m.util_pct))%"}></div>
+                        </div>
+
+                        <div class="skill-row">{m.skill_list.map { s in <span key={s} class="pill pill-subtle">{s}</span> }}</div>
+
+                        {isManager ? (
+                            <div class="row-between" style="margin-top:10px">
+                                <button type="button" class="btn btn-sm btn-ghost" onClick={() => edit(m)}>Edit Profile</button>
+                                <button type="button" class="btn btn-sm btn-ghost" onClick={() => toggle(m.id)}>{m.active ? "Deactivate" : "Reactivate"}</button>
+                            </div>
+                        ) : nil}
+                    </article>
+                }}
+            </div>
+
+            {open ? (
+                <div class="modal-backdrop" style={"z-index:\(layer)"} onClick={close}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+                        <div class="modal-head">
+                            <h2>{id > 0 ? "Edit Employee" : "Add Employee"}</h2>
+                            <button type="button" class="btn btn-sm btn-ghost" onClick={close}>×</button>
+                        </div>
+                        <form onSubmit={save} class="stack">
+                            <div class="form-grid">
+                                <label class="field">
+                                    <span>Full Name</span>
+                                    <input type="text" value={name} onInput={(e) => name = e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>Work Email</span>
+                                    <input type="email" value={email} onInput={(e) => email = e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>Department</span>
+                                    <select value={departmentId} onChange={(e) => departmentId = Int(e.target.value) ?? 0}>
+                                        {dir.departments.map { d in <option key={d.id} value={d.id}>{d.name}</option> }}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Role</span>
+                                    <select value={role} onChange={(e) => role = e.target.value}>
+                                        <option value="staff">Staff</option>
+                                        <option value="lead">Lead</option>
+                                        <option value="manager">Manager</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Job Title</span>
+                                    <input type="text" value={title} onInput={(e) => title = e.target.value} required />
+                                </label>
+                                <label class="field">
+                                    <span>Hourly Rate (USD)</span>
+                                    <input type="number" step="0.5" min="10" value={rate} onInput={(e) => rate = Double(e.target.value) ?? 0} required />
+                                </label>
+                                <label class="field">
+                                    <span>Max Hours / Week</span>
+                                    <input type="number" min="8" max="72" value={maxHours} onInput={(e) => maxHours = Int(e.target.value) ?? 0} required />
+                                </label>
+                                <label class="field">
+                                    <span>Skills (comma-separated)</span>
+                                    <input type="text" value={skills} onInput={(e) => skills = e.target.value} placeholder="ACLS,Triage,EHR" />
+                                </label>
+                            </div>
+                            {!failure.isEmpty ? <div class="alert alert-danger">{failure}</div> : nil}
+                            <div class="modal-foot">
+                                <span></span>
+                                <div class="row-gap">
+                                    <button type="button" class="btn btn-ghost" onClick={close}>Cancel</button>
+                                    <button type="submit" class="btn btn-primary" disabled={busy}>{busy ? "Saving..." : "Save Employee"}</button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : nil}
+        </div>
+    )
+}

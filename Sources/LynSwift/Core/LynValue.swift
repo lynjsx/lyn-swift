@@ -76,8 +76,7 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
     public var intValue: Int? {
         switch self {
         case .int(let i): return Int(i)
-        case .double(let d) where d.isFinite && d.rounded() == d && d >= Double(Int.min) && d <= Double(Int.max):
-            return Int(d)
+        case .double(let d): return Int(exactly: d)
         default: return nil
         }
     }
@@ -85,8 +84,7 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
     public var int64Value: Int64? {
         switch self {
         case .int(let i): return i
-        case .double(let d) where d.isFinite && d.rounded() == d && d >= Double(Int64.min) && d < Double(Int64.max):
-            return Int64(d)
+        case .double(let d): return Int64(exactly: d)
         default: return nil
         }
     }
@@ -177,6 +175,10 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
             throw RpcError("Browser state exceeds maximum nesting depth of \(Self.maxJsonDepth)", status: 500)
         }
         switch self {
+        case .int(let i):
+            if i.magnitude > 9_007_199_254_740_991 {
+                throw RpcError("\(i) is past 2^53, where the browser's numbers lose digits: send it as a String", status: 500)
+            }
         case .double(let d):
             if !d.isFinite {
                 throw RpcError("Cannot serialize non-finite floating point value (NaN/Inf)", status: 500)
@@ -302,6 +304,12 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
         return try parser.parse()
     }
 
+    /// What is wrong with a JSON text, and at which byte.
+    static func problem(inJSON text: String) -> (message: String, offset: Int)? {
+        var parser = StrictJSONParser(text, maxDepth: maxJsonDepth)
+        do { _ = try parser.parse(); return nil } catch { return (error.localizedDescription, parser.pos) }
+    }
+
     /// Converts Any Foundation JSON object to LynValue.
     public static func fromFoundation(_ any: Any) -> LynValue {
         if any is NSNull { return .null }
@@ -364,7 +372,7 @@ extension LynValue: ExpressibleByDictionaryLiteral {
 /// and enforces maximum nesting depth (H-06) before allocating deep trees.
 private struct StrictJSONParser {
     private let bytes: [UInt8]
-    private var pos: Int = 0
+    private(set) var pos: Int = 0
     private let maxDepth: Int
 
     init(_ text: String, maxDepth: Int) {

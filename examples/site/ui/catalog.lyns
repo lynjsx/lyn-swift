@@ -1,14 +1,16 @@
 import LynSwift
 
-func catalog() -> [String: [String: Any]] {
+struct Product: Codable { let sku: String; let name: String; let cents: Int; let about: String }
+
+func catalog() -> [Product] {
     return [
-        "green-tea": ["name": "Green tea", "price": 450, "about": "Sencha from Shizuoka."],
-        "black-tea": ["name": "Black tea", "price": 390, "about": "Assam, strong and malty."],
-        "mug": ["name": "Mug", "price": 1200, "about": "Stoneware, 350 ml."],
-        "teapot": ["name": "Teapot", "price": 3400, "about": "Cast iron, 0.8 l."]
+        Product(sku: "green-tea", name: "Green tea", cents: 450, about: "Sencha from Shizuoka."),
+        Product(sku: "black-tea", name: "Black tea", cents: 390, about: "Assam, strong and malty."),
+        Product(sku: "mug", name: "Mug", cents: 1200, about: "Stoneware, 350 ml."),
+        Product(sku: "teapot", name: "Teapot", cents: 3400, about: "Cast iron, 0.8 l.")
     ]
 }
 
-func money(cents: Int) -> String {
-    return "$" + formatNumber(Double(cents) / 100.0, 2)
+func money(_ cents: Int) -> String {
+    return "$" + formatNumber(Double(cents) / 100, 2)
 }

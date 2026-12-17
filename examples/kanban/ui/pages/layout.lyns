@@ -1,23 +1,122 @@
 import LynSwift
 
-func Layout(children: String = "") -> LynNode {
-    Page.title("SprintFlow — Zero-JS Lyn Kanban")
-    Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+func Layout(children: LynNode) -> LynNode {
+    let user = try current_user()
+    let accounts = try demo_users()
+    var projects = live(list_projects())
+
     var theme = context("theme", "light")
     var toast = context("toast", "")
     var switcherOpen = state(false)
+
+    Page.title("SprintFlow — Zero-JS Lyn Kanban & Project Management")
+    Page.head("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+    Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+    Page.head("<meta name=\"theme-color\" content=\"\(theme == "dark" ? "#0b1120" : "#f4f6fb")\">")
+    if theme == "dark" {
+        Page.head("<style>:root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--surface-3:#243247;--border:#26344d;--text:#f1f5f9;--muted:#94a3b8;--accent:#818cf8;--accent-soft:rgba(129,140,248,.16);--shadow:0 12px 32px rgba(0,0,0,.48)}</style>")
+    }
+
+    let path = Page.path()
+    let isLogin = path == "/login"
+    let links = [["/", "◫", "Kanban Board"], ["/sprints", "⟳", "Sprints & Backlog"], ["/team", "◎", "Team & Digest"], ["/insights", "◩", "Insights & Cron"]]
+
+    func signOut() {
+        _ = sign_out_user()
+        navigate("/login", reload: true)
+    }
+
+    var persona: LynNode = <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+    if let u = user {
+        persona = (
+            <div>
+                <div class="persona-row">
+                    <div class="avatar" style={"background:\(u.avatar_color)"}>{initials(u.name)}</div>
+                    <div class="persona-meta">
+                        <div class="persona-name">{u.name}</div>
+                        <div class="persona-role">{u.role.uppercased()} · {u.title}</div>
+                    </div>
+                </div>
+                <div class="persona-actions">
+                    {!accounts.isEmpty ? <button type="button" class="btn btn-sm btn-ghost" onClick={() => switcherOpen.toggle()}>{switcherOpen ? "Hide" : "Switch Role"}</button> : nil}
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={signOut}>Sign Out</button>
+                </div>
+                {switcherOpen ? (
+                    <div class="persona-list">
+                        {accounts.map { acc in
+                            <button
+                                key={acc.id}
+                                type="button"
+                                class={acc.id == u.id ? "persona-opt current" : "persona-opt"}
+                                onClick={() => {
+                                    _ = try switch_user(acc.id)
+                                    navigate(path, reload: true)
+                                }}
+                            >
+                                <span>{acc.name}</span>
+                                <span class="pill pill-subtle">{acc.role}</span>
+                            </button>
+                        }}
+                    </div>
+                ) : nil}
+            </div>
+        )
+    }
+
     return (
-        <div class="app-shell">
-            <aside class="sidebar">
-                <div class="brand"><div class="brand-mark">SF</div><div><div class="brand-name">SprintFlow</div><div class="brand-sub">Zero-JS Lyn Kanban</div></div></div>
+        <div class={isLogin ? "app-shell auth-shell" : "app-shell"}>
+            <aside class="sidebar" hidden={isLogin}>
+                <div class="brand">
+                    <span class="brand-mark">SF</span>
+                    <div>
+                        <div class="brand-name">SprintFlow</div>
+                        <div class="brand-sub">Zero-JS Lyn Kanban</div>
+                    </div>
+                </div>
+
+                <div class="nav-section">Workspace</div>
                 <nav class="nav-list">
-                    <a class="nav-item" href="/">Kanban Board</a>
-                    <a class="nav-item" href="/sprints">Sprints &amp; Backlog</a>
-                    <a class="nav-item" href="/team">Team &amp; Digest</a>
-                    <a class="nav-item" href="/insights">Insights &amp; Cron</a>
+                    {links.map { l in
+                        <a key={l[0]} href={l[0]} class={l[0] == path ? "nav-item active" : "nav-item"}>
+                            <span class="nav-ic">{l[1]}</span>
+                            <span>{l[2]}</span>
+                        </a>
+                    }}
                 </nav>
+
+                <div class="nav-section">Projects</div>
+                <div class="proj-list">
+                    {projects.map { p in
+                        <a key={p.id} href={"/?project=" + encodeURIComponent(p.code)} class="proj-item">
+                            <span class="dot" style={"background:\(p.color)"}></span>
+                            <span class="proj-name">{p.name}</span>
+                            <span class="proj-badge">{p.open_count}</span>
+                        </a>
+                    }}
+                </div>
+
+                <div class="sidebar-spacer"></div>
+
+                <div class="sidebar-tools">
+                    <button type="button" class="btn btn-ghost btn-block" onClick={() => theme = theme == "dark" ? "light" : "dark"}>
+                        {theme == "dark" ? "☀ Light Theme" : "☾ Dark Theme"}
+                    </button>
+                    <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload>⚙ Lyn Studio</a>
+                </div>
+
+                <div class="persona-box">
+                    {persona}
+                </div>
             </aside>
-            <main class="main-area">{children}</main>
+
+            <main class={isLogin ? "main-area auth-main" : "main-area"}>{children}</main>
+
+            {!toast.isEmpty ? (
+                <div class="toast" style={"z-index:\(zIndex("toast"))"}>
+                    <span>{toast}</span>
+                    <button type="button" class="toast-close" onClick={() => toast = ""}>×</button>
+                </div>
+            ) : nil}
         </div>
     )
 }

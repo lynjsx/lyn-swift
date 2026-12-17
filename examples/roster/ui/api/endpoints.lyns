@@ -1,0 +1,27 @@
+import LynSwift
+
+@Route("GET", "/api/health")
+func health() throws -> [String: LynValue] {
+    return ["ok": true, "app": "ShiftGrid", "employees": .int(Int64(try Db.table("employees").count())), "shifts": .int(Int64(try Db.table("shifts").count()))]
+}
+
+@Route("GET", "/api/holidays")
+func holidays(year: Int = 0, country: String = "US") -> LynValue {
+    return .array(Roster.holidaysFor(year: year, country: country).map { .object($0) })
+}
+
+@Route("GET", "/api/roster/forecast")
+@Auth
+func roster_forecast(week: String = "") -> [String: LynValue] {
+    return Roster.forecastData(week: week)
+}
+
+/// Only who ran the export gets it: for anyone else it is not found, like one that doesn't exist.
+@Route("GET", "/api/payroll/{jobId}/download")
+@Auth
+func download_payroll(jobId: Int) throws -> Response {
+    guard owns_job(jobId), let data = try? Storage.disk("local").get("payroll/\(jobId).csv") else { throw RpcError("Payroll export not found", status: 404) }
+    return Response(status: 200, headers: [
+        ("Content-Type", "text/csv; charset=utf-8"), ("Content-Disposition", "attachment; filename=\"shiftgrid-payroll-\(jobId).csv\""), ("Cache-Control", "no-store")
+    ], body: data)
+}

@@ -272,6 +272,10 @@ public final class RouteTable: @unchecked Sendable {
                 continue
             }
 
+            if Admin.refuses(ep.name, ep.attributes) {
+                return Response.json(["error": .string("This is for the admin console. To open its URL to others, give it a guard of its own (@Auth, @Permission)")], status: 403)
+            }
+
             // H-06 body size checks (50MB for multipart, 1MB for JSON)
             let isMultipart = request.baseContentType == "multipart/form-data"
             let maxBytes = isMultipart ? Request.defaultMaxUploadBytes : ServerRegistry.maxBodyBytes
@@ -327,7 +331,7 @@ public final class RouteTable: @unchecked Sendable {
                 if let d = err.data { body["data"] = .object(d) }
                 return Response.json(body, status: err.status)
             } catch {
-                let msg = ServerRegistry.isDebug() ? error.localizedDescription : "Internal Server Error"
+                let msg = ErrorLog.text(error, at: "\(request.method) \(request.path)")
                 return Response.json(["error": .string(msg)], status: 500)
             }
         }
@@ -340,7 +344,7 @@ public final class RouteTable: @unchecked Sendable {
     }
 
     /// Dispatches page routes with canonical 308 redirects (H-09), 405 checks, layouts `<lyn-slot>`, and `NotFound`.
-    public func handlePage(_ request: Request, hmrPath: String? = nil, rpcPath: String = ServerRegistry.defaultPath) -> Response {
+    public func handlePage(_ request: Request, hmrPath: String? = nil, rpcPath: String = ServerRegistry.defaultPath, runtimePath: String = BrowserRuntime.defaultPath) -> Response {
         let canonical = Self.canonicalPath(request.path)
         // H-09 canonical redirect (never produces //host or /\host)
         if request.path != canonical && !request.path.isEmpty {
@@ -358,7 +362,7 @@ public final class RouteTable: @unchecked Sendable {
             for (k, v) in pathParams { reqWithParams.routeParams[k] = v.coercedString }
 
             var props = pathParams
-            for (qk, qv) in request.query where props[qk] == nil {
+            for (qk, qv) in request.query where props[qk] == nil && qk != "children" { // (a layout's markup, never the URL's)
                 props[qk] = .string(qv)
             }
             for qp in page.queryParams {
@@ -377,7 +381,8 @@ public final class RouteTable: @unchecked Sendable {
                 request: reqWithParams,
                 defaultStatus: 200,
                 hmrPath: hmrPath,
-                rpcPath: rpcPath
+                rpcPath: rpcPath,
+                runtimePath: runtimePath
             )
         }
 
@@ -388,11 +393,12 @@ public final class RouteTable: @unchecked Sendable {
                 componentName: nf,
                 props: [:],
                 layouts: layouts,
-                attributes: HandlerAttributes(),
+                attributes: ComponentRegistry.get(nf)?.attributes ?? HandlerAttributes(),
                 request: request,
                 defaultStatus: 404,
                 hmrPath: hmrPath,
-                rpcPath: rpcPath
+                rpcPath: rpcPath,
+                runtimePath: runtimePath
             )
         }
         return Response.text("404 Not Found", status: 404)
@@ -406,7 +412,8 @@ public final class RouteTable: @unchecked Sendable {
         request: Request,
         defaultStatus: Int,
         hmrPath: String?,
-        rpcPath: String
+        rpcPath: String,
+        runtimePath: String
     ) -> Response {
         let navMode = lock.withLock { navigationMode }
         let pagesSnapshot = lock.withLock { pages }
@@ -441,12 +448,13 @@ public final class RouteTable: @unchecked Sendable {
         ComponentRegistry.beginRenderSession()
 
         do {
-            return try Attributes.wrapHttp(
-                scope: componentName,
-                attributes: attributes,
-                request: request,
-                isPage: true
-            ) { _ in
+            // The guards of its layouts, the outermost first, then the page's
+            let guards = layouts.compactMap { name in ComponentRegistry.get(name).map { (name, $0.attributes) } } + [(componentName, attributes)]
+            @Sendable func pass(_ i: Int, _ req: Request, _ render: @escaping @Sendable (Request) throws -> Response) throws -> Response {
+                if i == guards.count { return try render(req) }
+                return try Attributes.wrapHttp(scope: guards[i].0, attributes: guards[i].1, request: req, isPage: true) { try pass(i + 1, $0, render) }
+            }
+            return try pass(0, request) { _ in
                 var html = try Page.withLayer(0) {
                     try ComponentRegistry.render(componentName, props: props)
                 }
@@ -468,6 +476,7 @@ public final class RouteTable: @unchecked Sendable {
                     hasInteractiveIslands: assets.hasInteractive,
                     hasLiveSubscriptions: assets.hasLive,
                     rpcPath: rpcPath,
+                    runtimePath: runtimePath,
                     navigation: navMode,
                     layouts: layouts,
                     hmrPath: hmrPath
@@ -490,13 +499,15 @@ public final class RouteTable: @unchecked Sendable {
                     request: request,
                     defaultStatus: 404,
                     hmrPath: hmrPath,
-                    rpcPath: rpcPath
+                    rpcPath: rpcPath,
+                    runtimePath: runtimePath
                 )
             }
             return Response.text("404 Not Found", status: 404)
         } catch let err as RpcError {
             return Response.text(err.message, status: err.status)
         } catch {
+            ErrorLog.report(error, at: "page \(request.path)")
             if hmrPath != nil {
                 return ErrorPage.render(error: error, project: nil, request: request)
             }

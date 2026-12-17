@@ -11,10 +11,21 @@ public final class ComponentContext: @unchecked Sendable {
     public private(set) var calls: OrderedMap = OrderedMap()
     public private(set) var liveEntries: OrderedMap = OrderedMap()
     public private(set) var allowedPropPaths: [String: [String]]?
+    /// Whether it renders inside markup of another component that the browser builds: then that one's code renders it
+    /// there, and its markup has no marks of its own.
+    public let isPlain: Bool
+    // What a compiled component keeps while it renders (see Markup.swift)
+    var plan: LynPlan?
+    var held: [Int: Any] = [:]
+    var heldState: [String: any Encodable] = [:]
+    var failure: LynFrameworkError?
+    /// The state that other components share, which keeps all of its fields
+    var shared: Set<String> = []
 
-    public init(id: String, component: String) {
+    public init(id: String, component: String, plain: Bool = false) {
         self.id = id
         self.component = component
+        isPlain = plain
     }
 
     public func markInteractive() {
@@ -119,6 +130,13 @@ public final class ComponentContext: @unchecked Sendable {
 
     /// Wraps rendered component HTML with `data-pe-id`/`data-pe-comp` and H-27 hex-escaped JSON state script.
     public func wrapOutput(_ html: String) throws -> String {
+        if let plan {
+            let (p, st) = try planned(plan)
+            if isPlain { return try wrapPlain(html) }
+            props = p
+            state = st
+            for k in liveEntries.keys where st[k] == nil { liveEntries[k] = nil }
+        }
         guard isInteractive else { return html }
         var filteredProps = props
         if let allowed = allowedPropPaths {
@@ -156,9 +174,27 @@ public final class ComponentContext: @unchecked Sendable {
         return "\(wrapped)<script type=\"application/json\" data-pe-state=\"\(Html.escape(id))\">\(json)</script>"
     }
 
+    /// The state of a component inside markup the browser builds, for its first render there.
+    private func wrapPlain(_ html: String) throws -> String {
+        if heldState.isEmpty { return html }
+        var all = OrderedMap()
+        // (which of them its code reads can change with its props, so all; of a row, only the fields any of it reads)
+        let read = LynFields(plan?.fields ?? [])
+        for (k, v) in heldState {
+            let x = try LynJson.encodeAny(v)
+            all[k] = shared.contains(k) || plan?.states.contains { $0.name == k && !$0.whole.isEmpty } ?? false ? x : read.of(x)
+        }
+        let value = LynValue.object(all)
+        try value.assertBrowserSafe()
+        return inject(" data-pe-s=\"\(Html.escape(value.toJSONString()))\"", into: html)
+    }
+
     private func injectIslandAttrs(into html: String) -> String {
+        inject(" data-pe-id=\"\(Html.escape(id))\" data-pe-comp=\"\(Html.escape(component))\"", into: html)
+    }
+
+    private func inject(_ attrs: String, into html: String) -> String {
         let trimmed = html.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attrs = " data-pe-id=\"\(Html.escape(id))\" data-pe-comp=\"\(Html.escape(component))\""
         // Inject onto single root element if balanced, else wrap in display:contents div
         if trimmed.hasPrefix("<"), !trimmed.hasPrefix("<!"), !trimmed.hasPrefix("</"),
            let openEnd = findOpeningTagEnd(trimmed),
@@ -254,6 +290,8 @@ public enum ComponentRegistry {
         public let debugJs: String?
         public let isInteractive: Bool
         public let permissions: [PermissionSpec]
+        /// Its guards: @Auth hides it from others wherever it is; those of a page or a layout decide about the page
+        public let attributes: HandlerAttributes
         public let propNames: [String]
         public let sourceFile: String?
 
@@ -265,8 +303,10 @@ public enum ComponentRegistry {
             isInteractive: Bool = false,
             permissions: [PermissionSpec] = [],
             propNames: [String] = [],
-            sourceFile: String? = nil
+            sourceFile: String? = nil,
+            attributes: HandlerAttributes = HandlerAttributes()
         ) {
+            self.attributes = attributes
             self.name = name
             self.renderer = renderer
             self.minifiedJs = minifiedJs
@@ -281,6 +321,9 @@ public enum ComponentRegistry {
     private struct Store {
         var entries: [String: Entry] = [:]
         var debugFlag: Bool = false
+    }
+    /// What the page being rendered has used so far
+    private struct Session {
         var idCounter: Int = 0
         var idPrefix: String = "pe-"
         var usedScripts: [String] = []
@@ -290,9 +333,11 @@ public enum ComponentRegistry {
     }
 
     private static let store = Locked(Store())
+    private static let session = PerRequest(Session())
 
     public static func reset() {
         store.withLock { $0 = Store() }
+        session.clear()
     }
 
     public static func configure(debug: Bool) {
@@ -305,7 +350,7 @@ public enum ComponentRegistry {
     }
 
     public static func beginRenderSession(prefix: String? = nil) {
-        store.withLock { st in
+        session.withLock { st in
             st.idCounter = 0
             st.idPrefix = prefix ?? "pe-\(LynCrypto.randomHex(3))-"
             st.usedScripts.removeAll()
@@ -331,6 +376,15 @@ public enum ComponentRegistry {
     }
 
     public static func render(_ name: String, props: [String: LynValue] = [:]) throws -> String {
+        try render(name, props: props, plain: false) { entry, ctx in try entry.renderer(props, ctx) }
+    }
+
+    /// Renders a compiled component's tag: body calls it with its typed props.
+    public static func render(_ name: String, plain: Bool, body: (ComponentContext) throws -> LynNode) throws -> String {
+        try render(name, props: [:], plain: plain) { _, ctx in try body(ctx).renderHtml() }
+    }
+
+    private static func render(_ name: String, props: [String: LynValue], plain: Bool, _ run: (Entry, ComponentContext) throws -> String) throws -> String {
         guard let entry = get(name) else {
             throw LynFrameworkError("Unknown component '\(name)'")
         }
@@ -340,19 +394,23 @@ public enum ComponentRegistry {
                 return perm.fallback
             }
         }
-        let id = store.withLock { st -> String in
+        if entry.attributes.authRequired {
+            guard let user = Auth.user() else { return "" }
+            if let ability = entry.attributes.authAbility, !Auth.can(ability, user: user) { return "" }
+        }
+        let id = session.withLock { st -> String in
             let next = "\(st.idPrefix)\(st.idCounter)"
             st.idCounter += 1
             return next
         }
-        let ctx = ComponentContext(id: id, component: entry.name)
+        let ctx = ComponentContext(id: id, component: entry.name, plain: plain)
         for (k, v) in props { ctx.setProp(k, v) }
-        let rawHtml = try entry.renderer(props, ctx)
+        let rawHtml = try run(entry, ctx)
         let wrapped = try ctx.wrapOutput(rawHtml)
 
-        if ctx.isInteractive || entry.isInteractive {
+        if !plain && (ctx.isInteractive || entry.isInteractive) {
             let debugMode = isDebug()
-            store.withLock { st in
+            session.withLock { st in
                 st.hadInteractive = true
                 if !ctx.liveEntries.isEmpty { st.hadLive = true }
                 if !st.usedComponents.contains(entry.name) {
@@ -367,7 +425,7 @@ public enum ComponentRegistry {
 
     public static func collectRenderedAssets() -> (script: String, hasInteractive: Bool, hasLive: Bool) {
         let debugMode = isDebug()
-        return store.withLock { st in
+        return session.withLock { st in
             var fullScript = st.usedScripts.joined(separator: "\n")
             if debugMode && st.hadInteractive {
                 fullScript += "\nwindow.__lyn&&(window.__lyn.islands=()=>Array.from(document.querySelectorAll('[data-pe-id]')).map(el=>({id:el.getAttribute('data-pe-id'),component:el.getAttribute('data-pe-comp'),element:el})));"
@@ -410,18 +468,23 @@ public enum ServerRegistry {
         public let attributes: HandlerAttributes
         public let handler: @Sendable ([LynValue], [String: LynValue]) throws -> LynValue
         public let sourceFile: String?
+        /// Whether browsers may call it. To them, the others are unknown functions: those of the admin console, and those that
+        /// no browser code of the app calls.
+        public let exposed: Bool
 
         public init(
             name: String,
             params: [RpcParamSpec] = [],
             attributes: HandlerAttributes = HandlerAttributes(),
             sourceFile: String? = nil,
+            exposed: Bool = true,
             handler: @escaping @Sendable ([LynValue], [String: LynValue]) throws -> LynValue
         ) {
             self.name = name
             self.params = params
             self.attributes = attributes
             self.sourceFile = sourceFile
+            self.exposed = exposed
             self.handler = handler
         }
     }
@@ -583,7 +646,7 @@ public enum ServerRegistry {
                     continue
                 }
                 let rawArgs = itemObj["args"] ?? .array([])
-                let outcome = invokeSingle(fn: fn, rawArgs: rawArgs, request: request)
+                let outcome = invokeSingle(fn: fn, rawArgs: rawArgs, request: request, fromBrowser: !Mesh.isIsolatedService())
                 if outcome.ok {
                     results.append(.object([("ok", .bool(true)), ("result", outcome.result)]))
                 } else {
@@ -600,7 +663,7 @@ public enum ServerRegistry {
             return fail("Missing 'fn' in RPC payload", status: 400)
         }
         let rawArgs = envObj["args"] ?? .array([])
-        let outcome = invokeSingle(fn: fn, rawArgs: rawArgs, request: request)
+        let outcome = invokeSingle(fn: fn, rawArgs: rawArgs, request: request, fromBrowser: !Mesh.isIsolatedService())
         if outcome.ok {
             return rpcResponse(.object([("ok", .bool(true)), ("result", outcome.result)]), status: 200)
         }
@@ -615,7 +678,7 @@ public enum ServerRegistry {
         public let data: [String: LynValue]?
     }
 
-    public static func invokeSingle(fn: String, rawArgs: LynValue, request: Request) -> InvocationResult {
+    public static func invokeSingle(fn: String, rawArgs: LynValue, request: Request, fromBrowser: Bool = false) -> InvocationResult {
         // Validate function name format
         guard isValidFunctionName(fn) else {
             return InvocationResult(ok: false, status: 404, result: .null, error: "Unknown server function '\(fn)'", data: nil)
@@ -639,6 +702,9 @@ public enum ServerRegistry {
 
         // Check global guard with canonical name
         let entry = get(fn)
+        if fromBrowser, let entry, !entry.exposed || Admin.isPrivate(entry.name, entry.attributes) {
+            return InvocationResult(ok: false, status: 404, result: .null, error: "Unknown server function '\(fn)'", data: nil)
+        }
         let canonicalName = entry?.name ?? fn
 
         if let guardFn = store.withLock({ $0.guardFn }) {
@@ -654,7 +720,7 @@ public enum ServerRegistry {
                 return InvocationResult(ok: false, status: 403, result: .null, error: "Service '\(Mesh.selfName())' does not own '\(canonicalName)'", data: nil)
             }
         } else if let remoteService = Mesh.serviceFor(function: canonicalName, explicitService: entry?.attributes.service),
-                  remoteService != Mesh.selfName() {
+                  remoteService != Mesh.selfName(), entry == nil || Mesh.isSplit() { // (one program that isn't split runs them all)
             do {
                 let remoteResult = try Mesh.call(service: remoteService, fn: canonicalName, args: rawArgs, request: request)
                 return InvocationResult(ok: true, status: 200, result: remoteResult, error: nil, data: nil)
@@ -690,7 +756,7 @@ public enum ServerRegistry {
             if let mapped = store.withLock({ $0.exceptionMapper?(error) }) {
                 return InvocationResult(ok: false, status: mapped.status, result: .null, error: mapped.message, data: mapped.data)
             }
-            store.withLock { $0.errorReporter?(error, entry.name) }
+            if let report = store.withLock({ $0.errorReporter }) { report(error, entry.name) } else { ErrorLog.report(error, at: "\(entry.name)()") }
             let msg = isDebug() ? "\(entry.name)(): \(error.localizedDescription)" : "Server function \(entry.name)() failed"
             return InvocationResult(ok: false, status: 500, result: .null, error: msg, data: nil)
         }

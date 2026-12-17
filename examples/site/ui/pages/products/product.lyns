@@ -1,21 +1,27 @@
 import LynSwift
 
+// @Route picks the URL instead of the file's name. {sku} fills the parameter.
+// The file is still in products/, so it gets the layouts of the other pages here.
 @Route("/products/{sku}")
-func Product(sku: String) -> LynNode {
-    Page.title("Product")
+func ProductPage(sku: String) -> LynNode {
+    if sku == "tea" { Page.redirect("/products/green-tea") }
+    guard let product = catalog().first(where: { $0.sku == sku }) else { Page.notFound() }
+    Page.title(product.name)
     var qty = state(1)
-    var cart = context("cart", [:])
+    var cart: [String: Int] = context("cart", [:]) // sku: quantity, shared with the layout's cart count
 
     return (
         <article>
-            <h1>{sku}</h1>
+            <h1>{product.name}</h1>
+            <p>{product.about}</p>
             <p>
                 <button onClick={() => qty = max(1, qty - 1)}>-</button>
                 {qty}
-                <button onClick={() => qty = qty + 1}>+</button>
-                <button class="add" onClick={() => cart[sku] = (cart[sku] || 0) + qty}>Add to cart</button>
+                <button onClick={() => qty += 1}>+</button>
+                {" "}{money(product.cents)} each
+                {" "}<button class="add" onClick={() => cart[sku] = (cart[sku] ?? 0) + qty}>Add to cart</button>
             </p>
-            <p class="in-cart">{(cart[sku] || 0) > 0 ? "\(cart[sku]) in your cart" : ""}</p>
+            <p class="in-cart">{(cart[sku] ?? 0) > 0 ? "\(cart[sku] ?? 0) in your cart" : ""}</p>
             <p><a href="/products">Back to products</a></p>
         </article>
     )

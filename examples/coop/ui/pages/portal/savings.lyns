@@ -1,0 +1,111 @@
+import LynSwift
+
+@Route("/savings")
+func Savings() -> LynNode {
+    let me = try viewer()
+    var data = live(loadSavings())
+    var flash = state("")
+    var problem = state("")
+    var tab = state("deposit")
+    var target = state(me.id)
+    var account = state("regular_savings")
+    var toAccount = state("share_capital")
+    var amount = state("1000")
+    var note = state("")
+    var savingsPct = state("2.0")
+    var cbuPct = state("4.5")
+    Page.title("Savings & CBU — BayaniCoop")
+
+    let accounts = [["regular_savings", "Regular Savings"], ["share_capital", "Share Capital (CBU)"], ["time_deposit", "Time Deposit"]]
+    let tabs = [["deposit", "Deposit"], ["withdraw", "Withdraw"], ["transfer", "Transfer"]] + (me.isStaff ? [["dividends", "Post Interest & Dividends"]] : [])
+
+    func done(message: String) {
+        data = try loadSavings()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func submit(e: Event) {
+        e.preventDefault()
+        do {
+            if tab == "deposit" {
+                _ = try savingsDeposit(target, account, Double(amount) ?? 0, note)
+                done("Deposit posted!")
+            } else if tab == "withdraw" {
+                _ = try savingsWithdraw(account, Double(amount) ?? 0, note)
+                done("Withdrawal completed!")
+            } else if tab == "transfer" {
+                _ = try savingsTransfer(account, toAccount, Double(amount) ?? 0)
+                done("Transfer completed!")
+            } else {
+                _ = try savingsPostDividends(Double(savingsPct) ?? 0, Double(cbuPct) ?? 0)
+                done("Posted interest & dividends to all active members!")
+            }
+        } catch {
+            failed(error.localizedDescription)
+        }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            <div class="tabs">
+                {tabs.map { t in <button key={t[0]} type="button" class={tab == t[0] ? "tab-btn active" : "tab-btn"} onClick={() => tab = t[0]}>{t[1]}</button> }}
+            </div>
+            <div class="grid grid-3" style="margin-bottom:16px">
+                <Stat label="Share Capital (CBU)" value={"₱" + formatNumber(data.me.shareCapital, 2)} note="Keeps at least ₱1,000" />
+                <Stat label="Regular Savings" value={"₱" + formatNumber(data.me.regularSavings, 2)} />
+                <Stat label="Time Deposit" value={"₱" + formatNumber(data.me.timeDeposit, 2)} />
+            </div>
+            <div class="card">
+                <h2 class="card-title">
+                    {tab == "deposit" ? "Deposit to Account" : tab == "withdraw" ? "Withdraw from Own Account" : tab == "transfer" ? "Inter-Account Transfer" : "Distribute Interest & Share Capital Dividends"}
+                </h2>
+                <form class="form-grid" style="margin-top:12px" onSubmit={submit}>
+                    {tab == "dividends" ? (
+                        <>
+                            <label class="field"><span>Savings Interest (%)</span><input name="savingsPct" type="number" step="0.1" value={savingsPct} onInput={(e) => savingsPct = e.target.value} /></label>
+                            <label class="field"><span>CBU Dividend (%)</span><input name="cbuPct" type="number" step="0.1" value={cbuPct} onInput={(e) => cbuPct = e.target.value} /></label>
+                        </>
+                    ) : (
+                        <>
+                            {tab == "deposit" && me.isStaff ? (
+                                <label class="field">
+                                    <span>Target Member (Teller)</span>
+                                    <select name="member" value={target} onChange={(e) => target = Int(e.target.value) ?? 0}>
+                                        {data.members.map { m in <option key={m.id} value={m.id}>{m.name} ({m.memberCode})</option> }}
+                                    </select>
+                                </label>
+                            ) : nil}
+                            <label class="field">
+                                <span>{tab == "transfer" ? "From Account" : "Account"}</span>
+                                <select name="account" value={account} onChange={(e) => account = e.target.value}>
+                                    {accounts.map { a in <option key={a[0]} value={a[0]}>{a[1]}</option> }}
+                                </select>
+                            </label>
+                            {tab == "transfer" ? (
+                                <label class="field">
+                                    <span>To Account</span>
+                                    <select name="toAccount" value={toAccount} onChange={(e) => toAccount = e.target.value}>
+                                        {accounts.map { a in <option key={a[0]} value={a[0]}>{a[1]}</option> }}
+                                    </select>
+                                </label>
+                            ) : nil}
+                            <label class="field"><span>Amount (₱)</span><input name="amount" type="number" min="1" step="0.01" value={amount} onInput={(e) => amount = e.target.value} /></label>
+                            {tab != "transfer" ? <label class="field"><span>Note</span><input name="note" value={note} placeholder="Payroll contribution" onInput={(e) => note = e.target.value} /></label> : nil}
+                        </>
+                    )}
+                    <div class="field full">
+                        <button type="submit" class="btn btn-primary">
+                            {tab == "deposit" ? "Post Deposit" : tab == "withdraw" ? "Confirm Withdrawal" : tab == "transfer" ? "Transfer Funds" : "Post Dividends to All Active Members"}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    )
+}

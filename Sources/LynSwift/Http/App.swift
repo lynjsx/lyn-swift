@@ -15,18 +15,19 @@ public final class LynApp: @unchecked Sendable {
     public private(set) var studio: Studio?
     public private(set) var adminPanel: AdminPanel?
     public private(set) var profiler: Profiler?
-    public var navigation: String = "spa"
+    /// `spa`: links swap the page in place. `mpa`: they load it. From lyn.json, unless the bootstrap says otherwise
+    public var navigation: String { get { routes.navigationMode } set { routes.navigationMode = newValue } }
     public var rpcPath: String = ServerRegistry.defaultPath
     public var runtimePath: String = BrowserRuntime.defaultPath
     public var cspNonce: String?
-    public var onProjectRefresh: (@Sendable () -> Void)?
+    /// The file where `lyns serve` says how the last build went (see AppBuilder)
+    var buildStatus: String?
 
     public init(project: LynProject? = nil, routes: RouteTable? = nil) {
         self.project = project
         self.routes = routes ?? project?.routes ?? RouteTable()
         if let p = project {
             self.navigation = p.config.navigation
-            _ = try? DemoBootstrap.installIfDetected(on: self, projectDir: p.rootDir)
         }
     }
 
@@ -51,7 +52,7 @@ public final class LynApp: @unchecked Sendable {
         guard let project else {
             throw LynFrameworkError("App.hot() requires a LynProject")
         }
-        self.hmr = Hmr(project: project)
+        self.hmr = Hmr(project: project, buildStatus: buildStatus)
         ComponentRegistry.configure(debug: true)
         ServerRegistry.configure(debug: true)
         return self
@@ -77,6 +78,8 @@ public final class LynApp: @unchecked Sendable {
             globalMiddlewareNames: middlewares.map(\.middlewareName),
             adminPrefix: adminPanel?.config.prefix
         )
+        // A console that the bootstrap made before links to Studio too
+        if let console = adminPanel, console.config.studioUrl == nil { try enableAdmin(console.config) }
         return self
     }
 
@@ -105,6 +108,10 @@ public final class LynApp: @unchecked Sendable {
 
     /// Dispatches a single HTTP `Request` through the complete Lyn-Swift lifecycle.
     public func handle(_ request: Request) -> Response {
+        RequestScope.run(request) { handleInScope(request) }
+    }
+
+    private func handleInScope(_ request: Request) -> Response {
         let start = Date()
         Mesh.bootFromEnvIfNeeded()
         _ = Session.start(from: request)
@@ -120,7 +127,7 @@ public final class LynApp: @unchecked Sendable {
             }
             if studio == nil {
                 // Enforce baseline H-01 check on HMR even if Studio wasn't explicitly enabled
-                if Env.isProduction() || !Request.isLoopbackIp(request.remoteAddr) || request.isCrossSite() {
+                if Env.isProduction() || !request.isLocal || request.isCrossSite() {
                     return Response.text("Forbidden", status: 403)
                 }
             }
@@ -144,6 +151,7 @@ public final class LynApp: @unchecked Sendable {
             }
         } catch {
             errMsg = error.localizedDescription
+            if !(error is CompileError) { ErrorLog.report(error, at: "\(request.method) \(request.path)") } // (lyns serve printed those)
             if hmr != nil && !Env.isProduction() {
                 response = ErrorPage.render(error: error, project: project, request: request, queries: capturedQueries.current)
             } else {
@@ -155,7 +163,13 @@ public final class LynApp: @unchecked Sendable {
             }
         }
 
-        response = Session.applyPendingCookie(to: response)
+        // A response that shared caches may keep never carries a cookie: they would give its session to every visitor
+        if response.header("Cache-Control")?.lowercased().contains("public") == true {
+            response.removeHeader("Set-Cookie")
+            _ = Session.applyPendingCookie(to: Response.text(""))
+        } else {
+            response = Session.applyPendingCookie(to: response)
+        }
         response = applySecurityHeadersIfNeeded(response, request: request)
 
         if let profiler, !request.path.hasPrefix("/_lyn/lyn.js"), request.path != Hmr.path {
@@ -207,11 +221,13 @@ public final class LynApp: @unchecked Sendable {
             return staticRes
         }
 
+        // A change that doesn't compile: this is the last build, so its pages say what is wrong
+        if let path = buildStatus, let e = Self.buildErrors(path) { throw e }
+
         // 5. Dev incremental refresh + Server-Timing
         var compileTimingHeader: String?
         if hmr != nil, let project {
             let (count, ms) = try project.refresh()
-            if count > 0 { onProjectRefresh?() }
             compileTimingHeader = String(format: "lyn-compile;dur=%.2f;desc=\"%d file(s)\"", ms, count)
         }
 
@@ -226,13 +242,22 @@ public final class LynApp: @unchecked Sendable {
         var pageRes = routes.handlePage(
             request,
             hmrPath: hmr != nil ? Hmr.path : nil,
-            rpcPath: rpcPath
+            rpcPath: rpcPath,
+            runtimePath: runtimePath
         )
         if let ct = compileTimingHeader {
             let renderMs = Date().timeIntervalSince(renderStart) * 1000.0
             pageRes.setHeader("Server-Timing", "\(ct), lyn-render;dur=\(String(format: "%.2f", renderMs))")
         }
         return pageRes
+    }
+
+    static func buildErrors(_ path: String) -> CompileError? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8), text.hasPrefix("error"),
+              let json = text.split(separator: "\n", maxSplits: 1).last,
+              let list = (try? LynValue.parseJSON(String(json)))?.arrayValue, let first = list.first else { return nil }
+        let rest = list.dropFirst().map { "\n\($0["file"]?.coercedString ?? ""):\($0["line"]?.coercedString ?? ""): \($0["message"]?.coercedString ?? "")" }.joined()
+        return CompileError((first["message"]?.coercedString ?? "") + rest, file: first["file"]?.coercedString ?? "", line: first["line"]?.intValue ?? 1, column: first["column"]?.intValue ?? 1)
     }
 
     /// Applies default `SecurityHeaders` unless a custom `SecurityHeaders` middleware is already in `middlewares`
@@ -247,6 +272,7 @@ public final class LynApp: @unchecked Sendable {
     /// Starts the built-in concurrent HTTP/1.1 server.
     @discardableResult
     public func serve(host: String = "127.0.0.1", port: UInt16 = 8080, blocking: Bool = true) throws -> HttpServer {
+        try Schedule.check()
         let server = HttpServer(host: host, port: port, publicDir: project?.publicDir) { [weak self] req in
             guard let self else { return Response.text("Server stopped", status: 503) }
             return self.handle(req)

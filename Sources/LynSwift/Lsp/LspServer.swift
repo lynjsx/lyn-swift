@@ -96,11 +96,11 @@ public final class LspServer: @unchecked Sendable {
                 contentLength = Int(parts[1].trimmingCharacters(in: .whitespaces))
             }
         }
-        guard let len = contentLength, len >= 0 else { return nil }
-        let bodyStart = range.upperBound
+        guard let len = contentLength, len >= 0, len < 1 << 30 else { return nil }
+        // (positions in Data go on from what was taken off its front)
+        let bodyStart = data.distance(from: data.startIndex, to: range.upperBound)
         guard data.count >= bodyStart + len else { return nil }
-        let payload = Data(data[bodyStart..<(bodyStart + len)])
-        return (payload, bodyStart + len)
+        return (Data(data[range.upperBound..<data.index(range.upperBound, offsetBy: len)]), bodyStart + len)
     }
 
     /// Processes a single JSON-RPC 2.0 request or notification (also used directly in unit tests).
@@ -211,7 +211,7 @@ public final class LspServer: @unchecked Sendable {
     public func diagnostics(uri: String, text: String) -> [LynValue] {
         let path = Self.uriToPath(uri) ?? uri
         do {
-            _ = try FileCompiler.compile(source: text, filePath: path)
+            _ = try project?.compileFileBuffer(path: path, text: text) ?? FileCompiler.compile(source: text, filePath: path)
             return []
         } catch let err as CompileError {
             let l = max(0, err.line - 1)
@@ -324,7 +324,7 @@ public final class LspServer: @unchecked Sendable {
     private func documentSymbols(uri: String) -> [LynValue] {
         let text = openDocs[uri] ?? ""
         let path = Self.uriToPath(uri) ?? uri
-        guard let compiled = try? FileCompiler.compile(source: text, filePath: path) else { return [] }
+        guard let compiled = try? project?.compileFileBuffer(path: path, text: text) ?? FileCompiler.compile(source: text, filePath: path) else { return [] }
         return compiled.functions.map { fn in
             let l = max(0, fn.sourceLine - 1)
             let range = LynValue.object([

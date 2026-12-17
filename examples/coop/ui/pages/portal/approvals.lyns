@@ -1,0 +1,153 @@
+import LynSwift
+
+@Route("/approvals")
+func Approvals() -> LynNode {
+    let me = try viewer()
+    var data = live(loadApprovals())
+    var flash = state("")
+    var problem = state("")
+    Page.title("Approvals Queue — BayaniCoop")
+
+    func done(message: String) {
+        data = try loadApprovals()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func decideMember(id: Int, name: String, decision: String) {
+        do {
+            _ = try submitMemberDecision(id, decision)
+            done(decision == "approve" ? "Approved \(name)" : "Rejected \(name)")
+        } catch { failed(error.localizedDescription) }
+    }
+    func review(id: Int, decision: String) {
+        do {
+            _ = try submitStaffLoanDecision(id, decision)
+            done(decision == "approve" ? "Loan reviewed & endorsed" : "Loan rejected")
+        } catch { failed(error.localizedDescription) }
+    }
+    func disburse(id: Int) {
+        do {
+            _ = try submitDisburseLoan(id)
+            done("Loan disbursed!")
+        } catch { failed(error.localizedDescription) }
+    }
+    func vote(id: Int, choice: String) {
+        do {
+            _ = try submitBoardLoanDecision(id, choice, "")
+            done(choice == "approve" ? "Voted Approve" : "Voted Reject")
+        } catch { failed(error.localizedDescription) }
+    }
+    func step(id: Int, action: String, message: String) {
+        do {
+            _ = try submitVoucherStep(id, action)
+            done(message)
+        } catch { failed(error.localizedDescription) }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            {!me.isStaff ? <div class="alert alert-warning">You are viewing the Approvals Queue in read-only mode. Switch to Staff or Director to take action.</div> : nil}
+
+            <div class="card">
+                <h2 class="card-title">1. Pending Membership Signups ({data.applicants.count})</h2>
+                {data.applicants.isEmpty ? <p class="muted">No pending signups.</p> : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Code</th><th>Applicant</th><th>Dept</th><th class="num">Pledged CBU</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.applicants.map { m in
+                                    <tr key={m.id}>
+                                        <td class="mono">{m.memberCode}</td><td>{m.name}</td><td>{m.department}</td><td class="num">₱{formatNumber(m.pledgedShareCapital, 2)}</td>
+                                        <td class="row-actions">{me.isStaff ? (
+                                            <>
+                                                <button type="button" class="btn btn-primary btn-sm" onClick={() => decideMember(m.id, m.name, "approve")}>Approve</button>
+                                                <button type="button" class="btn btn-danger btn-sm" onClick={() => decideMember(m.id, m.name, "reject")}>Reject</button>
+                                            </>
+                                        ) : <span>Read-only</span>}</td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            <div class="card" style="margin-top:16px">
+                <h2 class="card-title">2. Staff Loan Review &amp; Disbursement ({data.staffLoans.count})</h2>
+                {data.staffLoans.isEmpty ? <p class="muted">No loans awaiting staff review or disbursement.</p> : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Principal</th><th>Status</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.staffLoans.map { l in
+                                    <tr key={l.id}>
+                                        <td class="mono">{l.loanNumber}</td><td>{l.memberName}</td><td class="num">₱{formatNumber(l.principal, 2)}</td><td><StatusBadge status={l.status} /></td>
+                                        <td class="row-actions">{!me.isStaff ? <span>Read-only</span> : l.status == "pending_staff" ? (
+                                            <>
+                                                <button type="button" class="btn btn-primary btn-sm" onClick={() => review(l.id, "approve")}>Endorse</button>
+                                                <button type="button" class="btn btn-danger btn-sm" onClick={() => review(l.id, "reject")}>Reject</button>
+                                            </>
+                                        ) : <button type="button" class="btn btn-accent btn-sm" onClick={() => disburse(l.id)}>Disburse Funds</button>}</td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            <div class="card" style="margin-top:16px">
+                <h2 class="card-title">3. Board Loan Queue ({data.boardLoans.count})</h2>
+                {data.boardLoans.isEmpty ? <p class="muted">No high-value loans pending Board quorum.</p> : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Principal</th><th>Votes</th><th>Director Vote</th></tr></thead>
+                            <tbody>
+                                {data.boardLoans.map { l in
+                                    <tr key={l.id}>
+                                        <td class="mono">{l.loanNumber}</td><td>{l.memberName}</td><td class="num">₱{formatNumber(l.principal, 2)}</td><td>{l.boardVotes.count} vote(s)</td>
+                                        <td class="row-actions">{me.isDirector ? (
+                                            <>
+                                                <button type="button" class="btn btn-primary btn-sm" onClick={() => vote(l.id, "approve")}>Vote Approve</button>
+                                                <button type="button" class="btn btn-danger btn-sm" onClick={() => vote(l.id, "reject")}>Vote Reject</button>
+                                            </>
+                                        ) : <span>Director only</span>}</td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            <div class="card" style="margin-top:16px">
+                <h2 class="card-title">4. Petty Cash Approvals ({data.vouchers.count})</h2>
+                <p class="muted">5. Loans awaiting their co-makers: {data.awaitingCoMakers}</p>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Voucher</th><th>Payee</th><th class="num">Amount</th><th>Status</th><th>Action</th></tr></thead>
+                        <tbody>
+                            {data.vouchers.map { v in
+                                <tr key={v.id}>
+                                    <td class="mono">{v.voucherNumber}</td><td>{v.payee}</td><td class="num">₱{formatNumber(v.amount, 2)}</td><td><StatusBadge status={v.status} /></td>
+                                    <td class="row-actions">{!me.isStaff ? <span>—</span> : v.status == "requested" ? (
+                                        <>
+                                            <button type="button" class="btn btn-primary btn-sm" onClick={() => step(v.id, "approve", "Approved voucher")}>Approve</button>
+                                            <button type="button" class="btn btn-danger btn-sm" onClick={() => step(v.id, "reject", "Rejected voucher")}>Reject</button>
+                                        </>
+                                    ) : <button type="button" class="btn btn-accent btn-sm" onClick={() => step(v.id, "disburse", "Disbursed voucher")}>Disburse</button>}</td>
+                                </tr>
+                            }}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    )
+}

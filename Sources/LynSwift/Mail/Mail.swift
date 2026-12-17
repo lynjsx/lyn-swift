@@ -6,14 +6,15 @@ public struct MailAddress: Sendable, Equatable {
     public let name: String?
 
     public init(_ email: String, name: String? = nil) throws {
-        // H-28: reject CR/LF/NUL and quoted local parts (UnicodeScalar level for Swift CRLF grapheme!)
-        if Response.containsCrLfNul(email) || email.contains("\"") {
+        // H-28: nothing that could be more than one address, or a command for the mail server
+        let email = email.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        if email.isEmpty || Response.hasControlChars(email) || email.contains(where: { "\"<>,; ".contains($0) }) {
             throw LynFrameworkError("Invalid email address '\(email)'")
         }
         if let n = name, Response.containsCrLfNul(n) {
             throw LynFrameworkError("Invalid email display name (contains CR/LF/NUL)")
         }
-        self.email = email.trimmingCharacters(in: .whitespaces)
+        self.email = email
         self.name = name?.trimmingCharacters(in: .whitespaces)
     }
 
@@ -89,10 +90,20 @@ public struct MailMessage: Sendable {
         var copy = self
         copy.htmlBody = body
         if copy.textBody == nil {
-            copy.textBody = body.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            copy.textBody = Self.plainText(body)
         }
         return copy
+    }
+
+    /// HTML as text: without its tags, each block on a line of its own.
+    static func plainText(_ html: String) -> String {
+        var t = html
+        for (pattern, with) in [
+            ("(?is)<(style|script|head)\\b.*?</\\1>", ""), ("\\s+", " "), ("(?i)<br\\s*/?>|</(p|div|h[1-6]|li|tr|table|ul|ol|section|article|header|footer|blockquote)>", "\n"), ("(?i)</t[dh]>", " "), ("<[^>]+>", "")
+        ] { t = t.replacingOccurrences(of: pattern, with: with, options: .regularExpression) }
+        for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#039;", "'"), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] { t = t.replacingOccurrences(of: a, with: b) }
+        let lines = t.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        return lines.joined(separator: "\n").replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Renders a registered `.lyns` component into HTML email body with auto plain-text fallback.
@@ -108,6 +119,10 @@ public struct MailMessage: Sendable {
         var copy = self; copy.customHeaders.append((name, value)); return copy
     }
 
+    public func replyTo(_ email: String, name: String? = nil) throws -> MailMessage {
+        var copy = self; copy.replyTo = try MailAddress(email, name: name); return copy
+    }
+
     public func attach(_ attachment: MailAttachment) -> MailMessage {
         var copy = self; copy.attachments.append(attachment); return copy
     }
@@ -119,56 +134,83 @@ public struct MailMessage: Sendable {
         guard !to.isEmpty else {
             throw LynFrameworkError("MailMessage requires at least one 'to' recipient")
         }
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+        let host = sender.email.split(separator: "@").last.map(String.init) ?? "localhost"
         var lines: [String] = [
             "From: \(sender.formatted())",
             "To: \(to.map { $0.formatted() }.joined(separator: ", "))",
             "Subject: \(encodeHeaderSubject(subject))",
+            "Date: \(date.string(from: Date()))",
             "MIME-Version: 1.0",
-            "Message-ID: <\(LynCrypto.randomHex(12))@lyn-swift.local>"
+            "Message-ID: <\(LynCrypto.randomHex(12))@\(host)>"
         ]
         if !cc.isEmpty { lines.append("Cc: \(cc.map { $0.formatted() }.joined(separator: ", "))") }
         if let rt = replyTo { lines.append("Reply-To: \(rt.formatted())") }
         for (hk, hv) in customHeaders { lines.append("\(hk): \(hv)") }
 
-        if htmlBody == nil && attachments.isEmpty {
-            lines.append("Content-Type: text/plain; charset=UTF-8")
-            lines.append("Content-Transfer-Encoding: base64")
-            lines.append("")
-            lines.append(Data((textBody ?? "").utf8).base64EncodedString(options: .lineLength76Characters))
-        } else {
-            let boundary = "lyn-\(LynCrypto.randomHex(12))"
-            lines.append("Content-Type: multipart/mixed; boundary=\"\(boundary)\"")
-            lines.append("")
-            if let txt = textBody {
-                lines.append("--\(boundary)")
-                lines.append("Content-Type: text/plain; charset=UTF-8")
-                lines.append("Content-Transfer-Encoding: base64")
-                lines.append("")
-                lines.append(Data(txt.utf8).base64EncodedString(options: .lineLength76Characters))
-            }
-            if let h = htmlBody {
-                lines.append("--\(boundary)")
-                lines.append("Content-Type: text/html; charset=UTF-8")
-                lines.append("Content-Transfer-Encoding: base64")
-                lines.append("")
-                lines.append(Data(h.utf8).base64EncodedString(options: .lineLength76Characters))
-            }
-            for att in attachments {
-                lines.append("--\(boundary)")
-                lines.append("Content-Type: \(att.mimeType); name=\"\(att.filename)\"")
-                lines.append("Content-Disposition: attachment; filename=\"\(att.filename)\"")
-                lines.append("Content-Transfer-Encoding: base64")
-                lines.append("")
-                lines.append(att.data.base64EncodedString(options: .lineLength76Characters))
-            }
-            lines.append("--\(boundary)--")
+        func part(_ type: String, _ data: Data, _ more: [String] = []) -> [String] {
+            ["Content-Type: \(type)"] + more + ["Content-Transfer-Encoding: base64", "", data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])]
         }
+        func several(_ kind: String, _ parts: [[String]]) -> [String] {
+            let boundary = "lyn-\(LynCrypto.randomHex(12))"
+            return ["Content-Type: multipart/\(kind); boundary=\"\(boundary)\"", ""] + parts.flatMap { ["--\(boundary)"] + $0 } + ["--\(boundary)--"]
+        }
+        // The same text twice: a mail program shows the last kind it knows
+        var bodies: [[String]] = []
+        if let text = textBody ?? (htmlBody == nil ? "" : nil) { bodies.append(part("text/plain; charset=UTF-8", Data(text.utf8))) }
+        if let h = htmlBody { bodies.append(part("text/html; charset=UTF-8", Data(h.utf8))) }
+        let body = bodies.count == 1 ? bodies[0] : several("alternative", bodies)
+        lines += attachments.isEmpty ? body : several("mixed", [body] + attachments.map { a in
+            let name = MailMessage.parameter("filename", a.filename)
+            return part(a.mimeType, a.data, ["Content-Disposition: attachment; \(name)"])
+        })
         return lines.joined(separator: "\r\n")
+    }
+
+    /// `filename="report.pdf"`, and for a name with other letters also the form that has them (RFC 2231).
+    private static func parameter(_ name: String, _ value: String) -> String {
+        let ascii = String(value.unicodeScalars.map { $0.value >= 0x20 && $0.value < 0x7F && $0 != "\"" && $0 != "\\" ? Character($0) : "_" })
+        if ascii == value { return "\(name)=\"\(value)\"" }
+        let letters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return "\(name)=\"\(ascii)\"; \(name)*=UTF-8''\(value.addingPercentEncoding(withAllowedCharacters: letters) ?? ascii)"
     }
 
     private func encodeHeaderSubject(_ s: String) -> String {
         if s.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value <= 0x7E }) { return s }
         return "=?UTF-8?B?\(Data(s.utf8).base64EncodedString())?="
+    }
+}
+
+/// A mail as a job's payload, and back.
+extension MailMessage {
+    var job: [String: LynValue] {
+        func address(_ a: MailAddress) -> LynValue { ["email": .string(a.email), "name": a.name.map { .string($0) } ?? .null] }
+        var out: [String: LynValue] = ["to": .array(to.map(address)), "cc": .array(cc.map(address)), "bcc": .array(bcc.map(address)), "subject": .string(subject)]
+        out["from"] = from.map(address)
+        out["replyTo"] = replyTo.map(address)
+        out["text"] = textBody.map { .string($0) }
+        out["html"] = htmlBody.map { .string($0) }
+        out["headers"] = .array(customHeaders.map { [.string($0.0), .string($0.1)] })
+        out["attachments"] = .array(attachments.map { ["name": .string($0.filename), "type": .string($0.mimeType), "data": .string($0.data.base64EncodedString())] })
+        return out
+    }
+
+    init(job: [String: LynValue]) throws {
+        func address(_ v: LynValue?) throws -> MailAddress? { try v?["email"]?.stringValue.map { try MailAddress($0, name: v?["name"]?.stringValue) } }
+        func list(_ key: String) throws -> [MailAddress] { try (job[key]?.arrayValue ?? []).compactMap(address) }
+        self.init()
+        (to, cc, bcc) = (try list("to"), try list("cc"), try list("bcc"))
+        from = try address(job["from"])
+        replyTo = try address(job["replyTo"])
+        self = try subject(job["subject"]?.stringValue ?? "")
+        textBody = job["text"]?.stringValue
+        htmlBody = job["html"]?.stringValue
+        for h in job["headers"]?.arrayValue ?? [] { self = try header(h[0]?.stringValue ?? "", h[1]?.stringValue ?? "") }
+        attachments = (job["attachments"]?.arrayValue ?? []).map {
+            MailAttachment(filename: $0["name"]?.stringValue ?? "", mimeType: $0["type"]?.stringValue ?? "", data: Data(base64Encoded: $0["data"]?.stringValue ?? "") ?? Data())
+        }
     }
 }
 
@@ -249,7 +291,7 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
         // Enforce H-28: refuse plaintext AUTH on non-loopback or when encryption == .tls/.ssl without TLS
         if encryption != .none {
             // Require explicit STARTTLS/TLS transport verification (never silently downgrade)
-            throw LynFrameworkError("SMTP \(encryption.rawValue.uppercased()) requires verified TLS relay; use HttpApiMailTransport (Resend/Postmark/Mailgun) or local relay with encryption: .none")
+            throw LynFrameworkError("SMTP over TLS isn't there yet, and Lyn doesn't send mail unencrypted without being told: use a mail service (Mailer.useResend, usePostmark, useMailgun), or a relay on this machine with encryption: .none")
         }
         if username != nil && !Request.isLoopbackIp(host) {
             throw LynFrameworkError("SMTP plaintext AUTH is refused for non-loopback host '\(host)' (H-28)")
@@ -259,37 +301,40 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
         guard let sender = message.from ?? defaultFrom else {
             throw LynFrameworkError("Missing sender address")
         }
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw LynFrameworkError("SMTP socket error") }
+        let fd: Int32
+        do { fd = try Sockets.connect(host, port, timeoutSeconds: 15) } catch { throw LynFrameworkError("SMTP: \(error.localizedDescription)") }
         defer { Darwin.close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        inet_pton(AF_INET, host == "localhost" ? "127.0.0.1" : host, &addr.sin_addr)
-        let rc = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        var buffer = Data()
+        /// The server's answer, of one line or several (`250-...`, then `250 ...`): another code than expected is an error.
+        func answer(_ code: String, to what: String) throws {
+            while true {
+                while let end = buffer.firstIndex(of: 0x0A) {
+                    let line = String(decoding: buffer[buffer.startIndex..<end], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    buffer = Data(buffer[buffer.index(after: end)...])
+                    if line.dropFirst(3).first == "-" { continue }
+                    guard line.hasPrefix(code) else { throw LynFrameworkError("The mail server \(host) refused \(what): \(line)") }
+                    return
+                }
+                var bytes = [UInt8](repeating: 0, count: 4096)
+                let n = recv(fd, &bytes, bytes.count, 0)
+                guard n > 0, buffer.count < 100_000 else { throw LynFrameworkError("The mail server \(host) didn't answer \(what)") }
+                buffer.append(contentsOf: bytes[0..<n])
+            }
         }
-        guard rc == 0 else { throw LynFrameworkError("SMTP connect failed to \(host):\(port)") }
-
-        func sendCmd(_ cmd: String) {
-            let d = Data(cmd.utf8)
-            d.withUnsafeBytes { p in if let base = p.baseAddress { _ = Darwin.send(fd, base, d.count, 0) } }
+        func say(_ command: String, _ code: String, _ what: String) throws {
+            do { try Sockets.write(fd, Data(command.utf8)) } catch { throw LynFrameworkError("The mail server \(host) closed the connection at \(what)") }
+            try answer(code, to: what)
         }
-        func readLine() -> String {
-            var buf = [UInt8](repeating: 0, count: 4096)
-            let n = Darwin.recv(fd, &buf, buf.count, 0)
-            return n > 0 ? String(decoding: buf[0..<n], as: UTF8.self) : ""
+        try answer("220", to: "the connection")
+        try say("EHLO \(sender.email.split(separator: "@").last ?? "localhost")\r\n", "250", "EHLO")
+        if let username {
+            try say("AUTH PLAIN \(Data("\u{0}\(username)\u{0}\(password ?? "")".utf8).base64EncodedString())\r\n", "235", "the sign-in")
         }
-        _ = readLine()
-        sendCmd("EHLO lyn-swift.local\r\n"); _ = readLine()
-        sendCmd("MAIL FROM:<\(sender.email)>\r\n"); _ = readLine()
-        for r in message.to + message.cc + message.bcc {
-            sendCmd("RCPT TO:<\(r.email)>\r\n"); _ = readLine()
-        }
-        sendCmd("DATA\r\n"); _ = readLine()
-        sendCmd(dataPayload); _ = readLine()
-        sendCmd("QUIT\r\n")
+        try say("MAIL FROM:<\(sender.email)>\r\n", "250", "the sender \(sender.email)")
+        for r in message.to + message.cc + message.bcc { try say("RCPT TO:<\(r.email)>\r\n", "25", "the address \(r.email)") }
+        try say("DATA\r\n", "354", "the mail")
+        try say(dataPayload, "250", "the mail")
+        try? Sockets.write(fd, Data("QUIT\r\n".utf8))
     }
 }
 
@@ -309,58 +354,66 @@ public final class HttpApiMailTransport: MailTransportProtocol, @unchecked Senda
 
     public func send(_ message: MailMessage, defaultFrom: MailAddress?) throws {
         guard let sender = message.from ?? defaultFrom else { throw LynFrameworkError("Missing 'from' address") }
+        let json = ["Content-Type": "application/json", "Accept": "application/json"]
+        func list(_ a: [MailAddress]) -> LynValue { .array(a.map { .string($0.formatted()) }) }
+        func text(_ a: [MailAddress]) -> String { a.map { $0.formatted() }.joined(separator: ", ") }
+        var body = OrderedMap()
         switch provider {
         case .resend:
-            let payload: [String: LynValue] = [
-                "from": .string(sender.formatted()),
-                "to": .array(message.to.map { .string($0.email) }),
-                "subject": .string(message.subject),
-                "html": message.htmlBody.map { .string($0) } ?? .null,
-                "text": message.textBody.map { .string($0) } ?? .null
-            ]
-            let res = try Outbound.request(
-                method: "POST",
-                url: "https://api.resend.com/emails",
-                headers: ["Authorization": "Bearer \(apiKey)", "Content-Type": "application/json"],
-                body: LynValue.object(payload).toJSONData(),
-                timeout: 15
-            )
-            guard (200...299).contains(res.status) else { throw LynFrameworkError("Resend API failed (\(res.status))") }
+            body["from"] = .string(sender.formatted())
+            body["to"] = list(message.to)
+            if !message.cc.isEmpty { body["cc"] = list(message.cc) }
+            if !message.bcc.isEmpty { body["bcc"] = list(message.bcc) }
+            if let r = message.replyTo { body["reply_to"] = .string(r.formatted()) }
+            body["subject"] = .string(message.subject)
+            if let h = message.htmlBody { body["html"] = .string(h) }
+            if let t = message.textBody { body["text"] = .string(t) }
+            if !message.customHeaders.isEmpty { body["headers"] = .object(OrderedMap(message.customHeaders.map { ($0.0, .string($0.1)) })) }
+            if !message.attachments.isEmpty {
+                body["attachments"] = .array(message.attachments.map { ["filename": .string($0.filename), "content": .string($0.data.base64EncodedString()), "content_type": .string($0.mimeType)] })
+            }
+            try post("https://api.resend.com/emails", json.merging(["Authorization": "Bearer \(apiKey)"]) { $1 }, LynValue.object(body).toJSONData())
         case .postmark:
-            let payload: [String: LynValue] = [
-                "From": .string(sender.formatted()),
-                "To": .string(message.to.map(\.email).joined(separator: ",")),
-                "Subject": .string(message.subject),
-                "HtmlBody": message.htmlBody.map { .string($0) } ?? .null,
-                "TextBody": message.textBody.map { .string($0) } ?? .null
-            ]
-            let res = try Outbound.request(
-                method: "POST",
-                url: "https://api.postmarkapp.com/email",
-                headers: ["X-Postmark-Server-Token": apiKey, "Content-Type": "application/json", "Accept": "application/json"],
-                body: LynValue.object(payload).toJSONData(),
-                timeout: 15
-            )
-            guard (200...299).contains(res.status) else { throw LynFrameworkError("Postmark API failed (\(res.status))") }
+            body["From"] = .string(sender.formatted())
+            body["To"] = .string(text(message.to))
+            if !message.cc.isEmpty { body["Cc"] = .string(text(message.cc)) }
+            if !message.bcc.isEmpty { body["Bcc"] = .string(text(message.bcc)) }
+            if let r = message.replyTo { body["ReplyTo"] = .string(r.formatted()) }
+            body["Subject"] = .string(message.subject)
+            if let h = message.htmlBody { body["HtmlBody"] = .string(h) }
+            if let t = message.textBody { body["TextBody"] = .string(t) }
+            if !message.customHeaders.isEmpty { body["Headers"] = .array(message.customHeaders.map { ["Name": .string($0.0), "Value": .string($0.1)] }) }
+            if !message.attachments.isEmpty {
+                body["Attachments"] = .array(message.attachments.map { ["Name": .string($0.filename), "Content": .string($0.data.base64EncodedString()), "ContentType": .string($0.mimeType)] })
+            }
+            try post("https://api.postmarkapp.com/email", json.merging(["X-Postmark-Server-Token": apiKey]) { $1 }, LynValue.object(body).toJSONData())
         case .mailgun:
             guard let dom = domain, !dom.isEmpty else { throw LynFrameworkError("Mailgun requires domain") }
+            var fields = [("from", sender.formatted()), ("to", text(message.to)), ("subject", message.subject)]
+            if !message.cc.isEmpty { fields.append(("cc", text(message.cc))) }
+            if !message.bcc.isEmpty { fields.append(("bcc", text(message.bcc))) }
+            if let r = message.replyTo { fields.append(("h:Reply-To", r.formatted())) }
+            if let t = message.textBody { fields.append(("text", t)) }
+            if let h = message.htmlBody { fields.append(("html", h)) }
+            fields += message.customHeaders.map { ("h:\($0.0)", $0.1) }
+            // A form with files, also without any
+            let boundary = "lyn-\(LynCrypto.randomHex(16))"
+            var form = Data()
+            for (name, value) in fields { form.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)) }
+            for a in message.attachments {
+                form.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"\(a.filename.replacingOccurrences(of: "\"", with: "%22"))\"\r\nContent-Type: \(a.mimeType)\r\n\r\n".utf8))
+                form.append(a.data)
+                form.append(Data("\r\n".utf8))
+            }
+            form.append(Data("--\(boundary)--\r\n".utf8))
             let auth = Data("api:\(apiKey)".utf8).base64EncodedString()
-            let form = [
-                "from=\(sender.formatted())",
-                "to=\(message.to.map(\.email).joined(separator: ","))",
-                "subject=\(message.subject)",
-                "text=\(message.textBody ?? "")",
-                "html=\(message.htmlBody ?? "")"
-            ].joined(separator: "&")
-            let res = try Outbound.request(
-                method: "POST",
-                url: "https://api.mailgun.net/v3/\(dom)/messages",
-                headers: ["Authorization": "Basic \(auth)", "Content-Type": "application/x-www-form-urlencoded"],
-                body: Data(form.utf8),
-                timeout: 15
-            )
-            guard (200...299).contains(res.status) else { throw LynFrameworkError("Mailgun API failed (\(res.status))") }
+            try post("https://api.mailgun.net/v3/\(dom)/messages", ["Authorization": "Basic \(auth)", "Content-Type": "multipart/form-data; boundary=\(boundary)"], form)
         }
+    }
+
+    private func post(_ url: String, _ headers: [String: String], _ body: Data) throws {
+        let res = try Outbound.request(method: "POST", url: url, headers: headers, body: body, timeout: 15)
+        guard (200...299).contains(res.status) else { throw LynFrameworkError("\(provider.rawValue.capitalized) refused the mail (\(res.status)): \(res.bodyString.prefix(300))") }
     }
 }
 
@@ -427,28 +480,22 @@ public enum Mailer {
         try LogMailTransport(logPath: logFile, summaryOnly: false).send(message, defaultFrom: defFrom)
     }
 
-    /// Dispatches email delivery through the durable job queue (`_lyn_mail_send`).
+    /// Sends through a transport of your own.
+    public static func use(_ transport: any MailTransportProtocol) {
+        state.withLock { $0.transport = transport }
+    }
+
+    static let jobName = "_lyn_mail_send"
+    /// The job that Mailer.queue makes: every worker knows it.
+    static let job: Queue.JobHandler = { payload, _ in try Mailer.send(MailMessage(job: payload)) }
+
+    /// Dispatches email delivery through the durable job queue (`_lyn_mail_send`). With attachments it has to fit a job's
+    /// payload, 1 MB.
     @discardableResult
     public static func queue(_ message: MailMessage, queueName: String = "mail") throws -> Int64 {
-        Queue.register("_lyn_mail_send") { payload, _ in
-            var msg = MailMessage()
-            if let f = payload["from"]?.stringValue { msg = try msg.from(f) }
-            for r in payload["to"]?.arrayValue ?? [] {
-                if let e = r.stringValue { msg = try msg.to(e) }
-            }
-            msg = try msg.subject(payload["subject"]?.stringValue ?? "")
-            if let h = payload["html"]?.stringValue { msg = msg.html(h) }
-            if let t = payload["text"]?.stringValue { msg = msg.text(t) }
-            try Mailer.send(msg)
-        }
-        var payload: [String: LynValue] = [
-            "to": .array(message.to.map { .string($0.email) }),
-            "subject": .string(message.subject)
-        ]
-        if let f = message.from ?? state.withLock({ $0.defaultFrom }) { payload["from"] = .string(f.email) }
-        if let h = message.htmlBody { payload["html"] = .string(h) }
-        if let t = message.textBody { payload["text"] = .string(t) }
-        return try Queue.dispatch("_lyn_mail_send", payload: payload, queue: queueName)
+        var message = message
+        message.from = message.from ?? state.withLock { $0.defaultFrom }
+        return try Queue.dispatch(jobName, payload: message.job, queue: queueName)
     }
 
     public static func sentMessages() -> [MailMessage] {

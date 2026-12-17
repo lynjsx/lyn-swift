@@ -123,6 +123,9 @@ public final class HttpServer: @unchecked Sendable {
     private func handleClient(fd: Int32, peerIp: String) {
         defer { Darwin.close(fd) }
         var tv = timeval(tv_sec: 15, tv_usec: 0)
+        // Writing to someone who has gone is an error, not the end of the program (SIGPIPE)
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 

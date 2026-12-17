@@ -78,7 +78,7 @@ public struct CronExpression: Sendable, Equatable {
         var out = Set<Int>()
         for part in field.split(separator: ",") {
             let stepParts = part.split(separator: "/")
-            guard stepParts.count <= 2 else { throw LynFrameworkError("Invalid cron field '\(field)'") }
+            guard (1...2).contains(stepParts.count) else { throw LynFrameworkError("Invalid cron field '\(field)'") }
             let step = stepParts.count == 2 ? (Int(stepParts[1]) ?? -1) : 1
             guard step >= 1 else { throw LynFrameworkError("Invalid cron step in '\(field)'") }
 
@@ -117,17 +117,22 @@ public final class ScheduledTask: @unchecked Sendable {
     public private(set) var cron: CronExpression
     public private(set) var timeZone: TimeZone = TimeZone(identifier: "UTC")!
     public private(set) var withoutOverlappingFlag: Bool = false
+    /// What is wrong with its time: then it never runs, and the app doesn't start
+    public private(set) var problem: String?
     private var whenGuard: (@Sendable () -> Bool)?
     private let action: @Sendable () throws -> Void
 
     public init(name: String, expression: String = "* * * * *", description: String = "", action: @escaping @Sendable () throws -> Void) {
         self.name = name
         self.description = description
-        self.cron = (try? CronExpression(expression)) ?? (try! CronExpression("* * * * *"))
         self.action = action
+        do { cron = try CronExpression(expression) } catch {
+            cron = try! CronExpression("0 0 31 2 *") // (never)
+            problem = error.localizedDescription
+        }
     }
 
-    @discardableResult public func cron(_ expr: String) throws -> ScheduledTask { self.cron = try CronExpression(expr); return self }
+    @discardableResult public func cron(_ expr: String) throws -> ScheduledTask { self.cron = try CronExpression(expr); problem = nil; return self }
     @discardableResult public func everyMinute() -> ScheduledTask { self.cron = try! CronExpression("* * * * *"); return self }
     @discardableResult public func everyFiveMinutes() -> ScheduledTask { self.cron = try! CronExpression("*/5 * * * *"); return self }
     @discardableResult public func hourly() -> ScheduledTask { self.cron = try! CronExpression("0 * * * *"); return self }
@@ -136,18 +141,19 @@ public final class ScheduledTask: @unchecked Sendable {
         self.cron = try! CronExpression("\(max(0, min(59, minute))) \(max(0, min(23, hour))) * * *"); return self
     }
     @discardableResult public func weeklyOn(_ dow: Int, hour: Int = 0, minute: Int = 0) -> ScheduledTask {
-        self.cron = try! CronExpression("\(minute) \(hour) * * \(dow)"); return self
+        do { cron = try CronExpression("\(minute) \(hour) * * \(dow)") } catch { problem = error.localizedDescription }
+        return self
     }
     @discardableResult public func weekdays() -> ScheduledTask { self.cron = try! CronExpression("0 9 * * 1-5"); return self }
     @discardableResult public func timezone(_ id: String) -> ScheduledTask {
-        if let tz = TimeZone(identifier: id) { self.timeZone = tz }
+        if let tz = TimeZone(identifier: id) { self.timeZone = tz } else { problem = "There is no time zone '\(id)': write it as Europe/Berlin" }
         return self
     }
     @discardableResult public func withoutOverlapping() -> ScheduledTask { self.withoutOverlappingFlag = true; return self }
     @discardableResult public func when(_ fn: @escaping @Sendable () -> Bool) -> ScheduledTask { self.whenGuard = fn; return self }
 
     public func isDue(at date: Date = Date()) -> Bool {
-        guard cron.isDue(at: date, timeZone: timeZone) else { return false }
+        guard problem == nil, cron.isDue(at: date, timeZone: timeZone) else { return false }
         if let g = whenGuard, !g() { return false }
         return true
     }
@@ -198,11 +204,20 @@ public enum Schedule {
         state.withLock { $0.tasks }
     }
 
+    /// Throws what is wrong with the times of the tasks. The app asks before it starts.
+    public static func check() throws {
+        for t in list() { if let p = t.problem { throw LynFrameworkError("Scheduled task '\(t.name)': \(p)") } }
+    }
+
     @discardableResult
     public static func runDue(at date: Date = Date(), forceAll: Bool = false) -> [RunResult] {
         let (tasks, lockDir) = state.withLock { ($0.tasks, $0.lockDir) }
         var results: [RunResult] = []
-        for task in tasks where forceAll || task.isDue(at: date) {
+        for task in tasks where forceAll || task.problem != nil || task.isDue(at: date) {
+            if let p = task.problem {
+                results.append(RunResult(name: task.name, status: "failed", error: p))
+                continue
+            }
             if task.withoutOverlappingFlag {
                 try? FilePermissions.ensurePrivateDirectory(lockDir)
                 let lockPath = (lockDir as NSString).appendingPathComponent("\(LynCrypto.sha256Hex(task.name)).lock")

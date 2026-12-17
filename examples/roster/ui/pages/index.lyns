@@ -1,0 +1,500 @@
+import LynSwift
+
+@Route("/")
+@Auth
+func Index(week: String = "", dept: String = "ALL", q: String = "", view: String = "grid") -> LynNode {
+    let isManager = Auth.can("manage_roster")
+
+    // Follows the tables that list_week_roster() reads: shifts, employees, departments, time off
+    var roster = live(list_week_roster(week))
+    var toast = context("toast", "")
+    let total = roster.summary
+    let departments = roster.departments
+    let days = roster.days
+
+    // The filters start with what the URL says, and change it without loading the page again
+    var department = state(dept.isEmpty ? "ALL" : dept.uppercased())
+    var search = state(q)
+    var shown = state(view == "coverage" ? "coverage" : "grid")
+    var country = state("US")
+    Page.title((total.open > 0 ? "(\(total.open) open) " : "") + "Roster \(roster.weekLabel)\(department == "ALL" ? "" : " · " + department) — ShiftGrid")
+
+    let (forecast, _, _, syncing, reloadForecast) = call("/api/roster/forecast?week=" + encodeURIComponent(roster.week))
+    let (builtIn, _, _, _, loadHolidays) = call("/api/holidays?year=\(roster.year)&country=" + encodeURIComponent(country))
+    // A public API on another site, when asked to; the app's own list stays until it answers
+    let (external, externalStatus, externalError, asking, askExternal) = call("https://date.nager.at/api/v3/PublicHolidays/\(roster.year)/" + encodeURIComponent(country), lazy: true)
+    let holidays = externalStatus == "success" ? external.arrayValue ?? [] : builtIn.arrayValue ?? []
+
+    let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
+    let people = roster.employees
+        .filter { department == "ALL" || $0.dept_code == department }
+        .filter { needle.isEmpty || "\($0.name) \($0.title) \($0.skills)".lowercased().contains(needle) }
+
+    // Auto-fill runs as a job
+    var filled: StartedJob? = state(nil)
+    var filling = state(false)
+    let jobId = filled?.jobId ?? 0
+
+    // The shift editor
+    var open = state(false)
+    var layer = state(zIndex("modal"))
+    var id = state(0)
+    var employeeId = state(0)
+    var departmentId = state(0)
+    var date = state("")
+    var start = state("08:00")
+    var end = state("16:30")
+    var pause = state(30)
+    var kind = state("morning")
+    var status = state("draft")
+    var notes = state("")
+    var found: Conflicts? = state(nil)
+    var saving = state(false)
+    var failure = state("")
+
+    /// 36, 37.5: hours without a zero behind the point
+    func hours(_ h: Double) -> String {
+        return h == floor(h) ? "\(Int(h))" : "\(h)"
+    }
+
+    /// The filters in the URL: a step in the history for each choice, none for each letter typed
+    func syncUrl(replace: Bool) {
+        var url = "/?week=" + encodeURIComponent(roster.week)
+        if department != "ALL" { url += "&dept=" + encodeURIComponent(department) }
+        if !search.trimmingCharacters(in: .whitespaces).isEmpty { url += "&q=" + encodeURIComponent(search.trimmingCharacters(in: .whitespaces)) }
+        if shown != "grid" { url += "&view=" + encodeURIComponent(shown) }
+        navigate(url, replace: replace, shallow: true)
+    }
+
+    func reload() {
+        roster = try list_week_roster(roster.week)
+        reloadForecast()
+    }
+
+    func check() {
+        found = try preview_shift_conflicts(employeeId, date, start, end, pause, id)
+    }
+
+    func newShift(employee: Int, inDepartment: Int, on: String) {
+        id = 0
+        employeeId = employee
+        departmentId = inDepartment
+        date = on
+        start = "08:00"
+        end = "16:30"
+        pause = 30
+        kind = "morning"
+        status = employee > 0 ? "draft" : "open"
+        notes = ""
+        failure = ""
+        layer = zIndexNext("modal")
+        open = true
+        check()
+    }
+
+    func edit(s: Shift) {
+        id = s.id
+        employeeId = s.employee_id ?? 0
+        departmentId = s.department_id
+        date = s.work_date
+        start = s.start_time
+        end = s.end_time
+        pause = s.break_mins
+        kind = s.shift_type
+        status = s.status
+        notes = s.notes
+        failure = ""
+        layer = zIndexNext("modal")
+        open = true
+        check()
+    }
+
+    func close() {
+        zIndexRelease("modal", value: layer)
+        open = false
+        failure = ""
+    }
+
+    func save(e: Event) {
+        e.preventDefault()
+        saving = true
+        failure = ""
+        do {
+            let saved = try save_shift(id, employeeId, departmentId, date, start, end, pause, kind, status, notes)
+            reload()
+            toast = (id > 0 ? "Shift updated" : "Shift scheduled") + (saved.warnings.isEmpty ? "" : " (with compliance warning)")
+            close()
+        } catch {
+            failure = error.localizedDescription
+        }
+        saving = false
+    }
+
+    func remove() {
+        saving = true
+        do {
+            _ = try delete_shift(id)
+            reload()
+            toast = "Shift deleted."
+            close()
+        } catch {
+            failure = error.localizedDescription
+        }
+        saving = false
+    }
+
+    func publish() {
+        do {
+            let count = try publish_week(roster.week)
+            reload()
+            toast = count > 0 ? "Published \(count) draft shift(s) for \(roster.weekLabel)." : "No draft shifts to publish."
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func copyWeek() {
+        do {
+            let r = try copy_previous_week(roster.week)
+            reload()
+            toast = "Copied \(r.copied) shift(s) from previous week" + (r.skipped > 0 ? " (\(r.skipped) skipped due to conflicts)." : ".")
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func autoFill() {
+        filling = true
+        toast = "Auto-Fill Open Shifts job started in durable Queue..."
+        do {
+            let job = try dispatch_auto_schedule(roster.week)
+            _ = try process_queued_jobs(3)
+            filled = job
+            reload()
+        } catch {
+            toast = error.localizedDescription
+        }
+        filling = false
+    }
+
+    func claim(shift: Int) {
+        do {
+            _ = try claim_open_shift(shift)
+            reload()
+            toast = "Open shift claimed and added to your schedule!"
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    let budget = forecast["totalBudget"]?.doubleValue ?? 0
+
+    return (
+        <div
+            class="page"
+            onMount={() => {
+                let onKey = { (e: Event) in
+                    if e.key == "Escape" && open { close() }
+                }
+                document.addEventListener("keydown", onKey)
+                return { document.removeEventListener("keydown", onKey) }
+            }}
+        >
+            <header class="page-head">
+                <div>
+                    <div class="week-nav">
+                        <a href={"/?week=" + encodeURIComponent(roster.prevWeek)} class="btn btn-sm btn-ghost">← Prev</a>
+                        <h1 class="week-title">{roster.weekLabel}</h1>
+                        <a href={"/?week=" + encodeURIComponent(roster.nextWeek)} class="btn btn-sm btn-ghost">Next →</a>
+                        <a href="/" class="btn btn-sm btn-ghost">This Week</a>
+                    </div>
+                    <p class="muted">Live synced roster · Click any cell to schedule · Zero JavaScript written</p>
+                </div>
+
+                <div class="head-actions">
+                    {isManager ? (
+                        <>
+                            <button type="button" class="btn btn-ghost" onClick={copyWeek}>⧉ Copy Prev Week</button>
+                            <button type="button" class="btn btn-ghost" onClick={autoFill} disabled={filling}>{filling ? "⚡ Auto-Filling..." : "⚡ Auto-Fill Open Shifts"}</button>
+                            <button type="button" class="btn btn-ghost" onClick={publish}>✓ Publish Drafts ({total.draft})</button>
+                            <button type="button" class="btn btn-primary" onClick={() => newShift(0, departments.first?.id ?? 0, roster.week)}>+ New Shift</button>
+                        </>
+                    ) : <span class="pill pill-info">Staff View · Claim open shifts below</span>}
+                </div>
+            </header>
+
+            {jobId > 0 ? (
+                <div class="alert alert-ok row-between">
+                    <span>Auto-Fill job <strong>#{jobId}</strong> finished!</span>
+                    <a href={"/jobs/\(jobId)"} class="btn btn-sm btn-primary">Inspect Job Report →</a>
+                </div>
+            ) : nil}
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Assigned Shifts</div>
+                    <div class="kpi-val">{total.assigned}</div>
+                    <div class="kpi-sub">{total.published} published · {total.draft} draft</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Open Shifts</div>
+                    <div class={total.open > 0 ? "kpi-val text-warn" : "kpi-val"}>{total.open}</div>
+                    <div class="kpi-sub">Ready to claim or auto-fill</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Weekly Hours &amp; OT</div>
+                    <div class="kpi-val">{hours(total.hours)}h</div>
+                    <div class={total.overtime > 0 ? "kpi-sub text-danger" : "kpi-sub"}>{hours(total.overtime)}h overtime{total.overtime > 0 ? " (1.5×)" : ""}</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Projected Budget{syncing ? <span class="muted"> · syncing…</span> : nil}</div>
+                    <div class="kpi-val">${formatNumber(forecast["projectedCost"]?.doubleValue ?? total.cost)}</div>
+                    <div class="kpi-sub">
+                        {budget > 0
+                            ? "\(forecast["budgetPct"]?.intValue ?? 0)% of $\(formatNumber(budget)) · \(forecast["understaffedDays"]?.intValue ?? 0) understaffed day(s)"
+                            : "Forecast loaded via call()"}
+                    </div>
+                </div>
+            </section>
+
+            <section class="toolbar">
+                <div class="dept-pills">
+                    <button type="button" class={department == "ALL" ? "chip active" : "chip"} onClick={() => { department = "ALL"; syncUrl(false) }}>All Depts</button>
+                    {departments.map { d in
+                        <button key={d.id} type="button" class={department == d.code ? "chip active" : "chip"} onClick={() => { department = d.code; syncUrl(false) }}>
+                            <span class="dot" style={"background:\(d.color)"}></span>{d.code}
+                        </button>
+                    }}
+                </div>
+
+                <div class="toolbar-right">
+                    <input type="search" class="search-input" placeholder="Filter employee, role, skill..." value={search} onInput={(e) => { search = e.target.value; syncUrl(true) }} />
+                    <select class="compact-select" value={country} onChange={(e) => { country = e.target.value; loadHolidays("/api/holidays?year=\(roster.year)&country=" + encodeURIComponent(country)) }}>
+                        <option value="US">Holidays: US</option>
+                        <option value="PH">Holidays: PH</option>
+                        <option value="GB">Holidays: UK</option>
+                    </select>
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => askExternal("https://date.nager.at/api/v3/PublicHolidays/\(roster.year)/" + encodeURIComponent(country))} disabled={asking}>
+                        {asking ? "Syncing API..." : externalStatus == "success" ? "✓ Nager API Synced" : "🌐 Sync Nager API"}
+                    </button>
+                    <div class="seg">
+                        <button type="button" class={shown == "grid" ? "seg-btn active" : "seg-btn"} onClick={() => { shown = "grid"; syncUrl(false) }}>Grid</button>
+                        <button type="button" class={shown == "coverage" ? "seg-btn active" : "seg-btn"} onClick={() => { shown = "coverage"; syncUrl(false) }}>Coverage</button>
+                    </div>
+                </div>
+            </section>
+
+            {externalError != nil ? <div class="alert alert-warn">External holiday API unreachable ({externalError}) — using built-in <code>/api/holidays</code> schedule.</div> : nil}
+
+            {shown == "grid" ? (
+                <div class="roster-wrap">
+                    <table class="roster-table">
+                        <thead>
+                            <tr>
+                                <th class="col-emp">Employee ({people.count})</th>
+                                {days.map { d in
+                                    let holiday = holidays.first { $0["date"]?.stringValue == d.date }
+                                    let name = holiday?["localName"]?.stringValue ?? ""
+                                    return (
+                                        <th key={d.date} class={"col-day\(d.isToday ? " today" : "")\(d.isWeekend ? " weekend" : "")"}>
+                                            <div class="day-head">
+                                                <span class="day-dow">{d.dow}</span>
+                                                <span class="day-num">{d.label}</span>
+                                            </div>
+                                            {!name.isEmpty ? <div class="holiday-pill" title={name}>★ {name}</div> : nil}
+                                        </th>
+                                    )
+                                }}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="open-row">
+                                <td class="emp-cell">
+                                    <div class="emp-title">
+                                        <span class="open-badge">OPEN</span>
+                                        <strong>Unassigned Shifts</strong>
+                                    </div>
+                                    <div class="muted small">{isManager ? "Click to assign or Auto-Fill" : "Click Claim to pick up"}</div>
+                                </td>
+                                {days.map { d in
+                                    <td key={d.date} class={d.isWeekend ? "shift-cell weekend" : "shift-cell"}>
+                                        {(roster.openShifts[d.date] ?? []).filter { department == "ALL" || $0.dept_code == department }.map { s in
+                                            <div key={s.id} class="shift-pill shift-open" style={"border-left-color:\(s.dept_color)"}>
+                                                <div class="shift-top">
+                                                    <span class="shift-time">{s.start_time}–{s.end_time}</span>
+                                                    <span class="shift-dept">{s.dept_code}</span>
+                                                </div>
+                                                <div class="shift-meta">{hours(s.hours)}h · {s.notes.isEmpty ? "Open" : s.notes}</div>
+                                                <div class="shift-actions">
+                                                    <button type="button" class="mini-btn mini-claim" onClick={() => claim(s.id)}>Claim</button>
+                                                    {isManager ? <button type="button" class="mini-btn" onClick={() => edit(s)}>Assign</button> : nil}
+                                                </div>
+                                            </div>
+                                        }}
+                                        {isManager ? <button type="button" class="cell-add" onClick={() => newShift(0, departments.first?.id ?? 0, d.date)}>+ Open</button> : nil}
+                                    </td>
+                                }}
+                            </tr>
+
+                            {people.map { p in
+                                <tr key={p.id}>
+                                    <td class="emp-cell">
+                                        <div class="emp-top">
+                                            <span class="dot" style={"background:\(p.dept_color)"}></span>
+                                            <strong>{p.name}</strong>
+                                            {p.overtime_hours > 0 ? <span class="pill pill-danger">OT +{hours(p.overtime_hours)}h</span> : nil}
+                                        </div>
+                                        <div class="muted small">{p.dept_code} · {p.title}</div>
+                                        <div class="util-row">
+                                            <div class="util-bar"><div class={p.overtime_hours > 0 ? "util-fill over" : "util-fill"} style={"width:\(min(100, p.util_pct))%"}></div></div>
+                                            <span class="small muted">{hours(p.week_hours)}/{p.max_hours_week}h</span>
+                                        </div>
+                                    </td>
+                                    {days.map { d in
+                                        let off = p.off[d.date] ?? ""
+                                        return (
+                                            <td key={d.date} class={"shift-cell\(d.isToday ? " today" : "")\(d.isWeekend ? " weekend" : "")"}>
+                                                {!off.isEmpty ? <div class="off-pill">⊘ {off} Approved</div> : nil}
+                                                {(p.shifts[d.date] ?? []).map { s in
+                                                    <button
+                                                        key={s.id}
+                                                        type="button"
+                                                        class={"shift-pill shift-\(s.shift_type)\(s.status == "draft" ? " shift-draft" : "")"}
+                                                        style={"border-left-color:\(s.dept_color)"}
+                                                        onClick={() => { if isManager { edit(s) } }}
+                                                    >
+                                                        <div class="shift-top">
+                                                            <span class="shift-time">{s.start_time}–{s.end_time}</span>
+                                                            <span class="shift-dept">{s.status == "draft" ? "DRAFT" : s.dept_code}</span>
+                                                        </div>
+                                                        <div class="shift-meta">{hours(s.hours)}h · {s.shift_type.prefix(1).uppercased() + s.shift_type.dropFirst(1)}{s.notes.isEmpty ? "" : " · " + s.notes}</div>
+                                                    </button>
+                                                }}
+                                                {isManager && off.isEmpty ? <button type="button" class="cell-add" onClick={() => newShift(p.id, p.department_id, d.date)}>+</button> : nil}
+                                            </td>
+                                        )
+                                    }}
+                                </tr>
+                            }}
+                        </tbody>
+                        <tfoot>
+                            <tr class="coverage-row">
+                                <td class="emp-cell">
+                                    <strong>Daily Staffing Coverage</strong>
+                                    <div class="muted small">Assigned vs Min Target</div>
+                                </td>
+                                {roster.coverage.map { c in
+                                    <td key={c.date} class="cov-cell">
+                                        <span class={c.shortfall > 0 ? "pill pill-warn" : "pill pill-ok"}>{c.assigned} / {c.target}</span>
+                                        {c.open > 0 ? <div class="small muted">{c.open} open</div> : nil}
+                                    </td>
+                                }}
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            ) : (
+                <section class="panel">
+                    <h2>Daily Staffing Coverage ({roster.weekLabel})</h2>
+                    <div class="cov-grid">
+                        {roster.coverage.map { c in
+                            <div key={c.date} class="cov-card">
+                                <div class="cov-date">{c.dow} {c.label}</div>
+                                <div class="cov-num">{c.assigned} <span>/ {c.target} target</span></div>
+                                <div class="progress-track">
+                                    <div class={c.shortfall > 0 ? "progress-fill fill-warn" : "progress-fill"} style={"width:\(c.target > 0 ? min(100, c.assigned * 100 / c.target) : 100)%"}></div>
+                                </div>
+                                <div class="small muted">{c.shortfall > 0 ? "Short by \(c.shortfall) staff (\(c.open) open shift(s))" : "Fully staffed ✓"}</div>
+                            </div>
+                        }}
+                    </div>
+                </section>
+            )}
+
+            {open ? (
+                <div class="modal-backdrop" style={"z-index:\(layer)"} onClick={close}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+                        <div class="modal-head">
+                            <h2>{id > 0 ? "Edit Shift #\(id)" : "Schedule New Shift"}</h2>
+                            <button type="button" class="btn btn-sm btn-ghost" onClick={close}>×</button>
+                        </div>
+
+                        <form onSubmit={save} class="stack">
+                            <div class="form-grid">
+                                <label class="field">
+                                    <span>Assigned Employee</span>
+                                    <select value={employeeId} onChange={(e) => { employeeId = Int(e.target.value) ?? 0; check() }}>
+                                        <option value="0">— Open / Unassigned Shift —</option>
+                                        {roster.employees.map { p in <option key={p.id} value={p.id}>{p.name} ({p.dept_code} · {hours(p.week_hours)}/{p.max_hours_week}h)</option> }}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Department</span>
+                                    <select value={departmentId} onChange={(e) => departmentId = Int(e.target.value) ?? 0}>
+                                        {departments.map { d in <option key={d.id} value={d.id}>{d.code} — {d.name}</option> }}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Work Date</span>
+                                    <select value={date} onChange={(e) => { date = e.target.value; check() }}>
+                                        {days.map { d in <option key={d.date} value={d.date}>{d.dow} {d.label} ({d.date})</option> }}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Shift Type</span>
+                                    <select value={kind} onChange={(e) => kind = e.target.value}>
+                                        <option value="morning">Morning</option>
+                                        <option value="afternoon">Afternoon</option>
+                                        <option value="night">Night (wraps midnight)</option>
+                                        <option value="on_call">On-Call</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Start Time</span>
+                                    <input type="time" value={start} onInput={(e) => { start = e.target.value; check() }} required />
+                                </label>
+                                <label class="field">
+                                    <span>End Time</span>
+                                    <input type="time" value={end} onInput={(e) => { end = e.target.value; check() }} required />
+                                </label>
+                                <label class="field">
+                                    <span>Unpaid Break (mins)</span>
+                                    <input type="number" min="0" max="180" value={pause} onInput={(e) => { pause = Int(e.target.value) ?? 0; check() }} />
+                                </label>
+                                <label class="field">
+                                    <span>Status</span>
+                                    <select value={status} onChange={(e) => status = e.target.value}>
+                                        <option value="draft">Draft</option>
+                                        <option value="published">Published</option>
+                                        <option value="open">Open</option>
+                                    </select>
+                                </label>
+                            </div>
+
+                            <label class="field">
+                                <span>Shift Notes</span>
+                                <input type="text" value={notes} onInput={(e) => notes = e.target.value} placeholder="e.g. Trauma coverage, Lead handover..." />
+                            </label>
+
+                            <div class="compliance-box">
+                                <div class="small muted">Paid duration: <strong>{hours(found?.hours ?? 0)}h</strong></div>
+                                {!(found?.hard ?? []).isEmpty ? <div class="alert alert-danger"><strong>Hard Conflict (blocked):</strong> {(found?.hard ?? []).joined(separator: " ")}</div> : nil}
+                                {!(found?.warnings ?? []).isEmpty ? <div class="alert alert-warn"><strong>Compliance Warning:</strong> {(found?.warnings ?? []).joined(separator: " ")}</div> : nil}
+                            </div>
+
+                            {!failure.isEmpty ? <div class="alert alert-danger">{failure}</div> : nil}
+
+                            <div class="modal-foot">
+                                {id > 0 ? <button type="button" class="btn btn-danger" onClick={remove} disabled={saving}>Delete Shift</button> : <span></span>}
+                                <div class="row-gap">
+                                    <button type="button" class="btn btn-ghost" onClick={close}>Cancel</button>
+                                    <button type="submit" class="btn btn-primary" disabled={saving || !(found?.hard ?? []).isEmpty}>{saving ? "Saving..." : id > 0 ? "Save Changes" : "Create Shift"}</button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : nil}
+        </div>
+    )
+}

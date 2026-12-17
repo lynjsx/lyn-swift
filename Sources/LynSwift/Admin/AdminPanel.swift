@@ -53,6 +53,8 @@ public struct RegisteredAdminItem: Sendable {
     public let discovery: String // "attribute" | "convention" | "registered"
     public let source: String
     public let handler: (@Sendable ([String: LynValue], Request) throws -> LynValue)?
+    /// Whether everyone may use its URL too (a health check that the console also shows)
+    public let isPublic: Bool
 
     public init(
         id: String,
@@ -66,8 +68,10 @@ public struct RegisteredAdminItem: Sendable {
         attributes: HandlerAttributes = HandlerAttributes(),
         discovery: String = "registered",
         source: String = "",
-        handler: (@Sendable ([String: LynValue], Request) throws -> LynValue)? = nil
+        handler: (@Sendable ([String: LynValue], Request) throws -> LynValue)? = nil,
+        isPublic: Bool = false
     ) {
+        self.isPublic = isPublic
         self.id = id
         self.kind = kind
         self.fn = fn ?? id
@@ -143,7 +147,8 @@ public enum Admin {
         params: [RpcParamSpec] = [],
         fields: [AdminFieldSpec] = [],
         attributes: HandlerAttributes = HandlerAttributes(),
-        source: String = ""
+        source: String = "",
+        isPublic: Bool = false
     ) {
         var fMap: [String: AdminFieldSpec] = [:]
         for f in fields { fMap[f.name] = f }
@@ -151,7 +156,7 @@ public enum Admin {
             $0.items[id] = RegisteredAdminItem(
                 id: id, kind: "endpoint", fn: fn, method: method.uppercased(), path: path,
                 spec: spec, params: params, fieldSpecs: fMap, attributes: attributes,
-                discovery: "attribute", source: source, handler: nil
+                discovery: "attribute", source: source, handler: nil, isPublic: isPublic
             )
         }
     }
@@ -169,6 +174,16 @@ public enum Admin {
     }
 
     public static func allGroups() -> [String: AdminGroupMeta] { state.withLock { $0.groups } }
+    /// Whether a function is the console's alone: an admin item without a guard of its own. Elsewhere, only who signed in
+    /// at the console may run it.
+    static func isPrivate(_ fn: String, _ attributes: HandlerAttributes) -> Bool {
+        guard !attributes.isGuarded else { return false }
+        let name = fn.lowercased()
+        return state.withLock { $0.items.values.contains { $0.fn.lowercased() == name && !$0.isPublic } }
+    }
+    static var isSignedIn: Bool { Session.get(AdminPanel.sessionAuthKey) != nil }
+    static func refuses(_ fn: String, _ attributes: HandlerAttributes) -> Bool { isPrivate(fn, attributes) && !isSignedIn }
+
     public static func allItems() -> [RegisteredAdminItem] { state.withLock { Array($0.items.values) } }
 }
 
@@ -226,10 +241,7 @@ public final class AdminPanel: @unchecked Sendable {
     public let project: LynProject?
 
     public init(config: AdminPanelConfig = AdminPanelConfig(), routes: RouteTable, project: LynProject? = nil) throws {
-        let hasEnvPassword = !(Env.get("LYN_ADMIN_PASSWORD") ?? "").isEmpty
-            || !(Env.get("LYN_ADMIN_PASSWORD_HASH") ?? "").isEmpty
-            || !(Env.get("ADMIN_PASSWORD") ?? "").isEmpty
-            || !(Env.get("ADMIN_PASSWORD_HASH") ?? "").isEmpty
+        let hasEnvPassword = Self.envPassword
         if Env.isProduction() && config.guardFn == nil && config.ability == nil && config.authenticate == nil && !hasEnvPassword {
             throw LynFrameworkError("AdminPanel refuses to boot in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD[_HASH]")
         }
@@ -248,6 +260,7 @@ public final class AdminPanel: @unchecked Sendable {
     }
 
     public func handle(_ request: Request, rawPeerIp: String) -> Response {
+        Auth.enterConsole()
         // Host allow-list validation (DNS rebinding protection when configured or in dev loopback)
         if let hostErr = hostError(for: request) {
             return adminResponse(Response.json(["error": .string(hostErr)], status: 403))
@@ -256,7 +269,7 @@ public final class AdminPanel: @unchecked Sendable {
         let sub = String(request.path.dropFirst(config.prefix.count))
 
         if sub == "/login" && (request.method == "GET" || request.method == "HEAD") {
-            return adminResponse(Response.html(renderLoginHtml(rawPeerIp: rawPeerIp)))
+            return adminResponse(Response.html(renderLoginHtml(request)))
         }
 
         if sub.hasPrefix("/api/") {
@@ -265,18 +278,14 @@ public final class AdminPanel: @unchecked Sendable {
             switch action {
             case "login": return adminResponse(apiLogin(request))
             case "logout": return adminResponse(apiLogout(request))
-            case "dev-login": return adminResponse(apiDevLogin(request, rawPeerIp: rawPeerIp))
+            case "dev-login": return adminResponse(apiDevLogin(request))
             default: break
             }
             if let authErr = authorizeAdmin(request, isApi: true) { return adminResponse(authErr) }
             switch action {
             case "schema": return adminResponse(apiSchema())
             case "invoke": return adminResponse(apiInvoke(request))
-            case "rbac": return adminResponse(apiRbacState())
-            case "rbac/permissions": return adminResponse(apiRbacPermissions(request))
-            case "rbac/roles": return adminResponse(apiRbacRoles(request))
-            case "rbac/groups": return adminResponse(apiRbacGroups(request))
-            case "rbac/inspect": return adminResponse(apiRbacInspect(request))
+            case "rbac", "rbac/permissions", "rbac/roles", "rbac/groups", "rbac/inspect": return adminResponse(apiRbac(action, request))
             default: return adminResponse(Response.json(["error": .string("Unknown admin API '\(action)'")], status: 404))
             }
         }
@@ -284,7 +293,7 @@ public final class AdminPanel: @unchecked Sendable {
         if sub.isEmpty || sub == "/" {
             if let authErr = authorizeAdmin(request, isApi: false) {
                 if authErr.status == 401 && config.builtInLogin {
-                    return adminResponse(Response.html(renderLoginHtml(rawPeerIp: rawPeerIp), status: 200))
+                    return adminResponse(Response.html(renderLoginHtml(request), status: 200))
                 }
                 return adminResponse(authErr)
             }
@@ -319,12 +328,25 @@ public final class AdminPanel: @unchecked Sendable {
         return nil
     }
 
-    private func canUseQuickDevLogin(rawPeerIp: String) -> Bool {
-        !Env.isProduction() && Request.isLoopbackIp(rawPeerIp)
+    private static var envPassword: Bool {
+        ["LYN_ADMIN_PASSWORD", "LYN_ADMIN_PASSWORD_HASH", "ADMIN_PASSWORD", "ADMIN_PASSWORD_HASH"].contains { !(Env.get($0) ?? "").isEmpty }
+    }
+    private var hasPassword: Bool { Self.envPassword }
+
+    private static let adminRoles: Set<String> = ["admin", "super", "superadmin", "super_admin", "owner"]
+
+    /// Whether an account of the app may sign in here: it has the console's ability or, without one, an admin's role.
+    private func isAdminAccount(_ user: [String: LynValue]) -> Bool {
+        if let ability = config.ability, !ability.isEmpty { return Auth.can(ability, user: user) }
+        return Self.adminRoles.contains((user["role"]?.stringValue ?? "").lowercased())
     }
 
-    private func devAdminAccounts(rawPeerIp: String) -> [[String: LynValue]] {
-        guard canUseQuickDevLogin(rawPeerIp: rawPeerIp) else { return [] }
+    private func canUseQuickDevLogin(_ request: Request) -> Bool {
+        !Env.isProduction() && request.isLocal
+    }
+
+    private func devAdminAccounts(_ request: Request) -> [[String: LynValue]] {
+        guard canUseQuickDevLogin(request) else { return [] }
         let adminRoles: Set<String> = ["admin", "super", "superadmin", "super_admin", "owner"]
         let real = Auth.impersonatableAccounts(limit: 50).filter {
             adminRoles.contains(($0["role"]?.stringValue ?? "").lowercased())
@@ -352,8 +374,20 @@ public final class AdminPanel: @unchecked Sendable {
             }
             return nil
         }
+        // Who signed in at the console (or used the sign-in of development). A user of the app is not an admin for being
+        // signed in: only an ability, when the console asks for one, can say so
+        let console = Session.get(Self.sessionAuthKey)?.dictionaryValue
+        if config.ability?.isEmpty ?? true {
+            if console != nil { return nil }
+            if !config.requireLogin && !hasPassword && config.authenticate == nil && !Env.isProduction() && request.isLocal {
+                // The console opens by itself on this machine: who uses it is signed in as its local admin
+                Session.put(Self.sessionAuthKey, .object(["id": "dev-admin", "name": "Local Dev Admin", "email": "admin@localhost", "role": "admin"]))
+                return nil
+            }
+            return isApi ? Response.json(["error": .string("Unauthenticated")], status: 401) : Response.text("Unauthenticated", status: 401)
+        }
         let user = currentAdminUser()
-        if config.requireLogin && user == nil {
+        if user == nil {
             return isApi ? Response.json(["error": .string("Unauthenticated")], status: 401) : Response.text("Unauthenticated", status: 401)
         }
         if let ability = config.ability, !ability.isEmpty {
@@ -392,7 +426,7 @@ public final class AdminPanel: @unchecked Sendable {
                 return finishAdminLogin(["id": .string("admin"), "email": .string(envUser), "name": .string("Administrator"), "role": .string("admin")], request: request)
             }
         }
-        if let dbUser = Auth.attempt(identifier: identity, password: password, request: request) {
+        if config.authenticate == nil, let dbUser = Auth.attempt(identifier: identity, password: password, request: request), isAdminAccount(dbUser) {
             return finishAdminLogin(dbUser, request: request)
         }
         return Response.json(["error": .string("Invalid credentials")], status: 401)
@@ -402,7 +436,6 @@ public final class AdminPanel: @unchecked Sendable {
         let clean = Auth.stripPassword(user)
         Session.regenerate(request: request)
         Session.put(Self.sessionAuthKey, .object(clean))
-        Session.put(Auth.sessionUserKey, .object(clean))
         return Response.json(["ok": .bool(true), "user": .object(clean)])
     }
 
@@ -413,9 +446,9 @@ public final class AdminPanel: @unchecked Sendable {
         return Response.json(["ok": .bool(true)])
     }
 
-    private func apiDevLogin(_ request: Request, rawPeerIp: String) -> Response {
+    private func apiDevLogin(_ request: Request) -> Response {
         guard request.method == "POST" else { return Response.json(["error": .string("Method not allowed")], status: 405) }
-        guard canUseQuickDevLogin(rawPeerIp: rawPeerIp) else {
+        guard canUseQuickDevLogin(request) else {
             return Response.json(["error": .string("Quick dev login is only available on loopback in development")], status: 403)
         }
         let body = (try? request.json()) ?? .object([:])
@@ -584,6 +617,7 @@ public final class AdminPanel: @unchecked Sendable {
                 else if p.name == "file" || it.spec.type == .import && p.name.lowercased().contains("file") { input = "file" }
                 else if !(f?.options.isEmpty ?? true) { input = "select" }
                 else if p.type == .bool { input = "checkbox" }
+                else if p.type == .array || p.type == .object { input = "json" }
                 else if p.type == .int || p.type == .double { input = "number" }
                 else if p.name.lowercased().contains("email") { input = "email" }
                 else if p.name.lowercased().contains("password") { input = "password" }
@@ -599,6 +633,8 @@ public final class AdminPanel: @unchecked Sendable {
                 obj["name"] = .string(p.name)
                 obj["label"] = .string(f?.label ?? Self.humanize(p.name))
                 obj["type"] = .string(p.type.rawValue)
+                // (what the page's form makes of its text)
+                obj["phpType"] = .string(p.type == .double ? "float" : p.type == .array || p.type == .object ? "array" : p.type.rawValue)
                 obj["input"] = .string(input)
                 obj["required"] = .bool(req)
                 obj["optional"] = .bool(!req)
@@ -687,6 +723,7 @@ public final class AdminPanel: @unchecked Sendable {
             "loggedIn": .bool(user != nil),
             "loginAvailable": .bool(config.builtInLogin),
             "user": user.map { .object($0) } ?? .null,
+            "rbac": .bool((try? rbacAccess()) != nil),
             "rbacSummary": .object([
                 ("permissions", .int(Int64(permsCount))),
                 ("roles", .int(Int64(rolesCount))),
@@ -743,11 +780,70 @@ public final class AdminPanel: @unchecked Sendable {
             if let d = err.data { out["data"] = .object(d) }
             return Response.json(out, status: err.status)
         } catch {
-            return Response.json(["error": .string(error.localizedDescription)], status: 500)
+            return Response.json(["error": .string(ErrorLog.text(error, at: "admin item \(item.id)"))], status: 500)
         }
     }
 
     // MARK: - Granular RBAC API (1:1 phpeir schema)
+
+    /// The permission to manage roles, for somebody who is no admin.
+    public static let rbacAbility = "admin.rbac"
+
+    /// What the caller may change in Access Control. Getting into the console isn't enough for it: a support account could
+    /// give itself every permission. Who has no full access can't give, take away or edit what they don't hold themselves.
+    private struct RbacAccess {
+        let user: [String: LynValue]?
+        let full: Bool
+
+        func require(_ permissions: [String]) throws {
+            for key in full ? [] : permissions.flatMap(Permissions.splitKeys) where !Permissions.allowed(key, user: user) {
+                throw RpcError("You don't hold the permission '\(key)' yourself", status: 403)
+            }
+        }
+        func require(role id: Int) throws {
+            if full { return }
+            guard let role = Permissions.allRoles().first(where: { $0.id == id }) else { throw RpcError("There is no role \(id)", status: 403) }
+            try require(role.permissions)
+        }
+        func require(group id: Int) throws {
+            if full { return }
+            guard let group = Permissions.allGroups().first(where: { $0.id == id }) else { throw RpcError("There is no group \(id)", status: 403) }
+            for role in group.roleIds { try require(role: role) }
+        }
+    }
+
+    private func rbacAccess() throws -> RbacAccess {
+        guard let user = currentAdminUser() else {
+            // The app's own guard let in somebody that it doesn't name
+            if config.guardFn != nil { return RbacAccess(user: nil, full: true) }
+            throw RpcError("Unauthenticated", status: 401)
+        }
+        let role = (user["role"]?.stringValue ?? "").lowercased()
+        // `authenticate` vouches for its users when it doesn't tell them apart by role
+        let vouched = config.authenticate != nil && config.ability == nil && config.guardFn == nil && role.isEmpty
+        let full = Self.adminRoles.contains(role) || vouched || Permissions.allowed("*", user: user)
+        guard full || Permissions.allowed(Self.rbacAbility, user: user) else {
+            throw RpcError("Access Control needs an admin's role or the permission '\(Self.rbacAbility)'", status: 403)
+        }
+        return RbacAccess(user: user, full: full)
+    }
+
+    private func apiRbac(_ action: String, _ request: Request) -> Response {
+        do {
+            let access = try rbacAccess()
+            switch action {
+            case "rbac": return apiRbacState()
+            case "rbac/permissions": return try apiRbacPermissions(request, access)
+            case "rbac/roles": return try apiRbacRoles(request, access)
+            case "rbac/groups": return try apiRbacGroups(request, access)
+            default: return apiRbacInspect(request)
+            }
+        } catch let e as RpcError {
+            return Response.json(["ok": .bool(false), "error": .string(e.message)], status: e.status)
+        } catch {
+            return Response.json(["ok": .bool(false), "error": .string(ErrorLog.text(error, at: "admin \(action)"))], status: 500)
+        }
+    }
 
     private func serializeRole(_ r: RoleRecord, groups: [UserGroupRecord]) -> LynValue {
         let gCount = groups.filter { $0.roleIds.contains(r.id) }.count
@@ -822,10 +918,11 @@ public final class AdminPanel: @unchecked Sendable {
         ])
     }
 
-    private func apiRbacPermissions(_ request: Request) -> Response {
-        let body = (try? request.json()) ?? .object([:])
+    private func apiRbacPermissions(_ request: Request, _ access: RbacAccess) throws -> Response {
+        let body = try change(request)
         if request.method == "DELETE" {
             let key = body["key"]?.stringValue ?? request.query["key"] ?? ""
+            try access.require([key])
             Permissions.deleteCustomPermission(key)
             return Response.json(["ok": .bool(true), "deleted": .bool(true)])
         }
@@ -840,61 +937,75 @@ public final class AdminPanel: @unchecked Sendable {
         return Response.json(["ok": .bool(true), "permission": .object([("key", .string(Permissions.normalizeKey(key))), ("label", .string(label)), ("category", .string(category)), ("description", .string(desc))])])
     }
 
-    private func apiRbacRoles(_ request: Request) -> Response {
-        let body = (try? request.json()) ?? .object([:])
+    /// The body of a POST or DELETE: a GET changes nothing.
+    private func change(_ request: Request) throws -> LynValue {
+        guard ["POST", "DELETE"].contains(request.method) else { throw RpcError("Method not allowed", status: 405) }
+        return request.body.isEmpty ? .object([:]) : try request.json()
+    }
+
+    private func id(_ body: LynValue, _ request: Request) throws -> Int {
+        guard let id = body["id"]?.intValue ?? request.query["id"].flatMap(Int.init), id > 0 else { throw RpcError("Missing id", status: 400) }
+        return id
+    }
+
+    private func apiRbacRoles(_ request: Request, _ access: RbacAccess) throws -> Response {
+        let body = try change(request)
         if request.method == "DELETE" {
-            guard let id = body["id"]?.intValue ?? request.query["id"].flatMap(Int.init) else {
-                return Response.json(["ok": .bool(false), "error": .string("Missing role id")], status: 400)
-            }
-            try? Permissions.deleteRole(id: id)
+            let id = try id(body, request)
+            try access.require(role: id)
+            try Permissions.deleteRole(id: id)
             return Response.json(["ok": .bool(true), "deleted": .bool(true)])
         }
         let name = (body["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return Response.json(["ok": .bool(false), "error": .string("Role name is required")], status: 422) }
-        let slug = body["slug"]?.stringValue
+        let slug = body["slug"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         let desc = body["description"]?.stringValue ?? ""
         let perms = body["permissions"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        do {
-            let r: RoleRecord
-            if let id = body["id"]?.intValue, id > 0 {
-                r = try Permissions.updateRole(id: id, name: name, description: desc, permissions: perms, slug: slug)
-            } else {
-                r = try Permissions.createRole(name: name, slug: slug, description: desc, permissions: perms)
-            }
-            return Response.json(["ok": .bool(true), "id": .int(Int64(r.id)), "slug": .string(r.slug), "role": serializeRole(r, groups: Permissions.allGroups())])
-        } catch {
-            return Response.json(["ok": .bool(false), "error": .string(error.localizedDescription)], status: 400)
+        try access.require(perms)
+        let there = Permissions.allRoles()
+        let r: RoleRecord
+        if let id = body["id"]?.intValue, id > 0 {
+            guard there.contains(where: { $0.id == id }) else { throw RpcError("There is no role \(id)", status: 404) }
+            try access.require(role: id)
+            if let slug, there.contains(where: { $0.slug == Permissions.slugify(slug) && $0.id != id }) { throw RpcError("Another role is called '\(slug)'", status: 422) }
+            r = try Permissions.updateRole(id: id, name: name, description: desc, permissions: perms, slug: slug)
+        } else {
+            // (createRole() would change a role with this name)
+            if there.contains(where: { $0.slug == Permissions.slugify(slug ?? name) }) { throw RpcError("There is a role '\(slug ?? name)' already", status: 422) }
+            r = try Permissions.createRole(name: name, slug: slug, description: desc, permissions: perms)
         }
+        return Response.json(["ok": .bool(true), "id": .int(Int64(r.id)), "slug": .string(r.slug), "role": serializeRole(r, groups: Permissions.allGroups())])
     }
 
-    private func apiRbacGroups(_ request: Request) -> Response {
-        let body = (try? request.json()) ?? .object([:])
+    private func apiRbacGroups(_ request: Request, _ access: RbacAccess) throws -> Response {
+        let body = try change(request)
         if request.method == "DELETE" {
-            guard let id = body["id"]?.intValue ?? request.query["id"].flatMap(Int.init) else {
-                return Response.json(["ok": .bool(false), "error": .string("Missing group id")], status: 400)
-            }
-            try? Permissions.deleteUserGroup(id: id)
+            let id = try id(body, request)
+            try access.require(group: id)
+            try Permissions.deleteUserGroup(id: id)
             return Response.json(["ok": .bool(true), "deleted": .bool(true)])
         }
         let name = (body["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return Response.json(["ok": .bool(false), "error": .string("Group name is required")], status: 422) }
-        let slug = body["slug"]?.stringValue
+        let slug = body["slug"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         let desc = body["description"]?.stringValue ?? ""
         let roleIds = body["roleIds"]?.arrayValue?.compactMap(\.intValue) ?? []
         let memberIds = body["memberIds"]?.arrayValue?.map(\.coercedString) ?? []
-        do {
-            let g: UserGroupRecord
-            if let id = body["id"]?.intValue, id > 0 {
-                g = try Permissions.updateUserGroup(id: id, name: name, description: desc, roleIds: roleIds, memberIds: memberIds, slug: slug)
-            } else {
-                g = try Permissions.createUserGroup(name: name, slug: slug, description: desc, roleIds: roleIds, memberIds: memberIds)
-            }
-            var rolesById: [Int: RoleRecord] = [:]
-            for r in Permissions.allRoles() { rolesById[r.id] = r }
-            return Response.json(["ok": .bool(true), "id": .int(Int64(g.id)), "slug": .string(g.slug), "group": serializeGroup(g, rolesById: rolesById)])
-        } catch {
-            return Response.json(["ok": .bool(false), "error": .string(error.localizedDescription)], status: 400)
+        for role in roleIds { try access.require(role: role) }
+        let there = Permissions.allGroups()
+        let g: UserGroupRecord
+        if let id = body["id"]?.intValue, id > 0 {
+            guard there.contains(where: { $0.id == id }) else { throw RpcError("There is no group \(id)", status: 404) }
+            try access.require(group: id)
+            if let slug, there.contains(where: { $0.slug == Permissions.slugify(slug) && $0.id != id }) { throw RpcError("Another group is called '\(slug)'", status: 422) }
+            g = try Permissions.updateUserGroup(id: id, name: name, description: desc, roleIds: roleIds, memberIds: memberIds, slug: slug)
+        } else {
+            if there.contains(where: { $0.slug == Permissions.slugify(slug ?? name) }) { throw RpcError("There is a group '\(slug ?? name)' already", status: 422) }
+            g = try Permissions.createUserGroup(name: name, slug: slug, description: desc, roleIds: roleIds, memberIds: memberIds)
         }
+        var rolesById: [Int: RoleRecord] = [:]
+        for r in Permissions.allRoles() { rolesById[r.id] = r }
+        return Response.json(["ok": .bool(true), "id": .int(Int64(g.id)), "slug": .string(g.slug), "group": serializeGroup(g, rolesById: rolesById)])
     }
 
     private func apiRbacInspect(_ request: Request) -> Response {
@@ -904,7 +1015,8 @@ public final class AdminPanel: @unchecked Sendable {
         let effPerms = info["effectivePermissions"] ?? .array([])
         var out: [String: LynValue] = [
             "ok": .bool(true),
-            "user": info["user"] ?? .object(["id": .string(uid)]),
+            // (who it is, not all of the row: there may be tokens in it)
+            "user": .object(OrderedMap((info["user"]?.objectValue ?? OrderedMap()).filter { ["id", "name", "username", "email", "role"].contains($0.0) })),
             "groups": info["groups"] ?? .array([]),
             "roles": info["roles"] ?? .array([]),
             "permissions": effPerms,
@@ -935,14 +1047,14 @@ public final class AdminPanel: @unchecked Sendable {
         return "<!doctype html><html><body><h1>\(titleEsc)</h1><p>Admin UI resource missing.</p></body></html>"
     }
 
-    private func renderLoginHtml(rawPeerIp: String) -> String {
+    private func renderLoginHtml(_ request: Request) -> String {
         let baseJson = LynValue.string(config.prefix).toJSONString(htmlSafe: true)
         let titleEsc = Html.escape(config.title)
         let prefixEsc = Html.escape(config.prefix)
         let extSvg = "<svg class=\"ico\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\"/><polyline points=\"15 3 21 3 21 9\"/><line x1=\"10\" y1=\"14\" x2=\"21\" y2=\"3\"/></svg>"
         let studioLink = (config.studioUrl.map { !$0.isEmpty ? "<a class=\"pill\" href=\"\(Html.escape($0))\"><span>Studio</span>\(extSvg)</a>" : "" }) ?? ""
 
-        let devAccounts = devAdminAccounts(rawPeerIp: rawPeerIp)
+        let devAccounts = devAdminAccounts(request)
         var devPickerHtml = ""
         if !devAccounts.isEmpty {
             let shieldSvg = "<svg class=\"ico\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/></svg>"
@@ -987,6 +1099,6 @@ public final class AdminPanel: @unchecked Sendable {
     }
 
     public static func parseCsv(_ content: String) -> (headers: [String], rows: [[String: String]]) {
-        DemoBootstrap.parseCsv(content)
+        Csv.parse(content)
     }
 }

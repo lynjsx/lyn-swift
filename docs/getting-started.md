@@ -1,0 +1,249 @@
+# Getting Started
+
+Lyn Swift lets you write pages, browser interactions and server functions in one `.lyns` file. A component is a Swift function that
+returns markup. The server renders it to HTML. The parts that react to state are compiled to a small piece of JavaScript.
+
+## Requirements
+
+- **macOS 14 or newer.** The framework uses Darwin and CryptoKit, so it doesn't build on Linux.
+- **Swift 6.0 or newer** (Xcode 16 or its command line tools). `lyns` compiles your app with it.
+- **Node.js** only for [browser tests](testing.md#clicking-through-a-page) and to work on Lyn Swift itself. Apps don't need it.
+
+Lyn Swift has no package dependencies. SQLite comes with macOS.
+
+## Install
+
+Clone the repository, build the command line tool, and put its `bin` folder on your `PATH`:
+
+```bash
+git clone https://github.com/lynjsx/lyn-swift
+cd lyn-swift && swift build -c release
+export PATH="$PWD/bin:$PATH"
+lyns version
+# lyn-swift 0.1.0 (.lyns)
+```
+
+Keep the folder: `lyns` compiles your app together with the framework's sources in it. If you copy the `lyns` program somewhere else, set
+`LYN_SWIFT_ROOT` to the folder.
+
+## Make an app
+
+```bash
+lyns new hello
+# Created Lyn-Swift (default) project in hello
+cd hello
+lyns serve
+# [lyns] building (the first build compiles Lyn-Swift too)
+# [lyns] built in 10.8 s
+# Lyn-Swift serving /Users/ann/hello at http://127.0.0.1:8080
+#   Studio: http://127.0.0.1:8080/_lyn/studio
+```
+
+Open `http://127.0.0.1:8080/`. `lyns serve` compiles the app and runs it, and does both again when you save a file. A change takes a few
+seconds. Stop it with Ctrl+C.
+
+## The first page
+
+`ui/pages/index.lyns` is the page `/`. Replace it with this one:
+
+```swift
+// ui/pages/index.lyns
+import LynSwift
+
+func greet(_ name: String) -> String {
+    let clean = name.trimmingCharacters(in: .whitespaces)
+    return clean.isEmpty ? "Hello from the server" : "Hello, \(clean)"
+}
+
+func Index() -> LynNode {
+    Page.title("Hello")
+    var name = state("")
+    var reply = state("")
+    var count = state(0)
+
+    return (
+        <main>
+            <h1>Hello</h1>
+            <p>Clicked {count} times</p>
+            <button onClick={() => count += 1}>Add one</button>
+
+            <input value={name} placeholder="Your name" onInput={(e) => name = e.target.value} />
+            <button onClick={() => reply = greet(name)}>Greet</button>
+            <p>{reply}</p>
+        </main>
+    )
+}
+```
+
+Save it, and the open page updates. What happens here:
+
+- `Index` starts with a capital and returns `LynNode`, so it is a **component**. A file in `ui/pages` makes a page of it.
+- `state(0)` makes a value that lives in the browser. Assigning to it in an event handler updates the markup that uses it.
+- `greet` starts with a small letter: a plain Swift function, which stays on the server. A handler that calls it makes an HTTP request
+  (`POST /_lyn/rpc`) and waits for the answer. There is no `await` to write.
+- `Add one` makes no request at all.
+
+`import LynSwift` is optional in `.lyns` files: the compiler adds it, and Foundation.
+
+## Project layout
+
+```text
+hello/
+  lyn.json              configuration
+  .env                  secrets and settings of this machine (don't commit it)
+  app/                  optional: plain Swift files, such as bootstrap.swift
+  database/migrations/  SQL files for `lyns migrate`
+  public/               files served as they are: /app.css is public/app.css
+  ui/
+    api/                JSON endpoints (any folder name will do)
+    components/         components
+    pages/              one file per page
+```
+
+Every `.lyns` file under `ui/` belongs to the app, whatever its folder. So does every `.swift` file in `ui/` and `app/`. They are one Swift
+module: they use each other's types and functions without an import, and two of them can't have the same name:
+
+```text
+/Users/ann/hello/ui/b.lyns:2:1: Card is declared in ui/a.lyns:1 too: the project's files share their names, so give one of them another
+```
+
+## Configuration: lyn.json
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `pages` | `"ui/pages"` | Folder whose files are pages. `false` turns file-based pages off |
+| `bootstrap` | none | A Swift file that sets the app up, for example `"app/bootstrap.swift"` |
+| `public` | `"public"` | Folder with static files |
+| `cache` | `".lyn-cache"` | Folder for generated code and builds. Don't commit it |
+| `sources` | `{ "ui": "App" }` | Folders with `.lyns` files. The value isn't used: everything is one module |
+| `navigation` | `"spa"` | `"spa"`: links swap the page in place. `"mpa"`: they load it. See [Navigation](pages.md#navigation) |
+
+All are optional, and so is the file. A mistake in it is an error with its line, also when a built app starts:
+
+```text
+lyn.json:3:3: lyn.json has no "bootstap". There is sources, pages, cache, public, navigation and bootstrap
+```
+
+## The bootstrap file
+
+Channels, jobs, middleware and mail are set up in one function, which runs before the first request:
+
+```swift
+// app/bootstrap.swift
+import LynSwift
+
+func bootstrap(_ app: LynApp) throws {
+    try Schema.create("notes", ifNotExists: true) { t in
+        t.id()
+        t.string("body")
+    }
+    Live.channel("notes") { user, _ in user != nil }
+    app.use(try Cors(allowedOrigins: ["https://example.com"]))
+}
+```
+
+Name the file in `lyn.json`: `{ "bootstrap": "app/bootstrap.swift" }`. The function must be called `bootstrap` and take the app.
+
+The default database is open by then. It is `DB_DSN`, or `database/app.sqlite`: see [Database](database.md#connecting). The app's folder is
+the working directory, so relative paths start there.
+
+## Environment variables
+
+`.env` in the app's folder is read first:
+
+```text
+APP_ENV=development
+APP_KEY=6f1c…64 hex characters…
+DB_DSN=sqlite:database/app.sqlite
+```
+
+```swift
+let key = Env.get("APP_KEY")                // nil when it isn't set
+let port = Env.int("PORT", default: 8080)
+let verbose = Env.bool("VERBOSE")           // 1, true, yes, on
+let mode = env("APP_ENV", "development")    // a String, with a default
+print(key ?? "none", port, verbose, mode, Env.isProduction())
+```
+
+Values may be quoted, lines may start with `export`, and `${OTHER}` and `${OTHER:-fallback}` work in values.
+
+What the program is started with wins over the file: `APP_ENV=production ./dist/app` runs in production, whatever `.env` says.
+
+| Variable | Used for |
+| --- | --- |
+| `LYN_ENV`, else `APP_ENV` | `production` or `prod` turns on [production mode](building-and-deploying.md#production-mode) |
+| `APP_KEY` | Signs tokens, OAuth state and storage links. `lyns new` makes one. At least 32 bytes in production |
+| `DB_DSN` | The default database |
+| `SESSION_SECURE_COOKIE` | `true` or `false` overrides when the session cookie is `Secure` |
+| `LYN_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` is believed: see [Security](security.md#behind-a-proxy) |
+| `LYN_STUDIO_HOSTS` | More host names [Studio](studio.md) answers to |
+| `LYN_ADMIN_USER`, `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `LYN_ADMIN_HOSTS` | [Admin console](admin.md#signing-in) |
+| `LYN_SERVICE`, `LYN_SPLIT_SERVICES`, `INTERNAL_SERVICE_KEY`, `LYN_SERVICE_SIGNING_KEY`, `LYN_SERVICE_PUBLIC_KEYS` | [Microservices](microservices.md) |
+| `LYN_SWIFT_ROOT` | The framework's folder, if `lyns` can't find it |
+
+## Plain Swift files
+
+Code without markup can live in `.swift` files in `app/`. Nothing has to be imported to use it:
+
+```swift
+// app/Prices.swift
+import Foundation
+
+struct Tea: Codable {
+    let name: String
+    let cents: Int
+}
+
+func money(_ cents: Int) -> String { String(format: "$%.2f", Double(cents) / 100) }
+```
+
+```swift
+// ui/pages/shop.lyns
+func Shop() -> LynNode {
+    let teas = [Tea(name: "Sencha", cents: 450), Tea(name: "Assam", cents: 390)]
+    return (<ul>{teas.map { t in <li>{t.name}: {money(t.cents)}</li> }}</ul>)
+}
+```
+
+Requests run side by side, so a global `var` is an error (`var 'hits' is not concurrency-safe because it is nonisolated global shared mutable state`). Keep
+what they share in a `Locked`:
+
+```swift
+// app/Hits.swift
+import LynSwift
+
+let hits = Locked(0)
+
+func countHit() -> Int {
+    hits.withLock { n in
+        n += 1
+        return n
+    }
+}
+```
+
+Other Swift packages can't be added: the app is compiled with the Swift standard library, Foundation and the system's frameworks, and
+Lyn. A server function can't be `async` either. See [Limits](limits.md#swift).
+
+## Checking the code
+
+```bash
+lyns check
+# OK: 3 .lyns file(s) checked with 0 errors.
+```
+
+`lyns check` finds mistakes in markup and in code for the browser, in under a second. Mistakes that only the Swift compiler sees, such as a
+wrong type on the server, show up in `lyns serve` and `lyns build`, with the `.lyns` file and line:
+
+```text
+/Users/ann/hello/ui/pages/index.lyns:5:1: cannot convert value of type 'String' to specified type 'Int'
+```
+
+## Next
+
+- [Components](components.md): state, handlers, server functions, conditions
+- [Pages](pages.md): URLs, layouts, navigation
+- [Snippets](snippets.md): short recipes to copy
+- [Building and Deploying](building-and-deploying.md)
+- The [example apps](../README.md#example-apps): `lyns serve examples/kanban` in the Lyn Swift folder
+- [Limits](limits.md): what this version doesn't do

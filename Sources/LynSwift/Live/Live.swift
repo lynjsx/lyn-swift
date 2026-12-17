@@ -188,12 +188,12 @@ public final class MercureLiveTransport: LiveTransportProtocol, @unchecked Senda
         let ev = LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: now)
         let topic = topicPrefix + channel
         let jwt = signHs256Jwt(claims: ["mercure": .object(["publish": .array([.string(topic)])]), "exp": .int(now + 60)], secret: publisherKey)
-        let body = "topic=\(topic)&data=\(ev.toLynValue().toJSONString())&id=\(id)-\(LynCrypto.randomHex(4))&private=on"
+        let body = Outbound.form([("topic", topic), ("data", ev.toLynValue().toJSONString()), ("id", "\(id)-\(LynCrypto.randomHex(4))"), ("private", "on")])
         _ = try? Outbound.request(
             method: "POST",
             url: hubUrl,
             headers: ["Authorization": "Bearer \(jwt)", "Content-Type": "application/x-www-form-urlencoded"],
-            body: Data(body.utf8),
+            body: body,
             timeout: 10
         )
         return ev
@@ -211,8 +211,8 @@ public final class MercureLiveTransport: LiveTransportProtocol, @unchecked Senda
         let topics = channels.map { topicPrefix + $0 }
         let exp = Int64(Date().timeIntervalSince1970) + 300
         let jwt = signHs256Jwt(claims: ["mercure": .object(["subscribe": .array(topics.map { .string($0) })]), "exp": .int(exp)], secret: subscriberKey)
-        let topicParams = topics.map { "topic=\($0)" }.joined(separator: "&")
-        return (hubUrl, jwt, "\(hubUrl)?\(topicParams)&authorization=\(jwt)")
+        let query = String(decoding: Outbound.form(topics.map { ("topic", $0) } + [("authorization", jwt)]), as: UTF8.self)
+        return (hubUrl, jwt, "\(hubUrl)?\(query)")
     }
 
     public func signHs256Jwt(claims: [String: LynValue], secret: String) -> String {
@@ -241,11 +241,10 @@ public enum Live {
         var rules: [ChannelRule] = []
         var watchedTables: Set<String> = []
         var transport: any LiveTransportProtocol = DefaultLiveTransport()
-        var trackingReads: Bool = false
-        var trackedChannels: [String] = []
     }
 
     private static let state = Locked(State())
+    private static let reads = PerRequest<(tracking: Bool, channels: [String])>((false, []))
 
     public static func reset() {
         state.withLock { $0 = State() }
@@ -331,24 +330,29 @@ public enum Live {
 
     /// Tracks queried DB tables & row IDs during SSR for zero-channel `live(list_orders())`.
     public static func trackReads<T>(_ body: () throws -> T) throws -> (T, [String]) {
-        state.withLock { st in
-            st.trackingReads = true
-            st.trackedChannels = []
-        }
-        defer { state.withLock { $0.trackingReads = false } }
+        let outer = reads.current
+        reads.current = (true, [])
+        defer { reads.current = outer }
         let value = try body()
-        let channels = state.withLock { Array(Set($0.trackedChannels)).sorted() }
+        let channels = Array(Set(reads.current.channels)).sorted()
         return (value, channels)
     }
 
     public static func recordTableRead(table: String, rowId: String?) {
-        state.withLock { st in
-            guard st.trackingReads else { return }
-            if let rid = rowId, !rid.isEmpty {
-                st.trackedChannels.append("\(table):\(rid)")
-            } else {
-                st.trackedChannels.append(table)
-            }
+        guard reads.current.tracking else { return }
+        if let rid = rowId, !rid.isEmpty {
+            reads.current.channels.append("\(table):\(rid)")
+        } else {
+            reads.current.channels.append(table)
+        }
+    }
+
+    /// The tables that SQL written by hand reads, as far as a channel lets somebody follow them.
+    static func noteTables(in sql: String) {
+        guard reads.current.tracking else { return }
+        let watched = state.withLock { $0.watchedTables }
+        for m in sql.matches(of: /(?i)\b(?:from|join)\s+["`\[]?([a-z_]\w*)/) where watched.contains(String(m.1)) {
+            recordTableRead(table: String(m.1), rowId: nil)
         }
     }
 

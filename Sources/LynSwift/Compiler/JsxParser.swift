@@ -12,11 +12,14 @@ public struct JsxAttribute: Sendable, Equatable {
     public let name: String
     public let kind: JsxAttrKind
     public let offset: Int
+    /// Where the value's code starts, for `name={code}`.
+    public let valueOffset: Int
 
-    public init(name: String, kind: JsxAttrKind, offset: Int) {
+    public init(name: String, kind: JsxAttrKind, offset: Int, valueOffset: Int = -1) {
         self.name = name
         self.kind = kind
         self.offset = offset
+        self.valueOffset = valueOffset
     }
 
     public var isEvent: Bool {
@@ -117,41 +120,10 @@ public enum JsxParser {
                 }
                 continue
             }
-            // String literal (single or triple quoted)
-            if c == "\"" {
-                if i + 2 < chars.count && chars[i + 1] == "\"" && chars[i + 2] == "\"" {
-                    out.append("\"\"\""); i += 3
-                    while i < chars.count {
-                        if chars[i] == "\"" && i + 2 < chars.count && chars[i + 1] == "\"" && chars[i + 2] == "\"" {
-                            out.append("\"\"\""); i += 3; break
-                        }
-                        if chars[i] == "\\" && i + 1 < chars.count {
-                            out.append(chars[i]); out.append(chars[i + 1]); i += 2
-                        } else {
-                            out.append(chars[i]); i += 1
-                        }
-                    }
-                } else {
-                    out.append(c); i += 1
-                    var interpDepth = 0
-                    while i < chars.count {
-                        let sc = chars[i]
-                        if sc == "\\" && i + 1 < chars.count {
-                            out.append(sc); out.append(chars[i + 1])
-                            if chars[i + 1] == "(" { interpDepth += 1 }
-                            i += 2
-                            continue
-                        }
-                        if interpDepth > 0 {
-                            if sc == "(" { interpDepth += 1 }
-                            else if sc == ")" { interpDepth -= 1 }
-                            out.append(sc); i += 1
-                            continue
-                        }
-                        out.append(sc); i += 1
-                        if sc == "\"" { break }
-                    }
-                }
+            // String literal, with what its interpolations hold
+            if let end = stringEnd(chars, i) {
+                out.append(String(chars[i..<end]))
+                i = end
                 lastToken = "STRING"
                 continue
             }
@@ -211,7 +183,74 @@ public enum JsxParser {
         return JsxExtractionResult(swiftWithPlaceholders: out, trees: trees)
     }
 
-    private static func canStartJsx(afterToken prev: String, chars: [Character], at index: Int) -> Bool {
+    /// The end of the Swift string literal that starts at i (nil: none does): plain, multi-line or raw, and past the
+    /// code in its interpolations, which can hold strings of its own.
+    static func stringEnd(_ chars: [Character], _ start: Int) -> Int? {
+        var i = start
+        var hashes = 0
+        while i < chars.count && chars[i] == "#" { hashes += 1; i += 1 }
+        guard i < chars.count && chars[i] == "\"" else { return nil }
+        let multi = i + 2 < chars.count && chars[i + 1] == "\"" && chars[i + 2] == "\""
+        let quotes = multi ? 3 : 1
+        i += quotes
+        func all(_ c: Character, _ n: Int, at p: Int) -> Bool {
+            p + n <= chars.count && (p..<(p + n)).allSatisfy { chars[$0] == c }
+        }
+        while i < chars.count {
+            if chars[i] == "\\" && all("#", hashes, at: i + 1) {
+                i += 1 + hashes
+                if i < chars.count && chars[i] == "(" {
+                    var depth = 0
+                    while i < chars.count {
+                        if let end = stringEnd(chars, i) { i = end; continue }
+                        if chars[i] == "(" { depth += 1 } else if chars[i] == ")" { depth -= 1 }
+                        i += 1
+                        if depth == 0 { break }
+                    }
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            if all("\"", quotes, at: i) && all("#", hashes, at: i + quotes) { return i + quotes + hashes }
+            if !multi && chars[i] == "\n" { return i }
+            i += 1
+        }
+        return chars.count
+    }
+
+    /// Where the code of a string literal's interpolations is.
+    static func interpolations(_ chars: [Character], _ r: Range<Int>) -> [Range<Int>] {
+        var i = r.lowerBound
+        var hashes = 0
+        while i < r.upperBound && chars[i] == "#" { hashes += 1; i += 1 }
+        var out: [Range<Int>] = []
+        while i < r.upperBound {
+            guard chars[i] == "\\", i + hashes + 1 < r.upperBound, (1...max(hashes, 1)).allSatisfy({ hashes == 0 || chars[i + $0] == "#" }) else { i += 1; continue }
+            i += hashes + 1
+            guard chars[i] == "(" else { i += 1; continue }
+            let from = i + 1
+            var depth = 0
+            while i < r.upperBound {
+                if let end = stringEnd(chars, i) { i = end; continue }
+                if chars[i] == "(" { depth += 1 } else if chars[i] == ")" { depth -= 1 }
+                if depth == 0 { break }
+                i += 1
+            }
+            out.append(from..<max(from, min(i, r.upperBound)))
+            i += 1
+        }
+        return out
+    }
+
+    /// The element that starts at pos, and where it ends.
+    static func parseElement(source: String, chars: [Character], at pos: Int, file: String) throws -> (JsxElement, Int) {
+        var p = Parser(source: source, chars: chars, pos: pos, file: file)
+        let el = try p.parseElement()
+        return (el, p.pos)
+    }
+
+    static func canStartJsx(afterToken prev: String, chars: [Character], at index: Int) -> Bool {
         guard exprStartTokens.contains(prev) else { return false }
         guard index + 1 < chars.count else { return false }
         let next = chars[index + 1]
@@ -313,6 +352,7 @@ public enum JsxParser {
 
                 skipWS()
                 let kind: JsxAttrKind
+                var valueOffset = -1
                 if pos < chars.count && chars[pos] == "=" {
                     pos += 1
                     skipWS()
@@ -323,6 +363,7 @@ public enum JsxParser {
                         let str = try parseQuotedString()
                         kind = .string(decodeHtmlEntities(str))
                     } else if chars[pos] == "{" {
+                        valueOffset = pos + 1
                         let expr = try parseBracedExpr()
                         if expr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             throw error("Empty expression '{}' for attribute '\(attrName)'", at: attrOffset)
@@ -349,7 +390,7 @@ public enum JsxParser {
                     }
                 }
 
-                attrs.append(JsxAttribute(name: attrName, kind: kind, offset: attrOffset))
+                attrs.append(JsxAttribute(name: attrName, kind: kind, offset: attrOffset, valueOffset: valueOffset))
             }
 
             let lowerTag = tag.lowercased()
@@ -431,6 +472,7 @@ public enum JsxParser {
             }
             pos += 1
             var depth = 1
+            var prev = ""
             let exprStart = pos
             while pos < chars.count && depth > 0 {
                 let c = chars[pos]
@@ -444,16 +486,32 @@ public enum JsxParser {
                     pos = min(chars.count, pos + 2)
                     continue
                 }
-                if c == "\"" || c == "'" {
-                    let q = c; pos += 1
-                    while pos < chars.count && chars[pos] != q {
-                        if chars[pos] == "\\" && pos + 1 < chars.count { pos += 2 } else { pos += 1 }
-                    }
-                    if pos < chars.count { pos += 1 }
+                if let end = JsxParser.stringEnd(chars, pos) {
+                    pos = end
+                    prev = "STRING"
+                    continue
+                }
+                // Markup in the expression: its text can hold quotes and braces of its own
+                if c == "<" && JsxParser.canStartJsx(afterToken: prev, chars: chars, at: pos) {
+                    _ = try parseElement()
+                    prev = "JSX"
+                    continue
+                }
+                if c.isWhitespace { pos += 1; continue }
+                if c.isLetter || c == "_" || c.isNumber {
+                    let from = pos
+                    while pos < chars.count && (chars[pos].isLetter || chars[pos].isNumber || chars[pos] == "_") { pos += 1 }
+                    prev = String(chars[from..<pos])
+                    continue
+                }
+                if pos + 1 < chars.count, ["=>", "??", "&&", "||"].contains(String([c, chars[pos + 1]])) {
+                    prev = String([c, chars[pos + 1]])
+                    pos += 2
                     continue
                 }
                 if c == "{" { depth += 1 }
                 else if c == "}" { depth -= 1; if depth == 0 { break } }
+                prev = String(c)
                 pos += 1
             }
             guard depth == 0 && pos < chars.count else {

@@ -1,0 +1,66 @@
+import LynSwift
+
+func Login() -> LynNode {
+    Page.title("Sign In — SprintFlow")
+    let accounts = try demo_users()
+    var email = state(isDemo ? "maya@sprintflow.io" : "")
+    var password = state(isDemo ? demoPassword : "")
+    var failure = state("")
+    var busy = state(false)
+
+    func submit(e: Event) {
+        e.preventDefault()
+        busy = true
+        failure = ""
+        do {
+            _ = try sign_in_user(email, password)
+            navigate("/", reload: true)
+        } catch {
+            failure = error.localizedDescription
+        }
+        busy = false
+    }
+
+    return (
+        <div class="login-card">
+            <div class="brand" style="margin-bottom: 18px">
+                <span class="brand-mark">SF</span>
+                <div>
+                    <div class="brand-name">SprintFlow</div>
+                    <div class="brand-sub">Zero-JS Drag-and-Drop Kanban</div>
+                </div>
+            </div>
+
+            <form class="stack" onSubmit={submit}>
+                <label class="field">
+                    <span>Email</span>
+                    <input type="email" value={email} onInput={(e) => email = e.target.value} required />
+                </label>
+                <label class="field">
+                    <span>{isDemo ? "Password (\(demoPassword))" : "Password"}</span>
+                    <input type="password" value={password} onInput={(e) => password = e.target.value} required />
+                </label>
+                {!failure.isEmpty ? <div class="alert alert-danger">{failure}</div> : nil}
+                <button type="submit" class="btn btn-primary btn-block" disabled={busy}>{busy ? "Signing in..." : "Sign In"}</button>
+            </form>
+
+            {!accounts.isEmpty ? <div class="divider">Or instant demo persona</div> : nil}
+            <div class="demo-grid">
+                {accounts.map { u in
+                    <button
+                        key={u.id}
+                        type="button"
+                        class="demo-btn"
+                        onClick={() => {
+                            _ = try switch_user(u.id)
+                            navigate("/", reload: true)
+                        }}
+                    >
+                        <strong>{u.name}</strong>
+                        <span class="small muted">{u.role.uppercased()} · {u.title}</span>
+                    </button>
+                }}
+            </div>
+        </div>
+    )
+}

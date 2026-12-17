@@ -30,20 +30,13 @@ public enum CliApplication {
             case "compile": return try cmdCompile(rest)
             case "cache": return try cmdCache(rest)
             case "clear": return try cmdClear(rest)
-            case "migrate": return try cmdMigrate(rest)
-            case "migrate:rollback": return try cmdMigrateRollback(rest)
-            case "migrate:status": return try cmdMigrateStatus(rest)
             case "make": return try cmdMakeComponent(rest)
             case "make:model": return try cmdMakeModel(rest)
             case "make:crud": return try cmdMakeCrud(rest)
             case "make:migration": return try cmdMakeMigration(rest)
-            case "queue:work": return try cmdQueueWork(rest)
-            case "queue:status": return try cmdQueueStatus(rest)
-            case "queue:failed": return try cmdQueueFailed(rest)
-            case "queue:retry": return try cmdQueueRetry(rest)
-            case "schedule:list": return cmdScheduleList()
-            case "schedule:run": return cmdScheduleRun()
-            case "schedule:work": return cmdScheduleWork(rest)
+            case "migrate", "migrate:rollback", "migrate:status": return try AppCommands.migrate(cmd, rest)
+            case "queue:work", "queue:status", "queue:failed", "queue:retry", "schedule:list", "schedule:run", "schedule:work":
+                return try AppCommands.inApp(cmd, rest)
             case "split:plan": return try cmdSplitPlan(rest)
             case "service:keygen": return cmdServiceKeygen(rest)
             case "ui:list": return cmdUiList()
@@ -77,26 +70,28 @@ public enum CliApplication {
           new <dir> [--minimal|--api|--saas]    Scaffold a new Lyn-Swift project
           check [dir] [--format=text|github|json] Check all .lyns files for errors
           list [dir] [--json]                   List pages, endpoints, components, RPCs
-          serve [dir] [--host --port --admin --split --replicas N --service NAME --no-hot]
-          build [dir] [--out=dist]              Build static HTML + tree-shaken JS bundle
+          serve [dir] [--host --port --admin --service NAME --no-hot]  Build the project's app and run it; rebuild on changes
+          build [dir] [--out=dist]              Build the app as one program, dist/app
           compile <file.lyns> [--out-swift --out-js]
           cache [dir]                           Compile and freeze production cache
           clear [dir]                           Delete compiled .lyn-cache
 
         Database, Queue & Scheduler:
-          migrate [dir]                         Run pending SQL migrations
+          migrate [dir] [--path=database/migrations]  Run pending SQL migrations
           migrate:rollback [dir] [--steps=1]    Rollback last migration batch
           migrate:status [dir]                  Show migration status
-          queue:work [dir] [--queue=default --max-jobs=0]
+          queue:work [dir] [--queue=high,default --max-jobs=N --stop-when-empty]
+                                                Run the app's jobs until you stop it
           queue:status [dir]                    Show queue metrics
           queue:failed [dir]                    List dead-letter failed jobs
           queue:retry <id|all> [dir]            Retry failed job(s)
-          schedule:list | schedule:run | schedule:work
+          schedule:list | schedule:run | schedule:work [dir] [--once]
+                                                The app's tasks: list them, run those that are due, or run them every minute
 
         Generators, UI Kit, Mesh & Tooling:
           make <Name> [dir] [--island]          Create a .lyns component
           make:model <Name> [dir] [-m]          Create an ActiveRecord model (+ migration)
-          make:crud <Model> [dir] [--virtual --auth --force]
+          make:crud <Model> [dir] [--fields=… --public --force]
           make:migration <name> [dir]           Create timestamped SQL migration
           ui:list | ui:add <Name> | ui:export <file> | ui:install <bundle>
           split:plan [dir] [--replicas=1]       Print microservice --split topology
@@ -113,6 +108,12 @@ public enum CliApplication {
         let root = URL(fileURLWithPath: dir).standardizedFileURL.path
         let appKey = LynCrypto.randomHex(32) // 64 hex chars (>= 32 bytes for H-03)
 
+        // Never over an app that is there
+        let pages = ["ui/pages/layout.lyns", "ui/pages/index.lyns", "ui/pages/about.lyns"]
+        let there = ([".env", ".gitignore", "lyn.json", "public/app.css"] + (preset == "api" ? ["ui/api.lyns"] : pages))
+            .filter { fm.fileExists(atPath: (root as NSString).appendingPathComponent($0)) }
+        if !there.isEmpty { throw LynFrameworkError("\(dir) has \(there.joined(separator: ", ")) already: nothing was changed. Make the app in another folder, or move what is there first") }
+
         try fm.createDirectory(atPath: (root as NSString).appendingPathComponent("ui/pages"), withIntermediateDirectories: true)
         try fm.createDirectory(atPath: (root as NSString).appendingPathComponent("public"), withIntermediateDirectories: true)
         try fm.createDirectory(atPath: (root as NSString).appendingPathComponent("database/migrations"), withIntermediateDirectories: true)
@@ -122,6 +123,7 @@ public enum CliApplication {
         .env.*
         !.env.example
         .lyn-cache/
+        dist/
         *.sqlite
         *.db
         *.pem
@@ -246,8 +248,24 @@ public enum CliApplication {
 
     // MARK: - Subcommand Implementations
 
+    /// The project in a folder, which has to be there.
+    private static func existing(_ dir: String) throws -> LynProject {
+        let project = LynProject(rootDir: dir)
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: project.rootDir, isDirectory: &isFolder), isFolder.boolValue else { throw LynFrameworkError("No such folder: \(dir)") }
+        return project
+    }
+
+    /// Writes a new file; one that is there stays, unless --force says otherwise.
+    private static func create(_ path: String, _ text: String, _ args: [String]) throws {
+        if FileManager.default.fileExists(atPath: path) && !args.contains("--force") { throw LynFrameworkError("\(path) is there already (--force writes over it)") }
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try text.write(toFile: path, atomically: true, encoding: .utf8)
+        print("Created \(path)")
+    }
+
     private static func cmdNew(_ args: [String]) throws -> Int32 {
-        guard let dir = args.first(where: { !$0.hasPrefix("-") }) else {
+        guard let dir = positionals(args).first else {
             fputs("Usage: lyns new <dir> [--minimal|--api|--saas]\n", stderr); return 1
         }
         let preset = args.contains("--minimal") ? "minimal" : (args.contains("--api") ? "api" : (args.contains("--saas") ? "saas" : "default"))
@@ -259,7 +277,7 @@ public enum CliApplication {
     private static func cmdCheck(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
         let format = flagValue("--format", in: args) ?? "text"
-        let project = LynProject(rootDir: dir)
+        let project = try existing(dir)
         let errors = project.check()
         if format == "json" {
             let arr = errors.map { LynValue.object([("file", .string($0.file)), ("line", .int(Int64($0.line))), ("column", .int(Int64($0.column))), ("message", .string($0.message))]) }
@@ -277,84 +295,58 @@ public enum CliApplication {
     }
 
     private static func cmdList(_ args: [String]) throws -> Int32 {
-        let dir = targetDir(from: args)
-        let project = LynProject(rootDir: dir)
+        let project = try existing(targetDir(from: args))
         _ = try project.refresh(force: true)
-        let app = LynApp(project: project)
+        let functions = project.compiledFiles.flatMap(\.serverFunctions).sorted { $0.name < $1.name }
+        let endpoints = functions.compactMap { f in f.route.map { (method: $0.method, path: $0.path, name: f.name) } }.sorted { ($0.path, $0.method) < ($1.path, $1.method) }
+        // Those that browser code calls: no other can be called from outside
+        let called = Set(project.compiledFiles.flatMap(\.calledServerFunctions))
+        let rpcs = functions.filter { called.contains($0.name) }
         if args.contains("--json") {
-            let obj = LynValue.object([
-                ("pages", .array(app.routes.pages.map { .object([("path", .string($0.path)), ("component", .string($0.componentName))]) })),
-                ("endpoints", .array(app.routes.endpoints.map { .object([("method", .string($0.method)), ("path", .string($0.path)), ("name", .string($0.name))]) })),
-                ("rpcs", .array(ServerRegistry.all().map { .string($0.name) }))
-            ])
-            print(obj.toJSONString(pretty: true))
+            print(LynValue.object([
+                ("pages", .array(project.routes.pages.map { .object([("path", .string($0.path)), ("component", .string($0.componentName))]) })),
+                ("endpoints", .array(endpoints.map { .object([("method", .string($0.method)), ("path", .string($0.path)), ("name", .string($0.name))]) })),
+                ("rpcs", .array(rpcs.map { .string($0.name) }))
+            ]).toJSONString(pretty: true))
         } else {
-            print("Pages (\(app.routes.pages.count)):")
-            for p in app.routes.pages { print("  GET \(p.path) -> \(p.componentName)") }
-            print("Endpoints (\(app.routes.endpoints.count)):")
-            for e in app.routes.endpoints { print("  \(e.method) \(e.path) -> \(e.name)") }
-            print("Server RPCs (\(ServerRegistry.all().count)):")
-            for r in ServerRegistry.all() { print("  POST /_lyn/rpc (\(r.name))") }
+            func guards(_ f: CompiledFunction) -> String { f.attributes.describe().map { " " + $0 }.joined() }
+            print("Pages (\(project.routes.pages.count)):")
+            for p in project.routes.pages { print("  GET \(p.path) -> \(p.componentName)\(p.attributes.describe().map { " " + $0 }.joined())") }
+            print("Endpoints (\(endpoints.count)):")
+            for e in endpoints { print("  \(e.method) \(e.path) -> \(e.name)\(functions.first { $0.name == e.name }.map(guards) ?? "")") }
+            print("Functions that browser code calls (\(rpcs.count)):")
+            for r in rpcs { print("  \(r.name)\(guards(r))") }
         }
         return 0
     }
 
     private static func cmdServe(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
-        let host = flagValue("--host", in: args) ?? "127.0.0.1"
-        let port = UInt16(flagValue("--port", in: args) ?? "8080") ?? 8080
-        let enableAdmin = args.contains("--admin")
-        let noHot = args.contains("--no-hot")
-        if let svc = flagValue("--service", in: args) {
-            Env.set("LYN_SERVICE", svc)
-        }
-
         let project = LynProject(rootDir: dir)
-        let detectedDemo = DemoBootstrap.detect(projectDir: project.rootDir)
-        if detectedDemo == nil {
-            let dsn = Env.get("DB_DSN") ?? "sqlite:\((project.rootDir as NSString).appendingPathComponent("database/app.sqlite"))"
-            _ = try? Db.connect(dsn)
-        }
-        _ = try project.refresh(force: true)
-
-        let app = LynApp(project: project)
-        if let demo = detectedDemo {
-            print("  Demo:   \(demo.rawValue) (full SQLite-backed showcase runtime enabled)")
-        }
-        if !Env.isProduction() {
-            if !noHot { _ = try app.hot() }
-            _ = try app.enableStudio()
-        }
-        if enableAdmin {
-            _ = try app.enableAdmin(AdminPanelConfig(requireLogin: Env.isProduction()))
-        }
-
-        print("Lyn-Swift serving \(project.rootDir) at http://\(host):\(port)")
-        if app.studio != nil { print("  Studio: http://\(host):\(port)\(Studio.prefix)") }
-        if app.adminPanel != nil { print("  Admin:  http://\(host):\(port)\(AdminPanel.defaultPrefix)") }
-        _ = try app.serve(host: host, port: port, blocking: true)
-        return 0
+        guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
+        var rest = ["--host", flagValue("--host", in: args) ?? "127.0.0.1", "--port", flagValue("--port", in: args) ?? "8080"]
+        if let s = flagValue("--service", in: args) { rest += ["--service", s] }
+        rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
+        return try AppBuilder(project: project, release: Env.isProduction()).serve(rest)
     }
 
     private static func cmdBuild(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
         let outDir = flagValue("--out", in: args) ?? (dir as NSString).appendingPathComponent("dist")
         let project = LynProject(rootDir: dir)
-        _ = try project.refresh(force: true)
+        guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
+        print("Building \(project.rootDir) (optimized: this takes a minute or two the first time)")
+        let exe = try AppBuilder(project: project, release: true).build()
         try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
-
-        let app = LynApp(project: project)
-        let html = app.handle(Request(method: "GET", uri: "/")).bodyString
-        try html.write(toFile: (outDir as NSString).appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
-        if let lynJs = BrowserRuntime.source(for: "lyn") {
-            try lynJs.write(toFile: (outDir as NSString).appendingPathComponent("lyn.js"), atomically: true, encoding: .utf8)
-        }
-        print("Built static bundle into \(outDir)")
+        let dest = (outDir as NSString).appendingPathComponent("app")
+        try? FileManager.default.removeItem(atPath: dest)
+        try FileManager.default.copyItem(atPath: exe, toPath: dest)
+        print("Built \(dest). Run it in the project's folder, or with --dir: LYN_ENV=production \(dest) --port 8080")
         return 0
     }
 
     private static func cmdCompile(_ args: [String]) throws -> Int32 {
-        guard let file = args.first(where: { !$0.hasPrefix("-") }) else {
+        guard let file = positionals(args).first else {
             fputs("Usage: lyns compile <file.lyns> [--out-swift=path] [--out-js=path]\n", stderr); return 1
         }
         let source = try String(contentsOfFile: file, encoding: .utf8)
@@ -384,60 +376,25 @@ public enum CliApplication {
         return 0
     }
 
-    private static func cmdMigrate(_ args: [String]) throws -> Int32 {
-        let dir = targetDir(from: args)
-        let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
-        _ = LynProject(rootDir: dir)
-        if !Db.isConnected() { _ = try Db.connect(Env.get("DB_DSN") ?? "sqlite:\((dir as NSString).appendingPathComponent("database/app.sqlite"))") }
-        let ran = try Migrator.migrate(directory: migDir)
-        print("Ran \(ran.count) migration(s): \(ran.joined(separator: ", "))")
-        return 0
-    }
-
-    private static func cmdMigrateRollback(_ args: [String]) throws -> Int32 {
-        let dir = targetDir(from: args)
-        let steps = Int(flagValue("--steps", in: args) ?? "1") ?? 1
-        let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
-        _ = LynProject(rootDir: dir)
-        if !Db.isConnected() { _ = try Db.connect(Env.get("DB_DSN") ?? "sqlite:\((dir as NSString).appendingPathComponent("database/app.sqlite"))") }
-        let rolled = try Migrator.rollback(directory: migDir, steps: steps)
-        print("Rolled back \(rolled.count) migration(s).")
-        return 0
-    }
-
-    private static func cmdMigrateStatus(_ args: [String]) throws -> Int32 {
-        let dir = targetDir(from: args)
-        let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
-        _ = LynProject(rootDir: dir)
-        if !Db.isConnected() { _ = try Db.connect(Env.get("DB_DSN") ?? "sqlite:\((dir as NSString).appendingPathComponent("database/app.sqlite"))") }
-        for st in try Migrator.status(directory: migDir) {
-            print("  [\(st.ran ? "ran" : "pending")] \(st.name)\(st.batch.map { " (batch \($0))" } ?? "")")
-        }
-        return 0
-    }
-
     private static func cmdMakeComponent(_ args: [String]) throws -> Int32 {
-        guard let name = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns make <ComponentName> [--island]\n", stderr); return 1 }
-        let dir = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        guard let name = positionals(args).first else { fputs("Usage: lyns make <ComponentName> [--island]\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let island = args.contains("--island")
         let clean = name.replacingOccurrences(of: ".lyns", with: "")
         let compName = (clean as NSString).lastPathComponent
         let dest = (dir as NSString).appendingPathComponent("ui/components/\(clean).lyns")
-        try FileManager.default.createDirectory(atPath: (dest as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         let src = island
             ? "import LynSwift\n\nfunc \(compName)() -> LynNode {\n    var count = state(0)\n    return (<div class=\"card\"><h3>\(compName)</h3><button onClick={() => count = count + 1}>Count: {count}</button></div>)\n}\n"
             : "import LynSwift\n\nfunc \(compName)(title: String = \"\(compName)\") -> LynNode {\n    return (<section class=\"card\"><h3>{title}</h3></section>)\n}\n"
-        try src.write(toFile: dest, atomically: true, encoding: .utf8)
-        print("Created \(dest)")
+        try create(dest, src, args)
         return 0
     }
 
     private static func cmdMakeModel(_ args: [String]) throws -> Int32 {
-        guard let name = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns make:model <Name> [-m]\n", stderr); return 1 }
-        let dir = FileManager.default.currentDirectoryPath
+        guard let name = positionals(args).first else { fputs("Usage: lyns make:model <Name> [dir] [-m]\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let table = name.lowercased() + "s"
         let modelsDir = (dir as NSString).appendingPathComponent("app/Models")
-        try FileManager.default.createDirectory(atPath: modelsDir, withIntermediateDirectories: true)
         let dest = (modelsDir as NSString).appendingPathComponent("\(name).swift")
         let code = """
         import LynSwift
@@ -451,25 +408,30 @@ public enum CliApplication {
             ))
         }
         """
-        try code.write(toFile: dest, atomically: true, encoding: .utf8)
-        print("Created \(dest)")
+        try create(dest, code, args)
         if args.contains("-m") || args.contains("--migration") {
-            _ = try cmdMakeMigration(["create_\(table)_table"])
+            _ = try cmdMakeMigration(["create_\(table)_table", dir])
         }
         return 0
     }
 
     private static func cmdMakeCrud(_ args: [String]) throws -> Int32 {
-        guard let model = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns make:crud <Model>\n", stderr); return 1 }
-        let dir = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
-        let path = try UiKit.generateCrud(model: model, fields: [], projectDir: dir, useVirtualList: args.contains("--virtual"), requireAuth: args.contains("--auth"), force: args.contains("--force"))
+        guard let model = positionals(args).first else { fputs("Usage: lyns make:crud <Model> [dir] [--fields=title,price:float] [--public] [--force]\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
+        let project = LynProject(rootDir: dir)
+        guard FileManager.default.changeCurrentDirectoryPath(project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
+        let dsn = Env.get("DB_DSN") ?? "sqlite:database/app.sqlite"
+        if !Db.isConnected(), !dsn.hasPrefix("sqlite:") || FileManager.default.fileExists(atPath: String(dsn.dropFirst(7))) { _ = try Db.connect(dsn) }
+        let path = try UiKit.generateCrud(
+            model: model, fields: UiKit.crudFields(flagValue("--fields", in: args) ?? ""), projectDir: project.rootDir, isPublic: args.contains("--public"), force: args.contains("--force")
+        )
         print("Generated CRUD page: \(path)")
         return 0
     }
 
     private static func cmdMakeMigration(_ args: [String]) throws -> Int32 {
-        guard let rawName = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns make:migration <name>\n", stderr); return 1 }
-        let dir = FileManager.default.currentDirectoryPath
+        guard let rawName = positionals(args).first else { fputs("Usage: lyns make:migration <name> [dir]\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
         try FileManager.default.createDirectory(atPath: migDir, withIntermediateDirectories: true)
         let fmt = DateFormatter()
@@ -478,54 +440,6 @@ public enum CliApplication {
         let dest = (migDir as NSString).appendingPathComponent("\(fmt.string(from: Date()))_\(slug).sql")
         try "-- up\n\n-- down\n".write(toFile: dest, atomically: true, encoding: .utf8)
         print("Created migration \(dest)")
-        return 0
-    }
-
-    private static func cmdQueueWork(_ args: [String]) throws -> Int32 {
-        let queue = flagValue("--queue", in: args) ?? "default"
-        let maxJobs = Int(flagValue("--max-jobs", in: args) ?? "0") ?? 0
-        let n = try Queue.work(queue: queue, maxJobs: maxJobs)
-        print("Processed \(n) job(s) on queue '\(queue)'.")
-        return 0
-    }
-
-    private static func cmdQueueStatus(_ args: [String]) throws -> Int32 {
-        print(LynValue.object(Queue.stats()).toJSONString(pretty: true))
-        return 0
-    }
-
-    private static func cmdQueueFailed(_ args: [String]) throws -> Int32 {
-        print(LynValue.array(Queue.failed().map { .object($0) }).toJSONString(pretty: true))
-        return 0
-    }
-
-    private static func cmdQueueRetry(_ args: [String]) throws -> Int32 {
-        let arg = args.first ?? "all"
-        let id = arg == "all" ? nil : Int64(arg)
-        let n = try Queue.retryFailed(id: id)
-        print("Retried \(n) failed job(s).")
-        return 0
-    }
-
-    private static func cmdScheduleList() -> Int32 {
-        for t in Schedule.list() {
-            print("  \(t.cron.expression)  \(t.name)\(t.withoutOverlappingFlag ? " [no-overlap]" : "")")
-        }
-        return 0
-    }
-
-    private static func cmdScheduleRun() -> Int32 {
-        let results = Schedule.runDue()
-        var failed = false
-        for r in results {
-            print("  [\(r.status)] \(r.name)\(r.error.map { " — \($0)" } ?? "")")
-            if r.status == "failed" { failed = true }
-        }
-        return failed ? 1 : 0
-    }
-
-    private static func cmdScheduleWork(_ args: [String]) -> Int32 {
-        _ = cmdScheduleRun()
         return 0
     }
 
@@ -561,7 +475,7 @@ public enum CliApplication {
     }
 
     private static func cmdServiceKeygen(_ args: [String]) -> Int32 {
-        let name = args.first(where: { !$0.hasPrefix("-") }) ?? "gateway"
+        let name = positionals(args).first ?? "gateway"
         let kp = ServiceAuth.generateKeypair()
         print("LYN_SERVICE_SIGNING_KEY=\(kp.privateKeyBase64)")
         print("LYN_SERVICE_PUBLIC_KEYS=\(name):\(kp.publicKeyBase64)")
@@ -576,18 +490,19 @@ public enum CliApplication {
     }
 
     private static func cmdUiAdd(_ args: [String]) throws -> Int32 {
-        guard let name = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns ui:add <Component> [dir]\n", stderr); return 1 }
-        let dir = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        guard let name = positionals(args).first else { fputs("Usage: lyns ui:add <Component> [dir]\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let dest = try UiKit.add(name, toProjectDir: dir, force: args.contains("--force"))
         print("Installed \(name) to \(dest)")
         return 0
     }
 
     private static func cmdUiExport(_ args: [String]) throws -> Int32 {
-        guard let file = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns ui:export <file.lyns>\n", stderr); return 1 }
+        guard let file = positionals(args).first else { fputs("Usage: lyns ui:export <file.lyns>\n", stderr); return 1 }
         let bundle = try UiKit.exportBundle(sourceFile: file, name: flagValue("--name", in: args), version: flagValue("--version", in: args) ?? "1.0.0")
         if let out = flagValue("--out", in: args) {
-            try FileManager.default.createDirectory(atPath: (out as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            let folder = (out as NSString).deletingLastPathComponent
+            if !folder.isEmpty { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
             try bundle.write(toFile: out, atomically: true, encoding: .utf8)
             print("Exported bundle to \(out)")
         } else {
@@ -597,20 +512,38 @@ public enum CliApplication {
     }
 
     private static func cmdUiInstall(_ args: [String]) throws -> Int32 {
-        guard let bundleFile = args.first(where: { !$0.hasPrefix("-") }) else { fputs("Usage: lyns ui:install <bundle.lyn-ui.json>\n", stderr); return 1 }
-        let dir = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        guard let bundleFile = positionals(args).first else { fputs("Usage: lyns ui:install <bundle.lyn-ui.json>\n", stderr); return 1 }
+        let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let json = try String(contentsOfFile: bundleFile, encoding: .utf8)
         let dest = try UiKit.installBundle(jsonString: json, toProjectDir: dir, force: args.contains("--force"))
         print("Installed bundle to \(dest)")
         return 0
     }
 
-    private static func targetDir(from args: [String]) -> String {
+    static func targetDir(from args: [String]) -> String {
         if let explicit = flagValue("--dir", in: args) { return explicit }
-        return args.first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+        return positionals(args).first ?? FileManager.default.currentDirectoryPath
     }
 
-    private static func flagValue(_ flag: String, in args: [String]) -> String? {
+    /// Flags that take a value as the next argument (`--port 8080`), which is not a folder or a name.
+    private static let valueFlags: Set<String> = [
+        "--host", "--port", "--replicas", "--service", "--out", "--format", "--queue", "--max-jobs", "--steps",
+        "--dir", "--name", "--version", "--out-swift", "--out-js", "--status", "--path"
+    ]
+
+    /// The arguments that are neither flags nor the values of flags.
+    static func positionals(_ args: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            if valueFlags.contains(args[i]) { i += 2; continue }
+            if !args[i].hasPrefix("-") { out.append(args[i]) }
+            i += 1
+        }
+        return out
+    }
+
+    static func flagValue(_ flag: String, in args: [String]) -> String? {
         for (i, a) in args.enumerated() {
             if a.hasPrefix(flag + "=") { return String(a.dropFirst(flag.count + 1)) }
             if a == flag && i + 1 < args.count { return args[i + 1] }

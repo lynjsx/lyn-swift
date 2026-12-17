@@ -71,7 +71,7 @@ final class FullStackBatteriesTests: XCTestCase {
             casts: ["active": .bool],
             timestamps: true,
             softDeletes: true,
-            relations: ["posts": .hasMany(relatedTable: "posts", foreignKey: "user_id", localKey: "id")]
+            relations: ["posts": .hasMany({ ModelRepo(ModelSchema(table: "posts")) }, foreignKey: "user_id")]
         ))
         var created = try userRepo.create(["name": .string("Bob"), "email": .string("bob@x.com"), "password": .string("secret"), "active": .bool(true)])
         XCTAssertNil(created.toDictionary()["password"])
@@ -261,5 +261,27 @@ final class FullStackBatteriesTests: XCTestCase {
         XCTAssertEqual(liveHttp.status, 200)
         XCTAssertTrue(liveHttp.bodyString.contains("\"pong\":true"))
         XCTAssertEqual(liveHttp.headers["x-content-type-options"], "nosniff")
+    }
+
+    func testLiveFollowsTheTablesOfSqlWrittenByHand() throws {
+        _ = try Db.connect("sqlite::memory:")
+        try Db.execute("CREATE TABLE tasks (id INTEGER, col INTEGER)")
+        try Db.execute("CREATE TABLE cols (id INTEGER)")
+        try Db.execute("CREATE TABLE secrets (id INTEGER)")
+        defer { Live.reset() }
+        for t in ["tasks", "cols"] { Live.channel(t) { _, _ in true } }
+        let (_, channels) = try Live.trackReads {
+            _ = try Db.query("SELECT * FROM tasks t JOIN cols c ON c.id = t.col")
+            return try Db.query("SELECT * FROM secrets")
+        }
+        XCTAssertEqual(channels, ["cols", "tasks"], "and not one that no channel opens")
+    }
+
+    func testCsvWithQuotesAndWindowsLineEnds() {
+        let csv = Csv.parse("\u{FEFF}Name, Note\r\nAnn,\"a, \"\"b\"\"\r\nc\"\r\n\r\nBo,x")
+        XCTAssertEqual(csv.headers, ["name", "note"])
+        XCTAssertEqual(csv.rows, [["name": "Ann", "note": "a, \"b\"\r\nc"], ["name": "Bo", "note": "x"]])
+        XCTAssertEqual(Csv.parse(Csv.line(["a"]) + Csv.line(["1,\"2\"\n3"])).rows, [["a": "1,\"2\"\n3"]])
+        XCTAssertTrue(Csv.parse("").rows.isEmpty)
     }
 }

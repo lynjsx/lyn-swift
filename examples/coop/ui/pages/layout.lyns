@@ -1,8 +1,8 @@
 import LynSwift
 
-func Layout(children: String = "") -> LynNode {
+func Layout(children: LynNode) -> LynNode {
     Page.title("BayaniCoop — Multi-Purpose Cooperative")
     Page.head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">")
     Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
-    return (<div class="coop-root">{children}</div>)
+    return (<div>{children}</div>)
 }

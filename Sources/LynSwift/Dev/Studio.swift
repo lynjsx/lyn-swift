@@ -46,7 +46,7 @@ public final class Studio: @unchecked Sendable {
             if !g(request) {
                 return studioResponse(Response.json(["error": .string("Studio access denied")], status: 403))
             }
-        } else if !Request.isLoopbackIp(request.remoteAddr) {
+        } else if !Request.isLoopbackIp(request.remoteAddr) || request.isProxied {
             return studioResponse(Response.json(["error": .string("Lyn Studio only accepts loopback connections")], status: 403))
         }
         if let err = hostError(for: request) {
@@ -169,12 +169,13 @@ public final class Studio: @unchecked Sendable {
         case "queue/forget":
             if let err = requireMutation(request) { return err }
             let body = (try? request.json()) ?? .object([:])
+            var removed = 0
             if body["all"]?.boolValue == true {
-                if Db.isConnected() { _ = try? Db.execute("DELETE FROM lyn_failed_jobs") }
+                removed = (try? Queue.forgetAllFailed()) ?? 0
             } else if let id = body["id"]?.int64Value {
-                try? Queue.forgetFailed(id: id)
+                removed = (try? Queue.forgetFailed(id: id)) ?? 0
             }
-            return studioResponse(Response.json(["ok": .bool(true)]))
+            return studioResponse(Response.json(["ok": .bool(true), "removed": .int(Int64(removed))]))
         case "profiler":
             let list = profiler.all().map { $0.toLynValue() }
             return studioResponse(Response.json(["entries": .array(list), "requests": .array(list)]))
@@ -183,20 +184,6 @@ public final class Studio: @unchecked Sendable {
             profiler.clear()
             return studioResponse(Response.json(["ok": .bool(true)]))
         case "ui/catalog": return studioResponse(apiUiCatalog())
-        case "ui/remote":
-            if let err = requireStudioCall(request) { return err }
-            return studioResponse(apiUiRemote(request))
-        case "ui/remote/preview":
-            if let err = requireStudioCall(request) { return err }
-            return studioResponse(Response.json(["error": .string("Remote component preview unavailable offline")], status: 502))
-        case "ui/remote/demo":
-            if request.header("sec-fetch-site")?.lowercased() != "same-origin" {
-                return studioResponse(Response.text("Forbidden: Sec-Fetch-Site must be same-origin", status: 403))
-            }
-            return studioResponse(Response.html("<!doctype html><html><body><p>Preview requires network access.</p></body></html>"))
-        case "ui/remote/install":
-            if let err = requireMutation(request) { return err }
-            return studioResponse(Response.json(["error": .string("Remote install unavailable offline")], status: 502))
         case "ui/add":
             if let err = requireMutation(request) { return err }
             return studioResponse(apiUiAdd(request))
@@ -257,7 +244,7 @@ public final class Studio: @unchecked Sendable {
             "dbTables": .int(Int64(tables.count)),
             "recentRequests": .int(Int64(reqs.count)),
             "recentErrors": .int(Int64(errCount)),
-            "lastCompile": .string(nowIso),
+            "lastCompile": timing.0 == 0 ? .null : ["durationMs": .double((timing.1 * 100).rounded() / 100), "compiledFiles": .int(Int64(timing.0)), "time": .string(nowIso)],
             "compileFiles": .int(Int64(timing.0)),
             "refreshMs": .double((timing.1 * 100).rounded() / 100),
             "compileMs": .double((timing.1 * 100).rounded() / 100),
@@ -310,11 +297,13 @@ public final class Studio: @unchecked Sendable {
         let services = Mesh.services().map { s in
             LynValue.object([
                 ("name", .string(s.name)),
+                ("url", .string(s.urls.joined(separator: ", "))),
                 ("urls", .array(s.urls.map { .string($0) })),
                 ("prefixes", .array(s.prefixes.map { .string($0) })),
                 ("timeout", .double(s.timeout)),
+                ("timeoutSeconds", .double(s.timeout)),
                 ("retries", .int(Int64(s.retries))),
-                ("signed", .bool(!(Env.get("LYN_SERVICE_SECRET") ?? "").isEmpty || !(Env.get("LYN_SERVICE_SIGNING_KEY") ?? "").isEmpty))
+                ("signed", .bool(!(Env.get("INTERNAL_SERVICE_KEY") ?? "").isEmpty || !(Env.get("LYN_SERVICE_SIGNING_KEY") ?? "").isEmpty))
             ])
         }
         return Response.json(["self": .string(Mesh.selfName()), "isolated": .bool(Mesh.isIsolatedService()), "services": .array(services)])
@@ -405,11 +394,11 @@ public final class Studio: @unchecked Sendable {
         }
         let tables: [LynValue] = conn.tables().map { t in
             let cnt = (try? Db.table(t).count()) ?? 0
-            let cols = (try? conn.columns(of: t))?.compactMap { $0["name"]?.stringValue } ?? []
+            let cols = Self.columns(conn, t)
             return .object([
                 ("name", .string(t)),
                 ("rows", .int(Int64(cnt))),
-                ("columns", .array(cols.map { .string($0) }))
+                ("columns", .array(cols))
             ])
         }
         return Response.json([
@@ -420,20 +409,24 @@ public final class Studio: @unchecked Sendable {
         ])
     }
 
+    private static func columns(_ conn: DbConnection, _ table: String) -> [LynValue] {
+        ((try? conn.columns(of: table)) ?? []).map { ["name": $0["name"] ?? .null, "type": $0["type"] ?? .null] }
+    }
+
     private func apiDbRows(_ request: Request) -> Response {
         guard let table = request.query["table"], DbConnection.isValidIdent(table) else {
             return Response.json(["error": .string("Invalid table name")], status: 400)
         }
-        let page = max(1, Int(request.query["page"] ?? "1") ?? 1)
+        let page = max(1, min(1_000_000_000, Int(request.query["page"] ?? "1") ?? 1))
         let perPage = max(1, min(100, Int(request.query["perPage"] ?? request.query["limit"] ?? "25") ?? 25))
         do {
             let total = try Db.table(table).count()
             let rows = try Db.table(table).limit(perPage).offset((page - 1) * perPage).get()
-            let cols = try Db.connection().columns(of: table).compactMap { $0["name"]?.stringValue }
+            let cols = Self.columns(try Db.connection(), table)
             return Response.json([
                 "table": .string(table),
-                "columns": .array(cols.map { .string($0) }),
-                "rows": .array(rows.map { .object($0) }),
+                "columns": .array(cols),
+                "items": .array(rows.map { .object($0) }),
                 "total": .int(Int64(total)),
                 "page": .int(Int64(page)),
                 "perPage": .int(Int64(perPage))
@@ -508,7 +501,7 @@ public final class Studio: @unchecked Sendable {
             "connected": .bool(Db.isConnected()),
             "directory": .string(dir),
             "migrations": .array(list.map {
-                .object([("name", .string($0.name)), ("ran", .bool($0.ran)), ("batch", $0.batch.map { .int(Int64($0)) } ?? .null)])
+                ["migration": .string($0.name), "status": $0.ran ? "ran" : "pending", "batch": $0.batch.map { .int(Int64($0)) } ?? .null, "ran_at": $0.ranAt.map { .string($0) } ?? .null]
             })
         ])
     }
@@ -538,35 +531,22 @@ public final class Studio: @unchecked Sendable {
     private func apiQueue() -> Response {
         let connected = Db.isConnected()
         let tables = (try? Db.connection().tables()) ?? []
-        let initialized = tables.contains("lyn_jobs")
+        let initialized = tables.contains("_lyn_jobs")
         let stats = Queue.stats()
         let failed = Queue.failed(limit: 50).map { LynValue.object($0) }
-        var jobs: [LynValue] = []
-        var progress: [LynValue] = []
-        if initialized {
-            if let rows = try? Db.query("SELECT * FROM lyn_jobs ORDER BY id DESC LIMIT 50") {
-                jobs = rows.map { r -> LynValue in
-                    var m = OrderedMap()
-                    m["id"] = r["id"] ?? .int(0)
-                    m["queue"] = r["queue"] ?? .string("default")
-                    m["name"] = r["name"] ?? .string("")
-                    m["payload"] = r["payload"] ?? .string("{}")
-                    m["attempts"] = r["attempts"] ?? .int(0)
-                    m["maxAttempts"] = r["max_attempts"] ?? .int(3)
-                    m["priority"] = r["priority"] ?? .int(0)
-                    m["availableAt"] = r["available_at"] ?? .int(0)
-                    m["reservedAt"] = r["reserved_at"] ?? .null
-                    m["reservedBy"] = r["reserved_by"] ?? .null
-                    m["uniqueKey"] = r["unique_key"] ?? .null
-                    m["lastError"] = r["last_error"] ?? .null
-                    m["createdAt"] = r["created_at"] ?? .int(0)
-                    return .object(m)
-                }
-            }
-            if tables.contains("lyn_job_progress"),
-               let pRows = try? Db.query("SELECT * FROM lyn_job_progress ORDER BY updated_at DESC LIMIT 30") {
-                progress = pRows.map { LynValue.object($0) }
-            }
+        func json(_ v: LynValue?) -> LynValue { v?.stringValue.flatMap { try? LynValue.parseJSON($0) } ?? v ?? .null }
+        let jobs: [LynValue] = !initialized ? [] : ((try? Db.query("SELECT * FROM _lyn_jobs ORDER BY id DESC LIMIT 50")) ?? []).map { r in
+            [
+                "id": r["id"] ?? .null, "queue": r["queue"] ?? .null, "name": r["name"] ?? .null, "payload": json(r["payload"]), "attempts": r["attempts"] ?? .null,
+                "maxAttempts": r["max_attempts"] ?? .null, "priority": r["priority"] ?? .null, "availableAt": r["available_at"] ?? .null, "reservedAt": r["reserved_at"] ?? .null,
+                "reservedBy": r["reserved_by"] ?? .null, "uniqueKey": r["unique_key"] ?? .null, "lastError": r["last_error"] ?? .null, "createdAt": r["created_at"] ?? .null
+            ]
+        }
+        let progress: [LynValue] = !initialized ? [] : ((try? Db.query("SELECT * FROM _lyn_job_progress ORDER BY updated_at DESC, id DESC LIMIT 30")) ?? []).map { r in
+            [
+                "jobId": r["job_id"] ?? .null, "queue": r["queue"] ?? .null, "name": r["name"] ?? .null, "status": r["status"] ?? .null, "progress": r["progress"] ?? .null,
+                "message": r["message"] ?? .null, "result": json(r["result"]), "error": r["error"] ?? .null, "updatedAt": r["updated_at"] ?? .null
+            ]
         }
         return Response.json([
             "connected": .bool(connected),
@@ -604,21 +584,9 @@ public final class Studio: @unchecked Sendable {
         return Response.json([
             "catalog": .array(items),
             "componentsDir": .string("ui/components"),
-            "componentsNamespace": .string("App.Ui.Components"),
             "tables": .array(tables.map { .string($0) }),
             "files": .array(files.map { .string($0) })
         ])
-    }
-
-    private func apiUiRemote(_ request: Request) -> Response {
-        let repo = request.query["repo"] ?? RemoteRegistry.defaultRepo
-        let branch = request.query["branch"] ?? RemoteRegistry.defaultBranch
-        do {
-            let data = try RemoteRegistry.fetchCatalog(repo: repo, branch: branch)
-            return Response.json(["ok": .bool(true), "repo": .string(repo), "branch": .string(branch), "catalog": data])
-        } catch {
-            return Response.json(["ok": .bool(false), "error": .string(error.localizedDescription), "items": .array([])], status: 502)
-        }
     }
 
     private func apiUiAdd(_ request: Request) -> Response {
@@ -638,19 +606,10 @@ public final class Studio: @unchecked Sendable {
         guard let root = project?.rootDir else { return Response.json(["error": .string("No project configured")], status: 400) }
         let body = (try? request.json()) ?? .object([:])
         let model = body["model"]?.stringValue ?? body["table"]?.stringValue ?? ""
-        let virtual = body["virtual"]?.boolValue ?? false
-        let withAuth = body["auth"]?.boolValue ?? false
+        let isPublic = body["public"]?.boolValue ?? false
         let force = body["force"]?.boolValue ?? false
-        let parsedFields: [(name: String, type: String)] = (body["fields"]?.stringValue ?? "")
-            .split(separator: ",")
-            .compactMap { piece -> (name: String, type: String)? in
-                let t = piece.trimmingCharacters(in: .whitespaces)
-                guard !t.isEmpty else { return nil }
-                let parts = t.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                return (name: parts[0], type: parts.count > 1 ? parts[1] : "String")
-            }
         do {
-            let path = try UiKit.generateCrud(model: model, fields: parsedFields, projectDir: root, useVirtualList: virtual, requireAuth: withAuth, force: force)
+            let path = try UiKit.generateCrud(model: model, fields: UiKit.crudFields(body["fields"]?.stringValue ?? ""), projectDir: root, isPublic: isPublic, force: force)
             return Response.json(["ok": .bool(true), "path": .string(path), "files": .array([.string(path)])])
         } catch {
             return Response.json(["error": .string(error.localizedDescription)], status: 400)
@@ -675,7 +634,7 @@ public final class Studio: @unchecked Sendable {
                 author: body["author"]?.stringValue ?? "",
                 description: body["description"]?.stringValue ?? ""
             )
-            return Response.json(["ok": .bool(true), "bundle": .string(bundle)])
+            return Response.json(["ok": .bool(true), "bundle": try LynValue.parseJSON(bundle)])
         } catch {
             return Response.json(["error": .string(error.localizedDescription)], status: 400)
         }
@@ -684,7 +643,7 @@ public final class Studio: @unchecked Sendable {
     private func apiUiInstall(_ request: Request) -> Response {
         guard let root = project?.rootDir else { return Response.json(["error": .string("No project configured")], status: 400) }
         let body = (try? request.json()) ?? .object([:])
-        let jsonStr = body["bundle"]?.stringValue ?? ""
+        let jsonStr = body["bundle"]?.stringValue ?? body["bundle"]?.toJSONString() ?? ""
         let force = body["force"]?.boolValue ?? false
         do {
             let path = try UiKit.installBundle(jsonString: jsonStr, toProjectDir: root, force: force)
@@ -717,20 +676,5 @@ public final class Studio: @unchecked Sendable {
         return "<!doctype html><html><body><h1>Lyn Studio</h1><p>UI resource missing.</p></body></html>"
     }
 
-    internal static func loadUiResource(_ name: String) -> String? {
-        if let url = Bundle.module.url(forResource: name, withExtension: "html", subdirectory: "ui"),
-           let str = try? String(contentsOf: url, encoding: .utf8) {
-            return str
-        }
-        let cwd = FileManager.default.currentDirectoryPath
-        for candidate in [
-            "\(cwd)/Sources/LynSwift/Resources/ui/\(name).html",
-            "/Volumes/1tb_External/dev/lyn-swift/Sources/LynSwift/Resources/ui/\(name).html"
-        ] {
-            if let str = try? String(contentsOfFile: candidate, encoding: .utf8) {
-                return str
-            }
-        }
-        return nil
-    }
+    internal static func loadUiResource(_ name: String) -> String? { LynResources.text("ui/\(name).html") }
 }

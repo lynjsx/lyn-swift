@@ -4,7 +4,7 @@ func Layout(children: String = "") -> LynNode {
     Page.title("Tea shop")
     Page.head("<link rel=\"stylesheet\" href=\"/site.css\">")
     var dark = state(false)
-    var cart = context("cart", [:])
+    var cart: [String: Int] = context("cart", [:])
 
     return (
         <div class={dark ? "site dark" : "site"}>

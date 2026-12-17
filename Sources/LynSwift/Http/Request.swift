@@ -29,7 +29,7 @@ public struct Request: Sendable {
     private static let proxyConfig = Locked(ProxyConfig())
 
     @TaskLocal public static var meshClientIp: String? = nil
-    private static let meshClientBox = Locked<String?>(nil)
+    private static let meshClientBox = PerRequest<String?>(nil)
 
     public static func setMeshClient(_ ip: String?) {
         meshClientBox.current = ip
@@ -187,6 +187,18 @@ public struct Request: Sendable {
         header("host") ?? "localhost"
     }
 
+    /// Whether a proxy passed it on: then the peer is the proxy, even on this machine, and not the visitor.
+    public var isProxied: Bool {
+        ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip", "forwarded", "via", "cf-connecting-ip", "true-client-ip"]
+            .contains { header($0) != nil }
+    }
+
+    /// Whether it comes from a browser on this machine: what the tools of development trust.
+    public var isLocal: Bool {
+        guard Self.isLoopbackIp(remoteAddr), !isProxied, let name = Self.hostOnly(host) else { return false }
+        return name == "localhost" || name.hasSuffix(".localhost") || Self.bareIp(name).map(Self.isLoopbackIp) ?? false
+    }
+
     public var contentType: String {
         header("content-type") ?? ""
     }
@@ -333,7 +345,7 @@ public struct Request: Sendable {
             }
         } else if s.filter({ $0 == ":" }).count == 1 {
             // IPv4:port
-            s = String(s.split(separator: ":")[0])
+            s = String(s.prefix { $0 != ":" })
         }
         var addr4 = in_addr()
         if inet_pton(AF_INET, s, &addr4) == 1 { return s }

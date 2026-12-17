@@ -1,16 +1,20 @@
 import LynSwift
 
-@Route("/")
+// ui/pages/index.lyns is the home page: /
 func Index() -> LynNode {
     Page.title("Tea shop")
     var query = state("")
+
+    func search() { navigate("/products?q=" + encodeURIComponent(query)) }
 
     return (
         <section>
             <h1>Welcome</h1>
             <p>Tea, and things to make it in.</p>
-            <input value={query} onInput={(e) => query = e.target.value} placeholder="Search products" />
-            <button onClick={() => navigate("/products?q=" + encodeURIComponent(query))}>Search</button>
+            <input value={query} placeholder="Search products"
+                onInput={(e) => query = e.target.value}
+                onKeyDown={(e) => { if e.key == "Enter" { search() } }} />
+            <button onClick={search}>Search</button>
         </section>
     )
 }

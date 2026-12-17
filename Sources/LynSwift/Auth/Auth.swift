@@ -89,18 +89,20 @@ public enum Auth {
         var userLoader: (@Sendable (String) -> [String: LynValue]?)?
         var accountsLoader: (@Sendable (Int) -> [[String: LynValue]])?
         var sessionUserResolver: (@Sendable () -> [String: LynValue]?)?
-        var propagatedUser: [String: LynValue]?
         var revocations: any TokenRevocationStore = MemoryTokenRevocations()
         var statelessCookieName: String?
-        var activeTokenJti: String?
-        var activeTokenExp: TimeInterval?
         var dummyHash: String?
     }
 
     private static let state = Locked(ConfigState())
+    /// Who this request's token or calling service says the user is
+    private struct Mine { var inConsole = false; var propagatedUser: [String: LynValue]?; var activeTokenJti: String?; var activeTokenExp: TimeInterval? }
+    private static let mine = PerRequest(Mine())
+    static func clearRequest() { mine.clear() }
 
     public static func reset() {
         state.withLock { $0 = ConfigState() }
+        mine.clear()
     }
 
     public static func configure(
@@ -229,10 +231,10 @@ public enum Auth {
     /// Logs out the current user, revokes any active stateless token `jti`, and invalidates the session (H-11).
     public static func logout(request: Request? = nil) {
         let (jti, exp, revStore) = state.withLock { st -> (String?, TimeInterval?, any TokenRevocationStore) in
-            let info = (st.activeTokenJti, st.activeTokenExp, st.revocations)
-            st.activeTokenJti = nil
-            st.activeTokenExp = nil
-            st.propagatedUser = nil
+            let info = (mine.current.activeTokenJti, mine.current.activeTokenExp, st.revocations)
+            mine.current.activeTokenJti = nil
+            mine.current.activeTokenExp = nil
+            mine.current.propagatedUser = nil
             return info
         }
         if let jti {
@@ -244,7 +246,7 @@ public enum Auth {
 
     public static func setPropagatedUser(_ user: [String: LynValue]?) {
         let cleaned = user.map(stripPassword)
-        state.withLock { $0.propagatedUser = cleaned }
+        mine.current.propagatedUser = cleaned
     }
 
     /// Hydrates stateless token from `Authorization: Bearer` or cookie when stateless mode is enabled.
@@ -264,21 +266,18 @@ public enum Auth {
                 if let name = claims["name"] { u["name"] = name }
                 cleanedUser = u.isEmpty ? nil : u
             }
-            state.withLock { st in
-                st.activeTokenJti = claims["jti"]?.stringValue
-                st.activeTokenExp = claims["exp"]?.doubleValue
-                if let cu = cleanedUser { st.propagatedUser = cu }
-            }
+            mine.current.activeTokenJti = claims["jti"]?.stringValue
+            mine.current.activeTokenExp = claims["exp"]?.doubleValue
+            if let cu = cleanedUser { mine.current.propagatedUser = cu }
         }
     }
 
     public static func user() -> [String: LynValue]? {
-        if let prop = state.withLock({ $0.propagatedUser }) {
+        if let prop = mine.current.propagatedUser {
             return prop
         }
-        if let adminAuth = Session.get("_lyn_admin_auth")?.dictionaryValue {
-            return stripPassword(adminAuth)
-        }
+        // Who signed in at the admin console is the user there, and not in the app
+        if mine.current.inConsole, let admin = Session.get(AdminPanel.sessionAuthKey)?.dictionaryValue { return stripPassword(admin) }
         if let sess = Session.get(sessionUserKey)?.dictionaryValue {
             return stripPassword(sess)
         }
@@ -287,6 +286,9 @@ public enum Auth {
         }
         return nil
     }
+
+    /// This request is one to the admin console.
+    static func enterConsole() { mine.current.inConsole = true }
 
     public static func check() -> Bool {
         user() != nil
