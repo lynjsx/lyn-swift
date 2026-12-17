@@ -154,4 +154,17 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertThrowsError(try LynApp().serve(port: 0, blocking: false)) { XCTAssertTrue($0.localizedDescription.contains("'typo': Invalid cron"), $0.localizedDescription) }
         for text in ["* * * *", "/ * * * *", "*/0 * * * *", "5-1 * * * *", "60 * * * *", ""] { XCTAssertThrowsError(try Schedule.call("x") {}.cron(text), text) }
     }
+
+    func testTheMercureHubGetsTheEventAsItIs() throws {
+        let asked = Locked<Data>(Data())
+        Outbound.mock { _, _, _, body in asked.current = body ?? Data(); return Outbound.HTTPResult(status: 200) }
+        Live.useMercure(hubUrl: "https://hub.example.com/.well-known/mercure", publisherKey: String(repeating: "k", count: 32))
+        let event = Live.publish(channel: "a&b", payload: ["text": "1+1 = 2 & 100%"])
+        let fields = Request.parseQueryString(String(decoding: asked.current, as: UTF8.self))
+        XCTAssertEqual(fields["topic"], "https://lyn.local/live/a&b")
+        XCTAssertEqual(try LynValue.parseJSON(fields["data"] ?? ""), event.toLynValue())
+        XCTAssertEqual(fields["private"], "on")
+        let hub = MercureLiveTransport(hubUrl: "https://h", publisherKey: "k").hubConnection(for: ["a&b"])
+        XCTAssertEqual(Request.parseQueryString(String((hub.hubUrl ?? "").dropFirst(10)))["topic"], "https://lyn.local/live/a&b")
+    }
 }

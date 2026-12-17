@@ -188,12 +188,12 @@ public final class MercureLiveTransport: LiveTransportProtocol, @unchecked Senda
         let ev = LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: now)
         let topic = topicPrefix + channel
         let jwt = signHs256Jwt(claims: ["mercure": .object(["publish": .array([.string(topic)])]), "exp": .int(now + 60)], secret: publisherKey)
-        let body = "topic=\(topic)&data=\(ev.toLynValue().toJSONString())&id=\(id)-\(LynCrypto.randomHex(4))&private=on"
+        let body = Outbound.form([("topic", topic), ("data", ev.toLynValue().toJSONString()), ("id", "\(id)-\(LynCrypto.randomHex(4))"), ("private", "on")])
         _ = try? Outbound.request(
             method: "POST",
             url: hubUrl,
             headers: ["Authorization": "Bearer \(jwt)", "Content-Type": "application/x-www-form-urlencoded"],
-            body: Data(body.utf8),
+            body: body,
             timeout: 10
         )
         return ev
@@ -211,8 +211,8 @@ public final class MercureLiveTransport: LiveTransportProtocol, @unchecked Senda
         let topics = channels.map { topicPrefix + $0 }
         let exp = Int64(Date().timeIntervalSince1970) + 300
         let jwt = signHs256Jwt(claims: ["mercure": .object(["subscribe": .array(topics.map { .string($0) })]), "exp": .int(exp)], secret: subscriberKey)
-        let topicParams = topics.map { "topic=\($0)" }.joined(separator: "&")
-        return (hubUrl, jwt, "\(hubUrl)?\(topicParams)&authorization=\(jwt)")
+        let query = String(decoding: Outbound.form(topics.map { ("topic", $0) } + [("authorization", jwt)]), as: UTF8.self)
+        return (hubUrl, jwt, "\(hubUrl)?\(query)")
     }
 
     public func signHs256Jwt(claims: [String: LynValue], secret: String) -> String {
