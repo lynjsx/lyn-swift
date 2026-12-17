@@ -1,22 +1,111 @@
 import LynSwift
 
-func Layout(children: String = "") -> LynNode {
-    Page.title("ShiftGrid — Lyn Employee Shift Roster")
-    Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+func Layout(children: LynNode) -> LynNode {
+    let user = try current_persona()
+    let accounts = try demo_accounts().prefix(5)
+    var pending = live(pending_approvals_count())
+
     var theme = context("theme", "light")
     var toast = context("toast", "")
+    var switcherOpen = state(false)
+
+    Page.title("ShiftGrid — Lyn Employee Shift Roster")
+    Page.head("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+    Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+    Page.head("<meta name=\"theme-color\" content=\"\(theme == "dark" ? "#0f172a" : "#f8fafc")\">")
+    if theme == "dark" {
+        Page.head("<style>:root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--border:#263248;--text:#f1f5f9;--muted:#94a3b8;--accent:#6366f1;--accent-soft:rgba(99,102,241,.18);--shadow:0 10px 30px rgba(0,0,0,.45)}</style>")
+    }
+
+    let path = Page.path()
+    let isLogin = path == "/login"
+    let links = [["/", "▦", "Weekly Roster"], ["/requests", "⇄", "Swaps & Time Off"], ["/staff", "◎", "Staff & Depts"], ["/analytics", "◩", "Budget & Payroll"]]
+
+    func signOut() {
+        _ = sign_out_employee()
+        navigate("/login", reload: true)
+    }
+
+    var persona: LynNode = <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+    if let u = user {
+        persona = (
+            <div>
+                <div class="persona-row">
+                    <div class="avatar">{u.name.prefix(2).uppercased()}</div>
+                    <div class="persona-meta">
+                        <div class="persona-name">{u.name}</div>
+                        <div class="persona-role">{u.role.uppercased()} · {u.title}</div>
+                    </div>
+                </div>
+                <div class="persona-actions">
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => switcherOpen.toggle()}>{switcherOpen ? "Hide Switcher" : "Switch Role"}</button>
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={signOut}>Sign Out</button>
+                </div>
+                {switcherOpen ? (
+                    <div class="persona-list">
+                        {accounts.map { acc in
+                            <button
+                                key={acc.id}
+                                type="button"
+                                class={acc.id == u.id ? "persona-opt current" : "persona-opt"}
+                                onClick={() => {
+                                    _ = try switch_persona(acc.id)
+                                    navigate(path, reload: true)
+                                }}
+                            >
+                                <span>{acc.name}</span>
+                                <span class="pill pill-subtle">{acc.role}</span>
+                            </button>
+                        }}
+                    </div>
+                ) : nil}
+            </div>
+        )
+    }
+
     return (
-        <div class="app-shell">
-            <aside class="sidebar">
-                <div class="brand"><div class="brand-mark">SG</div><div><div class="brand-name">ShiftGrid</div><div class="brand-sub">Zero-JS Lyn Roster</div></div></div>
+        <div class={isLogin ? "app-shell auth-shell" : "app-shell"}>
+            <aside class="sidebar" hidden={isLogin}>
+                <div class="brand">
+                    <span class="brand-mark">SG</span>
+                    <div>
+                        <div class="brand-name">ShiftGrid</div>
+                        <div class="brand-sub">Zero-JS Lyn Roster</div>
+                    </div>
+                </div>
+
                 <nav class="nav-list">
-                    <a class="nav-item" href="/">Weekly Roster</a>
-                    <a class="nav-item" href="/requests">Swaps &amp; Time Off</a>
-                    <a class="nav-item" href="/staff">Staff &amp; Depts</a>
-                    <a class="nav-item" href="/analytics">Budget &amp; Payroll</a>
+                    {links.map { l in
+                        <a key={l[0]} href={l[0]} class={l[0] == path ? "nav-item active" : "nav-item"}>
+                            <span class="nav-ic">{l[1]}</span>
+                            <span>{l[2]}</span>
+                            {l[0] == "/requests" && pending > 0 ? <span class="nav-badge">{pending}</span> : nil}
+                        </a>
+                    }}
                 </nav>
+
+                <div class="sidebar-spacer"></div>
+
+                <div class="sidebar-tools">
+                    <button type="button" class="btn btn-ghost btn-block" onClick={() => theme = theme == "dark" ? "light" : "dark"}>
+                        {theme == "dark" ? "☀ Switch to Light" : "☾ Switch to Dark"}
+                    </button>
+                    <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload>⚙ Lyn Studio</a>
+                </div>
+
+                <div class="persona-box">
+                    {persona}
+                </div>
             </aside>
-            <main class="main-area">{children}</main>
+
+            <main class={isLogin ? "main-area auth-main" : "main-area"}>{children}</main>
+
+            {!toast.isEmpty ? (
+                <div class="toast" style={"z-index:\(zIndex("toast"))"}>
+                    <span>{toast}</span>
+                    <button type="button" class="toast-close" onClick={() => toast = ""}>×</button>
+                </div>
+            ) : nil}
         </div>
     )
 }

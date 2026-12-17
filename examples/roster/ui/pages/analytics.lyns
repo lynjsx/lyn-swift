@@ -1,0 +1,163 @@
+import LynSwift
+
+@Auth
+func Analytics(week: String = "") -> LynNode {
+    let isManager = Auth.can("manage_roster")
+    var data = live(get_analytics(week))
+    var toast = context("toast", "")
+    let total = data.summary
+    Page.title("Budget & Payroll · \(data.weekLabel) — ShiftGrid")
+
+    // The export runs as a job, and leaves a file that only who started it can download
+    var exported: StartedJob? = state(nil)
+    var exporting = state(false)
+    var failure = state("")
+    let jobId = exported?.jobId ?? 0
+
+    func hours(_ h: Double) -> String {
+        return h == floor(h) ? "\(Int(h))" : "\(h)"
+    }
+
+    func export() {
+        exporting = true
+        failure = ""
+        toast = "Dispatched Payroll CSV export job for \(data.weekLabel)..."
+        do {
+            let job = try dispatch_payroll_export(data.week)
+            _ = try process_queued_jobs(3)
+            exported = job
+            data = try get_analytics(data.week)
+        } catch {
+            failure = error.localizedDescription
+        }
+        exporting = false
+    }
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="week-nav">
+                        <a href={"/analytics?week=" + encodeURIComponent(data.prevWeek)} class="btn btn-sm btn-ghost">← Prev</a>
+                        <h1 class="week-title">Budget &amp; Payroll · {data.weekLabel}</h1>
+                        <a href={"/analytics?week=" + encodeURIComponent(data.nextWeek)} class="btn btn-sm btn-ghost">Next →</a>
+                    </div>
+                    <p class="muted">Real-time labor cost, 1.5× overtime compliance, durable CSV payroll exports &amp; audit trail</p>
+                </div>
+                {isManager ? <button type="button" class="btn btn-primary" onClick={export} disabled={exporting}>{exporting ? "Generating CSV..." : "⤓ Export Payroll CSV (Queue Job)"}</button> : nil}
+            </header>
+
+            {jobId > 0 ? (
+                <div class="alert alert-ok row-between">
+                    <span>Payroll export job <strong>#{jobId}</strong> completed!</span>
+                    <div class="row-gap">
+                        <a href={"/api/payroll/\(jobId)/download"} class="btn btn-sm btn-primary" data-reload>Download CSV</a>
+                        <a href={"/jobs/\(jobId)"} class="btn btn-sm btn-ghost">View Job Monitor →</a>
+                    </div>
+                </div>
+            ) : nil}
+            {!failure.isEmpty ? <div class="alert alert-danger">{failure}</div> : nil}
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Total Weekly Payroll</div>
+                    <div class="kpi-val">${formatNumber(total.cost, 2)}</div>
+                    <div class="kpi-sub">Regular + 1.5× Overtime</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Scheduled Hours</div>
+                    <div class="kpi-val">{hours(total.hours)}h</div>
+                    <div class="kpi-sub">{total.assigned} assigned shifts</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Overtime Exposure</div>
+                    <div class={total.overtime > 0 ? "kpi-val text-danger" : "kpi-val"}>{hours(total.overtime)}h</div>
+                    <div class="kpi-sub">{data.overtimeList.count} employee(s) over cap</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Unfilled Shifts</div>
+                    <div class={total.open > 0 ? "kpi-val text-warn" : "kpi-val"}>{total.open}</div>
+                    <div class="kpi-sub">Open coverage gaps</div>
+                </div>
+            </section>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Department Budget Utilization</h2>
+                    <div class="stack">
+                        {data.departments.map { d in
+                            <div key={d.id} class="budget-row">
+                                <div class="row-between">
+                                    <strong><span class="dot" style={"background:\(d.color)"}></span>{d.name} ({hours(d.hours)}h)</strong>
+                                    <span>${formatNumber(d.cost)} / ${formatNumber(d.budget)} ({d.pct}%)</span>
+                                </div>
+                                <div class="progress-track">
+                                    <div class={d.pct > 100 ? "progress-fill fill-danger" : d.pct > 85 ? "progress-fill fill-warn" : "progress-fill"} style={"width:\(min(100, d.pct))%"}></div>
+                                </div>
+                            </div>
+                        }}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <h2>Overtime Compliance Watchlist</h2>
+                    {data.overtimeList.isEmpty ? <p class="muted">No employees exceed their weekly hour cap this week ✓</p> : (
+                        <table class="simple-table">
+                            <thead>
+                                <tr><th>Employee</th><th>Dept</th><th>Hours</th><th>Overtime</th><th>Cost</th></tr>
+                            </thead>
+                            <tbody>
+                                {data.overtimeList.map { o in
+                                    <tr key={o.name}>
+                                        <td><strong>{o.name}</strong></td>
+                                        <td>{o.dept_code}</td>
+                                        <td>{hours(o.hours)} / {o.cap}h</td>
+                                        <td><span class="pill pill-danger">+{hours(o.overtime)}h</span></td>
+                                        <td>${formatNumber(o.cost, 2)}</td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    )}
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Recent Durable Queue Jobs</h2>
+                    {data.jobs.isEmpty ? <p class="muted">No background jobs run yet. Click "Export Payroll CSV" above or "Auto-Fill Open Shifts" on the Roster.</p> : (
+                        <div class="req-list">
+                            {data.jobs.map { j in
+                                <div key={j.job_id} class="req-card row-between">
+                                    <div>
+                                        <strong>Job #{j.job_id}</strong>
+                                        <div class="small muted">{j.result?.summary ?? j.message ?? j.status}</div>
+                                    </div>
+                                    <div class="row-gap">
+                                        <span class={"pill pill-\(j.status)"}>{j.status.uppercased()} {j.progress}%</span>
+                                        <a href={"/jobs/\(j.job_id)"} class="btn btn-sm btn-ghost">Open</a>
+                                    </div>
+                                </div>
+                            }}
+                        </div>
+                    )}
+                </section>
+
+                <section class="panel">
+                    <h2>Live Audit Trail</h2>
+                    <div class="audit-list">
+                        {data.audit.map { a in
+                            <div key={a.id} class="audit-row">
+                                <div class="row-between">
+                                    <strong>{a.actor}</strong>
+                                    <span class="small muted">{a.time}</span>
+                                </div>
+                                <div class="small">{a.summary}</div>
+                            </div>
+                        }}
+                    </div>
+                </section>
+            </div>
+        </div>
+    )
+}

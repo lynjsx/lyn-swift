@@ -1,8 +1,8 @@
 {
-  "demo": "roster",
   "sources": { "ui": "Roster.Ui" },
   "pages": "ui/pages",
   "public": "public",
   "cache": ".lyn-cache",
+  "bootstrap": "app/bootstrap.swift",
   "navigation": "spa"
 }

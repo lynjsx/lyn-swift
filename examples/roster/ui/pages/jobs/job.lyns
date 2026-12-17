@@ -1,0 +1,30 @@
+import LynSwift
+
+@Route("/jobs/{jobId}")
+@Auth
+func Job(jobId: Int) -> LynNode {
+    // Another user's job is not found, like one that doesn't exist
+    if !owns_job(jobId) { Page.notFound() }
+    Page.title("Job #\(jobId) — ShiftGrid")
+    let (_, _, failure, working, runWorker) = call(process_queued_jobs(max: 3))
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Background Job Monitor</h1>
+                    <p class="muted">Follows the job with <code>live(job_progress({jobId}))</code>.</p>
+                </div>
+                <div class="head-actions">
+                    <button type="button" class="btn btn-ghost" onClick={() => runWorker()} disabled={working}>{working ? "Running Worker..." : "↻ Run Queue Worker"}</button>
+                    <a href="/" class="btn btn-ghost">← Back to Roster</a>
+                    <a href="/analytics" class="btn btn-primary">Budget &amp; Payroll</a>
+                </div>
+            </header>
+
+            {failure != nil ? <div class="alert alert-danger">{failure}</div> : nil}
+
+            <JobProgressBar jobId={jobId} label="ShiftGrid Job" />
+        </div>
+    )
+}

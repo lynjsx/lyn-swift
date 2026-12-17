@@ -1,10 +1,271 @@
+import Foundation
 import LynSwift
 
-func list_week_roster(week: String = "") -> LynValue { return .object([:]) }
-func list_requests() -> LynValue { return .object([:]) }
-func list_staff_directory() -> LynValue { return .object([:]) }
-func get_analytics(week: String = "") -> LynValue { return .object([:]) }
-func claim_open_shift(shiftId: Int) -> LynValue { return .object([:]) }
-func publish_week(week: String) -> Int { return 0 }
-func review_swap(id: Int, decision: String) -> Bool { return true }
-func review_time_off(id: Int, decision: String) -> Bool { return true }
+// What the pages call. A function that an event handler or a live() calls answers over the network, so each one checks who asks.
+
+// MARK: - Accounts
+
+/// The demo's people, for the login page and the role switcher. Only pages call it, so it isn't reachable from outside.
+func demo_accounts() throws -> [Persona] {
+    return try LynJson.decode(.array(Roster.demoAccounts().map { .object($0) }))
+}
+
+func current_persona() throws -> Persona? {
+    return try Auth.user().map { try LynJson.decode(.object($0)) }
+}
+
+func switch_persona(employeeId: Int) throws -> Bool {
+    guard try Db.table("employees").where("id", employeeId).where("active", 1).first() != nil else { throw RpcError("Employee not found", status: 404) }
+    startSession(employeeId)
+    return true
+}
+
+@RateLimit(max: 20, decaySeconds: 60)
+func sign_in_employee(email: String, password: String) throws -> Bool {
+    let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try validate(["email": .string(mail), "password": .string(password)], ["email": "required|email", "password": "required|min:4"])
+    let row = try Db.query("SELECT * FROM employees WHERE LOWER(email) = LOWER(?) AND active = 1", [.string(mail)]).first
+    guard Auth.verify(password, against: row?["password_hash"]?.stringValue ?? ""), let id = row?["id"]?.intValue else {
+        throw RpcError("Invalid credentials.", status: 401)
+    }
+    startSession(id)
+    return true
+}
+
+func sign_out_employee() -> Bool {
+    endSession()
+    Session.put("roster_signed_out", .bool(true))
+    return true
+}
+
+private func startSession(_ employeeId: Int) {
+    endSession()
+    Session.put("roster_uid", .int(Int64(employeeId)))
+}
+
+private func endSession() {
+    Session.regenerate()
+    for key in [Auth.sessionUserKey, Auth.impersonateKey, "roster_uid", "roster_signed_out"] { Session.forget(key) }
+}
+
+/// The number in the menu: the layout asks for it on every page, so also for who signed out.
+func pending_approvals_count() -> Int {
+    return Auth.check() ? Roster.pendingApprovalsCount() : 0
+}
+
+// MARK: - The week's roster
+
+@Auth
+func list_week_roster(_ week: String = "") throws -> RosterWeek {
+    return try LynJson.decode(.object(Roster.listWeekRoster(week: week)))
+}
+
+/// What the rules say of a shift that the editor shows, before it is saved.
+@Auth
+func preview_shift_conflicts(employeeId: Int, workDate: String, startTime: String, endTime: String, breakMins: Int = 30, ignoreShiftId: Int = 0) throws -> Conflicts {
+    _ = try Roster.requireManager()
+    let found = Roster.checkConflicts(employeeId: employeeId, workDate: workDate, startTime: startTime, endTime: endTime, breakMins: breakMins, ignoreShiftId: ignoreShiftId)
+    return Conflicts(hard: found.hard, warnings: found.warnings, hours: found.hours)
+}
+
+@Auth
+func save_shift(
+    id: Int, employeeId: Int, departmentId: Int, workDate: String, startTime: String, endTime: String,
+    breakMins: Int, shiftType: String, status: String, notes: String
+) throws -> SavedShift {
+    let manager = try Roster.requireManager()
+    _ = try validate(
+        ["shiftType": .string(shiftType), "status": .string(status), "notes": .string(notes)],
+        ["shiftType": "in:morning,afternoon,night,on_call", "status": "in:draft,published,open", "notes": "max:240"]
+    )
+    guard Roster.parseDate(workDate) != nil, Roster.isTime(startTime), Roster.isTime(endTime) else { throw RpcError("Give the shift a date, a start and an end.", status: 422) }
+    let pause = max(0, min(180, breakMins))
+    let found = Roster.checkConflicts(employeeId: employeeId, workDate: workDate, startTime: startTime, endTime: endTime, breakMins: pause, ignoreShiftId: id)
+    guard found.hard.isEmpty else { throw RpcError(found.hard.joined(separator: " "), status: 422) }
+    let becomes = employeeId <= 0 ? "open" : status == "open" ? "draft" : status
+    let values: [LynValue] = [
+        employeeId > 0 ? .int(Int64(employeeId)) : .null, .int(Int64(departmentId)), .string(workDate), .string(startTime), .string(endTime),
+        .int(Int64(pause)), .string(shiftType), .string(becomes), .string(notes)
+    ]
+    var saved = id
+    if id > 0 {
+        try Db.execute("UPDATE shifts SET employee_id=?, department_id=?, work_date=?, start_time=?, end_time=?, break_mins=?, shift_type=?, status=?, notes=? WHERE id=?", values + [.int(Int64(id))])
+    } else {
+        saved = try Db.insertGetId("INSERT INTO shifts (employee_id, department_id, work_date, start_time, end_time, break_mins, shift_type, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
+    }
+    Roster.audit(by: manager, id > 0 ? "updated_shift" : "created_shift", "\(id > 0 ? "Updated" : "Created") \(workDate) \(startTime)–\(endTime) (\(becomes))")
+    Live.publish(channel: "shifts")
+    return SavedShift(id: saved, warnings: found.warnings)
+}
+
+@Auth
+func delete_shift(id: Int) throws -> Bool {
+    let manager = try Roster.requireManager()
+    try Db.transaction(immediate: true) {
+        try Db.execute("DELETE FROM swap_requests WHERE shift_id = ?", [.int(Int64(id))])
+        try Db.execute("DELETE FROM shifts WHERE id = ?", [.int(Int64(id))])
+    }
+    Roster.audit(by: manager, "deleted_shift", "Deleted shift #\(id)")
+    Live.publish(channel: "shifts")
+    return true
+}
+
+@Auth
+func claim_open_shift(shiftId: Int) throws -> SavedShift {
+    return try Roster.claim(shiftId, by: Roster.requireUser())
+}
+
+@Auth
+func publish_week(week: String) throws -> Int {
+    let manager = try Roster.requireManager()
+    let monday = Roster.mondayOf(week)
+    let count = try Db.execute(
+        "UPDATE shifts SET status = 'published' WHERE employee_id IS NOT NULL AND status = 'draft' AND work_date >= ? AND work_date <= ?",
+        [.string(monday), .string(Roster.sundayOf(monday))]
+    )
+    Roster.audit(by: manager, "publish_week", "Published \(count) draft shift(s) for week of \(monday)")
+    Live.publish(channel: "shifts")
+    return count
+}
+
+@Auth
+func copy_previous_week(targetWeek: String) throws -> CopiedWeek {
+    return try Roster.copyPreviousWeek(to: Roster.mondayOf(targetWeek), by: Roster.requireManager())
+}
+
+// MARK: - Swaps and time off
+
+@Auth
+func list_requests() throws -> RequestsData {
+    return try LynJson.decode(.object(Roster.listRequests()))
+}
+
+@Auth
+func create_swap_request(shiftId: Int, targetEmployeeId: Int, reason: String) throws -> Int {
+    let me = try Roster.requireUser()
+    let text = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try validate(["reason": .string(text)], ["reason": "required|min:3|max:240"])
+    guard let shift = try Db.table("shifts").where("id", shiftId).first(), shift["employee_id"]?.intValue == me["id"]?.intValue else {
+        throw RpcError("That shift isn't yours.", status: 404)
+    }
+    let id = try Db.insertGetId(
+        "INSERT INTO swap_requests (shift_id, requester_id, target_employee_id, reason, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+        [.int(Int64(shiftId)), me["id"] ?? .null, targetEmployeeId > 0 ? .int(Int64(targetEmployeeId)) : .null, .string(text), .int(unixTime())]
+    )
+    Roster.audit(by: me, "swap_request", "Submitted swap request for shift #\(shiftId)")
+    Live.publish(channel: "swap_requests")
+    return id
+}
+
+@Auth
+func create_time_off(startDate: String, endDate: String, type: String, reason: String) throws -> Int {
+    let me = try Roster.requireUser()
+    let text = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try validate(["type": .string(type), "reason": .string(text)], ["type": "in:pto,sick,unpaid", "reason": "required|min:3|max:240"])
+    guard Roster.parseDate(startDate) != nil, Roster.parseDate(endDate) != nil, endDate >= startDate else {
+        throw RpcError("End date must be on or after start date.", status: 422)
+    }
+    let id = try Db.insertGetId(
+        "INSERT INTO time_off (employee_id, start_date, end_date, type, reason, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+        [me["id"] ?? .null, .string(startDate), .string(endDate), .string(type), .string(text), .int(unixTime())]
+    )
+    Roster.audit(by: me, "time_off_request", "Requested \(type.uppercased()) \(startDate)–\(endDate)")
+    Live.publish(channel: "time_off")
+    return id
+}
+
+@Auth
+func review_swap(id: Int, decision: String) throws -> Bool {
+    return try Roster.reviewSwap(id, decision, by: Roster.requireManager())
+}
+
+@Auth
+func review_time_off(id: Int, decision: String) throws -> Bool {
+    let manager = try Roster.requireManager()
+    _ = try validate(["decision": .string(decision)], ["decision": "required|in:approved,rejected"])
+    guard try Db.table("time_off").where("id", id).first() != nil else { throw RpcError("Time-off request not found", status: 404) }
+    try Db.execute("UPDATE time_off SET status = ?, reviewed_by = ? WHERE id = ?", [.string(decision), manager["name"] ?? "Manager", .int(Int64(id))])
+    Roster.audit(by: manager, "review_time_off", "\(decision.capitalized) time-off request #\(id)")
+    Live.publish(channel: "time_off")
+    return true
+}
+
+// MARK: - Staff
+
+@Auth
+func list_staff_directory() throws -> StaffData {
+    return try LynJson.decode(.object(Roster.listStaffDirectory()))
+}
+
+@Auth
+func save_employee(id: Int, name: String, email: String, departmentId: Int, role: String, title: String, hourlyRate: Double, maxHoursWeek: Int, skills: String) throws -> Int {
+    let manager = try Roster.requireManager()
+    let person = name.trimmingCharacters(in: .whitespacesAndNewlines), mail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    _ = try validate(["name": .string(person), "email": .string(mail), "role": .string(role)], ["name": "required|min:2", "email": "required|email", "role": "in:manager,lead,staff"])
+    guard try Db.query("SELECT id FROM employees WHERE LOWER(email) = ? AND id <> ?", [.string(mail), .int(Int64(id))]).isEmpty else {
+        throw RpcError("Email already registered.", status: 422)
+    }
+    let values: [LynValue] = [
+        .int(Int64(departmentId)), .string(person), .string(mail), .string(role), .string(title.trimmingCharacters(in: .whitespaces)),
+        .double(max(10, hourlyRate)), .int(Int64(max(8, min(72, maxHoursWeek)))), .string(skills)
+    ]
+    var saved = id
+    if id > 0 {
+        try Db.execute("UPDATE employees SET department_id=?, name=?, email=?, role=?, title=?, hourly_rate=?, max_hours_week=?, skills=? WHERE id=?", values + [.int(Int64(id))])
+    } else {
+        saved = try Db.insertGetId(
+            "INSERT INTO employees (department_id, name, email, role, title, hourly_rate, max_hours_week, skills, password_hash, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            values + [.string(Auth.hash("demo1234"))]
+        )
+    }
+    Roster.audit(by: manager, id > 0 ? "updated_employee" : "created_employee", "\(id > 0 ? "Updated" : "Added") staff member \(person)")
+    Live.publish(channel: "employees")
+    return saved
+}
+
+@Auth
+func toggle_employee_active(id: Int) throws -> Bool {
+    let manager = try Roster.requireManager()
+    guard let employee = try Db.table("employees").where("id", id).first() else { throw RpcError("Employee not found", status: 404) }
+    let active = employee["active"]?.intValue == 0
+    try Db.execute("UPDATE employees SET active = ? WHERE id = ?", [.int(active ? 1 : 0), .int(Int64(id))])
+    Roster.audit(by: manager, "toggle_employee", "\(active ? "Reactivated" : "Deactivated") \(employee["name"]?.stringValue ?? "")")
+    Live.publish(channel: "employees")
+    return active
+}
+
+// MARK: - Budget, payroll and jobs
+
+@Auth
+func get_analytics(_ week: String = "") throws -> AnalyticsData {
+    return try LynJson.decode(.object(Roster.getAnalytics(week: week)))
+}
+
+@Auth
+func dispatch_auto_schedule(week: String) throws -> StartedJob {
+    return try Roster.start("auto_schedule_week", week, by: Roster.requireManager())
+}
+
+@Auth
+func dispatch_payroll_export(week: String) throws -> StartedJob {
+    return try Roster.start("export_payroll_csv", week, by: Roster.requireManager())
+}
+
+/// Runs waiting jobs in this request, so that the demo needs no second program. A real app leaves them to `queue:work`.
+@Auth
+func process_queued_jobs(max: Int = 5) throws -> Int {
+    return try Queue.work(queue: "default", maxJobs: clamp(max, 1, 20))
+}
+
+@Auth
+func job_progress(_ jobId: Int) throws -> JobState {
+    guard owns_job(jobId) else { throw RpcError("Job not found", status: 404) }
+    guard let state = Roster.jobState(jobId) else {
+        return JobState(job_id: jobId, status: "queued", progress: 0, message: "Waiting for worker...", error: nil, result: nil)
+    }
+    return try LynJson.decode(state)
+}
+
+func owns_job(_ jobId: Int) -> Bool {
+    return Queue.isOwner(jobId: String(jobId), user: Auth.user())
+}
