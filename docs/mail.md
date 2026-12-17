@@ -34,13 +34,12 @@ func bootstrap(_ app: LynApp) throws {
 
 | Step | |
 | --- | --- |
-| `.from(email, name:)`, `.to(…)`, `.cc(…)`, `.bcc(…)` | Addresses. `to`, `cc` and `bcc` can be repeated. `from` is the default one if you leave it out |
+| `.from(email, name:)`, `.to(…)`, `.cc(…)`, `.bcc(…)`, `.replyTo(…)` | Addresses. `to`, `cc` and `bcc` can be repeated. `from` is the default one if you leave it out |
 | `.subject(text)` | |
-| `.component(name, props:)`, `.html(text)` | The HTML. The plain text is the HTML without its tags, unless you set it |
+| `.component(name, props:)`, `.html(text)` | The HTML. The plain text is made from it, unless you set it |
 | `.text(text)` | The plain text |
 | `.attach(MailAttachment(filename:, mimeType:, data:))` | |
 | `.header(name, value)` | Another header |
-| `message.replyTo = try MailAddress("help@example.com")` | On a `var`: there is no step for it |
 
 Write the URLs in a mail in full. A mail has no state and no handlers: use a [static component](components.md#static-and-interactive). Styles go in
 `style={…}`, as most mail programs ignore style sheets.
@@ -55,20 +54,15 @@ Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's f
 
 | | |
 | --- | --- |
-| `Mailer.useResend(apiKey:)`, `Mailer.usePostmark(apiKey:)` | Over HTTPS |
-| `Mailer.useMailgun(apiKey:, domain:)` | Don't use it in 0.1.0: the text isn't encoded, so a `&` in a subject or a body breaks the mail |
-| `Mailer.useSmtp(host: "127.0.0.1", port: 25, encryption: .none)` | A mail server on this machine or in your network |
+| `Mailer.useResend(apiKey:)`, `Mailer.usePostmark(apiKey:)`, `Mailer.useMailgun(apiKey:, domain:)` | Over HTTPS |
+| `Mailer.useSmtp(host: "localhost", port: 25, encryption: .none)` | A mail server on this machine or in your network |
 | `Mailer.useLog(path: "storage/mail.log")` | A file, for development. `summaryOnly: true` writes one line for each mail |
+| `Mailer.use(transport)` | Your own: a type with `send(_ message: MailMessage, defaultFrom: MailAddress?) throws`, as `MailTransportProtocol` asks. `message.buildMime(defaultFrom:)` gives the mail as text |
 
-The HTTP services get the sender, the `to` addresses, the subject and both texts. **`cc`, `bcc`, `replyTo`, headers and attachments aren't sent to them**
-in 0.1.0, without an error. SMTP sends all of them.
+When a service or a mail server refuses a mail, `Mailer.send` throws its answer: `The mail server localhost refused the address ann@example.com: 550 no such user`.
 
-SMTP has no encryption yet. With the default, `encryption: .tls`, sending fails with `SMTP TLS requires verified TLS relay; use HttpApiMailTransport …`.
-`host` is an IP address or `localhost`, and a user name and password are only sent to this machine. The answers of the mail server aren't checked,
-so a refused mail gives no error. Text and HTML go as two parts of one mail (`multipart/mixed`), so some programs show both. Run a relay such as Postfix beside the app, and look at its log.
-
-For another service, write a transport: a type with `send(_ message: MailMessage, defaultFrom: MailAddress?) throws`, as `MailTransportProtocol` asks.
-`message.buildMime(defaultFrom:)` gives the mail as text. `Mailer` can't be given one, so call it yourself.
+**SMTP has no encryption yet.** With the default, `encryption: .tls`, sending fails with `SMTP over TLS isn't there yet, …`. Use a service, or a relay such as Postfix on the same machine, which sends the mail on encrypted. A user name
+and password are only sent to this machine.
 
 ## In the background
 
@@ -79,22 +73,7 @@ try Mailer.queue(MailMessage().to("ann@example.com").subject("Hello").text("Hi A
 try Queue.work(queue: "mail")
 ```
 
-In 0.1.0 only the process that called `Mailer.queue` knows how to send it. `queue:work` in another process fails the job with
-`No handler registered for job '_lyn_mail_send'`, and `cc`, `bcc`, names and attachments are lost. A job of your own works everywhere:
-
-```swift
-// app/Jobs.swift
-import LynSwift
-
-/// Call it in bootstrap()
-func registerJobs() {
-    Queue.register("welcome") { payload, _ in
-        try sendWelcome(email: payload["email"]?.stringValue ?? "", name: payload["name"]?.stringValue ?? "")
-    }
-}
-```
-
-Then `try Queue.dispatch("welcome", payload: ["email": "ann@example.com", "name": "Ann"], queue: "mail")`.
+Every worker knows how to send it, with all its parts. A [worker](queue-and-schedule.md#background-jobs) for that queue has to run. With its attachments the mail has to fit a job, 1 MB.
 
 ## In tests
 

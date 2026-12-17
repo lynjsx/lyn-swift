@@ -164,41 +164,10 @@ public final class RedisResp2Client: @unchecked Sendable {
     }
 
     private func connectSocket(timeoutSeconds: Int) throws -> Int32 {
-        var hints = addrinfo()
-        hints.ai_family = AF_UNSPEC
-        hints.ai_socktype = SOCK_STREAM
-        var res: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, String(port), &hints, &res) == 0, let info = res else {
-            throw LynFrameworkError("Redis DNS lookup failed for \(host):\(port)")
-        }
-        defer { freeaddrinfo(res) }
-
-        let fd = Darwin.socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
-        guard fd >= 0 else { throw LynFrameworkError("Redis socket creation failed") }
-        var tv = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-
-        guard Darwin.connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 else {
-            Darwin.close(fd)
-            throw LynFrameworkError("Redis connection failed to \(host):\(port)")
-        }
-        return fd
+        do { return try Sockets.connect(host, port, timeoutSeconds: timeoutSeconds) } catch { throw LynFrameworkError("Redis: \(error.localizedDescription)") }
     }
 
-    private func writeAll(fd: Int32, data: Data) throws {
-        try data.withUnsafeBytes { ptr in
-            guard let base = ptr.baseAddress else { return }
-            var sent = 0
-            while sent < data.count {
-                let n = Darwin.send(fd, base.advanced(by: sent), data.count - sent, 0)
-                if n <= 0 { throw LynFrameworkError("Redis socket write failed") }
-                sent += n
-            }
-        }
-    }
+    private func writeAll(fd: Int32, data: Data) throws { try Sockets.write(fd, data) }
 
     private func readLine(fd: Int32) throws -> String {
         var bytes: [UInt8] = []

@@ -229,7 +229,7 @@ public enum Queue {
     }
 
     private static func executeJob(_ claimed: ClaimedJob) {
-        let handler = state.withLock { $0.handlers[claimed.context.name] }
+        let handler = state.withLock { $0.handlers[claimed.context.name] } ?? (claimed.context.name == Mailer.jobName ? Mailer.job : nil)
         do {
             guard let handler else {
                 throw LynFrameworkError("No handler registered for job '\(claimed.context.name)'")
