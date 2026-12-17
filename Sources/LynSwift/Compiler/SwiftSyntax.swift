@@ -262,6 +262,8 @@ final class Stmt {
     let r: Range<Int>
     /// Where the code in its braces starts, and the else's: names bound by a condition exist from there
     var inner: Int = 0
+    /// The `if` of an `else if`: no code can go in front of it
+    var isElseIf = false
     init(_ k: K, _ r: Range<Int>) { self.k = k; self.r = r }
 }
 
@@ -597,7 +599,13 @@ struct SwiftParser {
         let conds = try conditions()
         let (then, inner) = try block()
         var other: [Stmt]?
-        if skip("else") { other = isWord("if") ? [try ifStatement()] : try block().0 }
+        if skip("else") {
+            if isWord("if") {
+                let next = try ifStatement()
+                next.isElseIf = true
+                other = [next]
+            } else { other = try block().0 }
+        }
         let s = Stmt(.ifs(conds, then, other), start..<last)
         s.inner = inner
         return s

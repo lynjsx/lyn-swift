@@ -324,7 +324,10 @@ final class ComponentCompiler {
     func compile() throws {
         var stmts = try SwiftParser.statements(src, fn.body)
         // `{ (<p>..</p>) }`: the value of a body that is one expression
-        if stmts.count == 1, case .expr(let e) = stmts[0].k, Reads.markup(e).any { stmts = [Stmt(.ret(e), stmts[0].r)] }
+        if stmts.count == 1, case .expr(let e) = stmts[0].k, Reads.markup(e).any {
+            stmts = [Stmt(.ret(e), stmts[0].r)]
+            edits.wraps.append((stmts[0].r, "return ", "", nil))
+        }
 
         var env = Locals()
         for p in fn.params {
@@ -403,7 +406,7 @@ final class ComponentCompiler {
     /// Goes through statements; returns the tree of what they return, and whether their end can be reached.
     func run(_ stmts: ArraySlice<Stmt>, _ f: inout Flow) throws -> (Tree, Bool) {
         for (i, s) in zip(stmts.indices, stmts) {
-            if f.site.certain { f.site.anchor = s.r.lowerBound }
+            if f.site.certain && !s.isElseIf { f.site.anchor = s.r.lowerBound }
             switch s.k {
             case .local(let names, let type, let value, let isVar):
                 try local(s, names, type, value, isVar, &f)
@@ -746,7 +749,7 @@ final class ComponentCompiler {
         }
         merge(s, t, fa, fb, aFalls, bFalls, certain, &f)
         f.phi = bdd.or(aFalls ? fa.phi : Bdd.no, bFalls ? fb.phi : Bdd.no)
-        if f.site.certain && !certain { f.site = Site(certain: false, anchor: s.r.lowerBound) }
+        if f.site.certain && !certain { f.site.certain = false }
         if !anyReturn { return (Tree(.falls), true) }
         return (Tree(.cond(t, ta, tb)), aFalls || bFalls)
     }
@@ -760,7 +763,7 @@ final class ComponentCompiler {
         fb.phi = bdd.and(f.phi, bdd.not(holds))
         let (tb, _) = try run(body[...], &fb)
         f.phi = bdd.and(f.phi, holds)
-        if !t.isStatic && f.site.certain { f.site = Site(certain: false, anchor: s.r.lowerBound) }
+        if !t.isStatic { f.site.certain = false }
         bind(bindings, t, at: s.r.upperBound, &f)
         return (Tree(.cond(t, Tree(.falls), tb)), true)
     }
@@ -915,6 +918,8 @@ final class ComponentCompiler {
     // MARK: Formulas
 
     func atom(_ key: String, _ c: Capture? = nil) -> Bdd.F {
+        // (a statement that waits for the server: state can change between two conditions in it)
+        if key.hasSuffix("@-1") { return atom("\(key)#\(newEpoch())") }
         if let v = atomIds[key] { return bdd.variable(v) }
         atoms.append(c)
         atomIds[key] = atoms.count - 1

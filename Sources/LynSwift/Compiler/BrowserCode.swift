@@ -897,7 +897,7 @@ extension ComponentCompiler {
             return "{return \(try converted(code(e, cx), to: returns, e, "what it returns"));}"
         }
         for s in stmts {
-            if cx.handler { cx.epoch = newEpoch() }
+            if cx.handler { cx.epoch = waits(s, cx) ? -1 : newEpoch() }
             switch s.k {
             case .local(let names, let type, let value, _):
                 guard names.count == 1 else { throw error("In a handler, a local is one name", s.r.lowerBound) }
@@ -949,6 +949,15 @@ extension ComponentCompiler {
             }
         }
         return "{\(out)}"
+    }
+
+    /// Whether a statement may wait for the server in the middle.
+    private func waits(_ s: Stmt, _ cx: Cx) -> Bool {
+        var found = false
+        Reads.visit([s], bound: [], handlers: true) { n, _ in
+            if let v = cx.env[n] { switch v.k { case .function, .runner: found = true; default: break } } else if self.symbols.functions[n] != nil { found = true }
+        }
+        return found
     }
 
     private func conditions(_ conds: [Cond], _ cx: inout Cx) throws -> (String, String) {
