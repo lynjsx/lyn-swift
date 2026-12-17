@@ -164,10 +164,10 @@ The exit code is 1 when a task failed. `schedule:work` does the same as `schedul
 | `.everyMinute()`, `.everyFiveMinutes()`, `.hourly()`, `.daily()` | |
 | `.dailyAt(3, 30)`, `.weeklyOn(1, hour: 8)`, `.weekdays()` | 3:30; Mondays at 8:00 (0 is Sunday); Monday to Friday at 9:00 |
 | `try ….cron("*/15 * * * *")` | Minute, hour, day of the month, month, day of the week. Numbers, `a-b`, `a,b`, `*/n`, and `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` |
-| `.timezone("Europe/Berlin")` | Times are in UTC without it. An unknown name is ignored |
+| `.timezone("Europe/Berlin")` | Times are in UTC without it |
 | `.when { … }` | Only if it says yes |
 | `.withoutOverlapping()` | Not while it still runs, on this machine |
 
-**Write the expression with `.cron(…)`, not as `Schedule.call("report", expression: "…")`.** In 0.1.0 a mistake there isn't reported, and the task runs every minute.
+The app doesn't start with a wrong time: `Scheduled task 'report': Invalid cron value 'mon'`. Days are numbers.
 
 Tasks run one after another in one process. Let a long one dispatch a job. `Schedule.job("nightly", jobName: "export", payload: [:], expression: "0 2 * * *")` is short for that.

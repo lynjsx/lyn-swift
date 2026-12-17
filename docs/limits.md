@@ -92,7 +92,6 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 ## Jobs and mail
 
 - `queue:work` ends when there is nothing to do, and `schedule:work` runs once: something has to start them again.
-- A wrong cron expression in `Schedule.call(expression:)` runs every minute (**bug**): use `.cron(…)`.
 - `Mailer.queue` only works in the process that called it (**bug**): [In the background](mail.md#in-the-background).
 - SMTP without encryption. Mail services don't get `cc`, `bcc`, `replyTo` and attachments, and Mailgun gets unencoded text (**bug**).
 - The Mercure hub gets unencoded text (**bug**).

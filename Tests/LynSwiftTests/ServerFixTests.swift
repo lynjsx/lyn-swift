@@ -137,4 +137,21 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(later.body, "1")
         XCTAssertEqual(later.header("Set-Cookie"), first, "the same cookie, for another 6 seconds")
     }
+
+    func testATaskWithAWrongTimeIsAnErrorAndNeverRuns() throws {
+        let ran = Locked(0)
+        let wrong = [
+            Schedule.call("typo", expression: "0 8 * * mon") { ran.withLock { $0 += 1 } }, Schedule.call("short", expression: "8 *") { ran.withLock { $0 += 1 } },
+            Schedule.call("zone") { ran.withLock { $0 += 1 } }.everyMinute().timezone("Europe/Berln"), Schedule.call("day") { ran.withLock { $0 += 1 } }.weeklyOn(9)
+        ]
+        for t in wrong {
+            XCTAssertNotNil(t.problem, t.name)
+            XCTAssertFalse(t.isDue())
+        }
+        let results = Schedule.runDue()
+        XCTAssertEqual(ran.current, 0)
+        XCTAssertEqual(results.map(\.status), Array(repeating: "failed", count: 4))
+        XCTAssertThrowsError(try LynApp().serve(port: 0, blocking: false)) { XCTAssertTrue($0.localizedDescription.contains("'typo': Invalid cron"), $0.localizedDescription) }
+        XCTAssertThrowsError(try Schedule.call("x") {}.cron("* * * *"))
+    }
 }

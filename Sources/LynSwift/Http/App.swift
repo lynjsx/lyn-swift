@@ -265,6 +265,7 @@ public final class LynApp: @unchecked Sendable {
     /// Starts the built-in concurrent HTTP/1.1 server.
     @discardableResult
     public func serve(host: String = "127.0.0.1", port: UInt16 = 8080, blocking: Bool = true) throws -> HttpServer {
+        try Schedule.check()
         let server = HttpServer(host: host, port: port, publicDir: project?.publicDir) { [weak self] req in
             guard let self else { return Response.text("Server stopped", status: 503) }
             return self.handle(req)
