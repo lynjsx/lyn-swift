@@ -1,0 +1,326 @@
+import Foundation
+
+/// Environment & `.env` loader with production detection (H-02), secret length validation (H-03),
+/// and secret redaction for Lyn Studio (`Env.masked()`).
+public enum Env {
+    public static let minSecretBytes = 32
+
+    private struct State {
+        var loaded: [String: String] = [:]
+        var overrides: [String: String?] = [:]
+    }
+
+    private static let state = Locked(State())
+
+    private static let sensitiveSubstrings = [
+        "SECRET", "KEY", "PASSWORD", "PASS", "TOKEN", "AUTH", "PRIVATE", "CREDENTIAL", "DSN", "WEBHOOK"
+    ]
+
+    /// Loads a `.env` file into the Env store (supports BOM, `export`, multiline quotes, escapes, `${VAR:-fallback}`).
+    @discardableResult
+    public static func load(_ path: String, overrideExisting: Bool = false) -> [String: String] {
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return [:]
+        }
+        let parsed = parse(raw)
+        state.withLock { st in
+            for (k, v) in parsed {
+                if overrideExisting || st.loaded[k] == nil {
+                    st.loaded[k] = v
+                }
+            }
+        }
+        return parsed
+    }
+
+    /// Parses `.env` content into key-value pairs.
+    public static func parse(_ rawContent: String) -> [String: String] {
+        var content = rawContent
+        if content.hasPrefix("\u{FEFF}") {
+            content.removeFirst()
+        }
+        var result: [String: String] = [:]
+        let chars = Array(content)
+        var i = 0
+
+        func skipSpaces() {
+            while i < chars.count && (chars[i] == " " || chars[i] == "\t") { i += 1 }
+        }
+        func skipLine() {
+            while i < chars.count && chars[i] != "\n" { i += 1 }
+            if i < chars.count && chars[i] == "\n" { i += 1 }
+        }
+
+        while i < chars.count {
+            skipSpaces()
+            if i >= chars.count { break }
+            if chars[i] == "\n" || chars[i] == "\r" { i += 1; continue }
+            if chars[i] == "#" { skipLine(); continue }
+
+            // Read key (optionally prefixed with "export ")
+            let lineStart = i
+            var keyChars: [Character] = []
+            while i < chars.count && chars[i] != "=" && chars[i] != "\n" && chars[i] != "\r" {
+                keyChars.append(chars[i])
+                i += 1
+            }
+            if i >= chars.count || chars[i] != "=" {
+                skipLine()
+                continue
+            }
+            i += 1 // '='
+            var key = String(keyChars).trimmingCharacters(in: .whitespaces)
+            if key.hasPrefix("export ") {
+                key = String(key.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+            }
+            if key.isEmpty || lineStart < 0 { skipLine(); continue }
+
+            skipSpaces()
+            var value = ""
+            if i < chars.count && chars[i] == "\"" {
+                i += 1
+                while i < chars.count && chars[i] != "\"" {
+                    if chars[i] == "\\" && i + 1 < chars.count {
+                        let next = chars[i + 1]
+                        i += 2
+                        switch next {
+                        case "n": value.append("\n")
+                        case "r": value.append("\r")
+                        case "t": value.append("\t")
+                        case "\"": value.append("\"")
+                        case "\\": value.append("\\")
+                        case "$": value.append("$")
+                        default: value.append(next)
+                        }
+                    } else {
+                        value.append(chars[i])
+                        i += 1
+                    }
+                }
+                if i < chars.count && chars[i] == "\"" { i += 1 }
+                skipLine()
+                value = interpolate(value, in: result, visiting: [])
+            } else if i < chars.count && chars[i] == "'" {
+                i += 1
+                while i < chars.count && chars[i] != "'" {
+                    value.append(chars[i])
+                    i += 1
+                }
+                if i < chars.count && chars[i] == "'" { i += 1 }
+                skipLine()
+            } else {
+                var valChars: [Character] = []
+                while i < chars.count && chars[i] != "\n" && chars[i] != "\r" {
+                    if chars[i] == "#" && (valChars.isEmpty || valChars.last == " " || valChars.last == "\t") {
+                        skipLine()
+                        break
+                    }
+                    valChars.append(chars[i])
+                    i += 1
+                }
+                if i < chars.count && (chars[i] == "\n" || chars[i] == "\r") { i += 1 }
+                value = String(valChars).trimmingCharacters(in: .whitespaces)
+                value = interpolate(value, in: result, visiting: [])
+            }
+            result[key] = value
+        }
+        return result
+    }
+
+    private static func interpolate(_ value: String, in map: [String: String], visiting: Set<String>) -> String {
+        guard value.contains("${") else { return value }
+        var out = ""
+        let chars = Array(value)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "$" && i + 1 < chars.count && chars[i + 1] == "{" {
+                var j = i + 2
+                while j < chars.count && chars[j] != "}" { j += 1 }
+                if j < chars.count && chars[j] == "}" {
+                    let expr = String(chars[(i + 2)..<j])
+                    let parts = expr.components(separatedBy: ":-")
+                    let name = parts[0]
+                    let fallback = parts.count > 1 ? parts.dropFirst().joined(separator: ":-") : ""
+                    if visiting.contains(name) {
+                        out.append(fallback)
+                    } else if let found = map[name] ?? ProcessInfo.processInfo.environment[name], !found.isEmpty {
+                        var nextVisit = visiting
+                        nextVisit.insert(name)
+                        out.append(interpolate(found, in: map, visiting: nextVisit))
+                    } else {
+                        out.append(fallback)
+                    }
+                    i = j + 1
+                    continue
+                }
+            }
+            out.append(chars[i])
+            i += 1
+        }
+        return out
+    }
+
+    /// Sets an in-process override (useful for tests & CLI runners).
+    public static func set(_ key: String, _ value: String?) {
+        state.withLock { $0.overrides[key] = value }
+    }
+
+    /// Clears loaded `.env` and test overrides.
+    public static func reset() {
+        state.withLock {
+            $0.loaded.removeAll()
+            $0.overrides.removeAll()
+        }
+    }
+
+    /// Reads an environment value: overrides -> loaded `.env` -> process environment -> default.
+    public static func get(_ key: String, default defaultValue: String? = nil) -> String? {
+        let found: String? = state.withLock { st in
+            if let ov = st.overrides[key] {
+                return ov
+            }
+            if let v = st.loaded[key] {
+                return v
+            }
+            return ProcessInfo.processInfo.environment[key]
+        }
+        if let v = found {
+            return v
+        }
+        return defaultValue
+    }
+
+    public static func bool(_ key: String, default defaultValue: Bool = false) -> Bool {
+        guard let raw = get(key)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+            return defaultValue
+        }
+        switch raw {
+        case "1", "true", "yes", "on": return true
+        case "0", "false", "no", "off": return false
+        default: return defaultValue
+        }
+    }
+
+    public static func int(_ key: String, default defaultValue: Int = 0) -> Int {
+        guard let raw = get(key)?.trimmingCharacters(in: .whitespacesAndNewlines), let n = Int(raw) else {
+            return defaultValue
+        }
+        return n
+    }
+
+    /// Production detection (H-02): checks `LYN_ENV` first, then `APP_ENV`, matching `production` or `prod`.
+    public static func isProduction() -> Bool {
+        let raw = (get("LYN_ENV") ?? get("APP_ENV") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return raw == "production" || raw == "prod"
+    }
+
+    /// Enforces minimum 32-byte secret length in production (H-03). Never invents fallback secrets.
+    public static func checkSecret(_ secret: String?, what: String) throws -> String {
+        guard let s = secret, !s.isEmpty else {
+            throw LynFrameworkError("\(what) is not configured (set APP_KEY or explicit secret)")
+        }
+        if isProduction() && s.utf8.count < minSecretBytes {
+            throw LynFrameworkError("\(what) must be at least \(minSecretBytes) bytes in production")
+        }
+        return s
+    }
+
+    /// Returns all loaded `.env` + relevant `LYN_`/`APP_` vars with sensitive keys redacted for Lyn Studio.
+    public static func masked() -> [(key: String, value: String, redacted: Bool)] {
+        var combined: [String: String] = [:]
+        for (k, v) in ProcessInfo.processInfo.environment where k.hasPrefix("LYN_") || k.hasPrefix("APP_") || k.hasPrefix("DB_") || k.hasPrefix("MAIL_") || k.hasPrefix("S3_") {
+            combined[k] = v
+        }
+        state.withLock { st in
+            for (k, v) in st.loaded { combined[k] = v }
+            for (k, ov) in st.overrides {
+                if let v = ov { combined[k] = v } else { combined.removeValue(forKey: k) }
+            }
+        }
+        return combined.keys.sorted().map { key in
+            let val = combined[key] ?? ""
+            let upper = key.uppercased()
+            let sensitive = sensitiveSubstrings.contains { upper.contains($0) }
+            if val.isEmpty {
+                return (key, "(empty)", sensitive)
+            }
+            return (key, sensitive ? "••••••••" : val, sensitive)
+        }
+    }
+}
+
+/// Global `.env` helper matching `phpeir`'s `env()`.
+public func env(_ key: String, _ defaultValue: String = "") -> String {
+    Env.get(key, default: defaultValue) ?? defaultValue
+}
+
+/// Hierarchical dot-notation application configuration store (`Config::get('a.b')`).
+public enum Config {
+    private static let store = Locked<OrderedMap>(OrderedMap())
+
+    public static func reset() {
+        store.withLock { $0 = OrderedMap() }
+    }
+
+    public static func load(_ dict: [String: LynValue]) {
+        store.withLock { $0 = OrderedMap(dict) }
+    }
+
+    public static func merge(_ dict: [String: LynValue]) {
+        store.withLock { st in
+            for (k, v) in dict { st[k] = v }
+        }
+    }
+
+    public static func set(_ dotPath: String, _ value: LynValue) {
+        let parts = dotPath.split(separator: ".").map(String.init)
+        guard !parts.isEmpty else { return }
+        store.withLock { st in
+            st = setNested(st, parts: parts, value: value)
+        }
+    }
+
+    private static func setNested(_ map: OrderedMap, parts: [String], value: LynValue) -> OrderedMap {
+        var copy = map
+        let head = parts[0]
+        if parts.count == 1 {
+            copy[head] = value
+            return copy
+        }
+        let existing = copy[head]?.objectValue ?? OrderedMap()
+        copy[head] = .object(setNested(existing, parts: Array(parts.dropFirst()), value: value))
+        return copy
+    }
+
+    public static func get(_ dotPath: String, default defaultValue: LynValue = .null) -> LynValue {
+        let parts = dotPath.split(separator: ".").map(String.init)
+        guard !parts.isEmpty else { return defaultValue }
+        return store.withLock { st in
+            var curr: LynValue = .object(st)
+            for p in parts {
+                guard let next = curr[p] else { return defaultValue }
+                curr = next
+            }
+            return curr
+        }
+    }
+
+    public static func has(_ dotPath: String) -> Bool {
+        let parts = dotPath.split(separator: ".").map(String.init)
+        guard !parts.isEmpty else { return false }
+        return store.withLock { st in
+            var curr: LynValue = .object(st)
+            for p in parts {
+                guard let next = curr[p] else { return false }
+                curr = next
+            }
+            return true
+        }
+    }
+}
+
+public func config(_ dotPath: String, _ defaultValue: LynValue = .null) -> LynValue {
+    Config.get(dotPath, default: defaultValue)
+}

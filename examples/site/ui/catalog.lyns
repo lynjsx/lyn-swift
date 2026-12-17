@@ -1,0 +1,14 @@
+import LynSwift
+
+func catalog() -> [String: [String: Any]] {
+    return [
+        "green-tea": ["name": "Green tea", "price": 450, "about": "Sencha from Shizuoka."],
+        "black-tea": ["name": "Black tea", "price": 390, "about": "Assam, strong and malty."],
+        "mug": ["name": "Mug", "price": 1200, "about": "Stoneware, 350 ml."],
+        "teapot": ["name": "Teapot", "price": 3400, "about": "Cast iron, 0.8 l."]
+    ]
+}
+
+func money(cents: Int) -> String {
+    return "$" + formatNumber(Double(cents) / 100.0, 2)
+}

@@ -1,0 +1,23 @@
+import LynSwift
+
+func Layout(children: String = "") -> LynNode {
+    Page.title("SprintFlow — Zero-JS Lyn Kanban")
+    Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+    var theme = context("theme", "light")
+    var toast = context("toast", "")
+    var switcherOpen = state(false)
+    return (
+        <div class="app-shell">
+            <aside class="sidebar">
+                <div class="brand"><div class="brand-mark">SF</div><div><div class="brand-name">SprintFlow</div><div class="brand-sub">Zero-JS Lyn Kanban</div></div></div>
+                <nav class="nav-list">
+                    <a class="nav-item" href="/">Kanban Board</a>
+                    <a class="nav-item" href="/sprints">Sprints &amp; Backlog</a>
+                    <a class="nav-item" href="/team">Team &amp; Digest</a>
+                    <a class="nav-item" href="/insights">Insights &amp; Cron</a>
+                </nav>
+            </aside>
+            <main class="main-area">{children}</main>
+        </div>
+    )
+}

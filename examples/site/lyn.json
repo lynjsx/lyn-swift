@@ -1,0 +1,8 @@
+{
+  "demo": "site",
+  "sources": { "ui": "Site.Ui" },
+  "pages": "ui/pages",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa"
+}

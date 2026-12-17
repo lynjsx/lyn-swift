@@ -1,0 +1,478 @@
+import Foundation
+
+/// File-backed token revocation store (`0700` directory, `jti:` and `sub:` microsecond revocations, H-17/H-30).
+public protocol TokenRevocationStore: Sendable {
+    func revoke(key: String, value: String, until: TimeInterval)
+    func lookup(key: String) -> String?
+    func clear()
+}
+
+public final class FileTokenRevocations: TokenRevocationStore, @unchecked Sendable {
+    public let directory: String
+    private let lock = NSRecursiveLock()
+
+    public init(directory: String) {
+        self.directory = directory
+        try? FilePermissions.ensurePrivateDirectory(directory)
+    }
+
+    public func revoke(key: String, value: String, until: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        try? FilePermissions.ensurePrivateDirectory(directory)
+        let file = (directory as NSString).appendingPathComponent(LynCrypto.sha256Hex(key))
+        let payload = LynValue.object([("v", .string(value)), ("until", .double(until))]).toJSONData()
+        try? FilePermissions.writePrivateFile(payload, to: file)
+    }
+
+    public func lookup(key: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        let file = (directory as NSString).appendingPathComponent(LynCrypto.sha256Hex(key))
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)),
+              let parsed = try? LynValue.parseJSON(data),
+              let until = parsed["until"]?.doubleValue,
+              let val = parsed["v"]?.stringValue
+        else { return nil }
+        if until < Date().timeIntervalSince1970 {
+            try? FileManager.default.removeItem(atPath: file)
+            return nil
+        }
+        return val
+    }
+
+    public func clear() {
+        lock.lock(); defer { lock.unlock() }
+        try? FileManager.default.removeItem(atPath: directory)
+    }
+}
+
+public final class MemoryTokenRevocations: TokenRevocationStore, @unchecked Sendable {
+    private let entries = Locked<[String: (value: String, until: TimeInterval)]>([:])
+
+    public init() {}
+
+    public func revoke(key: String, value: String, until: TimeInterval) {
+        entries.withLock { $0[key] = (value, until) }
+    }
+
+    public func lookup(key: String) -> String? {
+        let now = Date().timeIntervalSince1970
+        return entries.withLock { map in
+            guard let item = map[key] else { return nil }
+            if item.until < now {
+                map.removeValue(forKey: key)
+                return nil
+            }
+            return item.value
+        }
+    }
+
+    public func clear() {
+        entries.withLock { $0.removeAll() }
+    }
+}
+
+/// Authentication, password hashing (H-15), Gates (H-13), Impersonation, and Stateless Signed Tokens (H-17).
+public enum Auth {
+    public static let tokenAccess = "access"
+    public static let tokenService = "service"
+    public static let clockLeeway: TimeInterval = 30
+    public static let sessionUserKey = "_lyn_auth_user"
+    public static let impersonateKey = "_lyn_impersonator"
+
+    private struct ConfigState {
+        var tableName: String = "users"
+        var passwordColumn: String = "password"
+        var identifierColumn: String = "email"
+        var loginRedirectPath: String = "/login"
+        var secret: String?
+        var gates: [String: @Sendable ([String: LynValue], [LynValue]) -> Bool] = [:]
+        var userLoader: (@Sendable (String) -> [String: LynValue]?)?
+        var accountsLoader: (@Sendable (Int) -> [[String: LynValue]])?
+        var sessionUserResolver: (@Sendable () -> [String: LynValue]?)?
+        var propagatedUser: [String: LynValue]?
+        var revocations: any TokenRevocationStore = MemoryTokenRevocations()
+        var statelessCookieName: String?
+        var activeTokenJti: String?
+        var activeTokenExp: TimeInterval?
+        var dummyHash: String?
+    }
+
+    private static let state = Locked(ConfigState())
+
+    public static func reset() {
+        state.withLock { $0 = ConfigState() }
+    }
+
+    public static func configure(
+        table: String? = nil,
+        passwordColumn: String? = nil,
+        identifierColumn: String? = nil,
+        loginRedirect: String? = nil,
+        secret: String? = nil,
+        revocations: (any TokenRevocationStore)? = nil,
+        userLoader: (@Sendable (String) -> [String: LynValue]?)? = nil,
+        accountsLoader: (@Sendable (Int) -> [[String: LynValue]])? = nil,
+        sessionUserResolver: (@Sendable () -> [String: LynValue]?)? = nil
+    ) {
+        state.withLock { st in
+            if let t = table { st.tableName = t }
+            if let p = passwordColumn { st.passwordColumn = p }
+            if let i = identifierColumn { st.identifierColumn = i }
+            if let l = loginRedirect { st.loginRedirectPath = l }
+            if let s = secret { st.secret = s }
+            if let r = revocations { st.revocations = r }
+            if let u = userLoader { st.userLoader = u }
+            if let a = accountsLoader { st.accountsLoader = a }
+            if let sr = sessionUserResolver { st.sessionUserResolver = sr }
+        }
+    }
+
+    public static var tableName: String { state.withLock { $0.tableName } }
+    public static var passwordColumn: String { state.withLock { $0.passwordColumn } }
+    public static var loginRedirect: String { state.withLock { $0.loginRedirectPath } }
+    public static var loginRedirectPath: String { loginRedirect }
+
+    public static func user(from request: Request?) -> [String: LynValue]? {
+        if let req = request { authenticateFromRequest(req) }
+        return user()
+    }
+
+    public static func can(_ ability: String, user: [String: LynValue]?, request: Request?) -> Bool {
+        if let req = request { authenticateFromRequest(req) }
+        return can(ability, args: [], user: user)
+    }
+
+    public static func resolveUser(byId id: String) -> [String: LynValue]? {
+        if let loader = state.withLock({ $0.userLoader }) {
+            return loader(id).map(stripPassword)
+        }
+        if Db.isConnected() {
+            if let row = try? Db.table(tableName).where("id", "=", .string(id)).first() {
+                return stripPassword(row)
+            }
+        }
+        if let active = user(), active["id"]?.coercedString == id {
+            return active
+        }
+        return nil
+    }
+
+    public static func useStatelessToken(cookieName: String = "lyn_token") {
+        state.withLock { $0.statelessCookieName = cookieName }
+    }
+
+    public static func hash(_ password: String) -> String {
+        LynCrypto.hashPassword(password)
+    }
+
+    public static func verify(_ password: String, against hash: String) -> Bool {
+        LynCrypto.verifyPassword(password, against: hash)
+    }
+
+    public static func needsRehash(_ hash: String) -> Bool {
+        LynCrypto.passwordNeedsRehash(hash)
+    }
+
+    public static func stripPassword(_ user: [String: LynValue]) -> [String: LynValue] {
+        let col = passwordColumn
+        var copy = user
+        copy.removeValue(forKey: col)
+        copy.removeValue(forKey: "password_hash")
+        return copy
+    }
+
+    private static func dummyHash() -> String {
+        state.withLock { st in
+            if let existing = st.dummyHash { return existing }
+            let h = LynCrypto.hashPassword("lyn-dummy-\(LynCrypto.randomHex(8))")
+            st.dummyHash = h
+            return h
+        }
+    }
+
+    /// Attempts credential login against the configured DB table with dummy-hash timing mitigation & auto-rehash (H-15).
+    @discardableResult
+    public static func attempt(identifier: String, password: String, request: Request? = nil) -> [String: LynValue]? {
+        let (tbl, idCol, passCol) = state.withLock { ($0.tableName, $0.identifierColumn, $0.passwordColumn) }
+        var row: [String: LynValue]?
+        if Db.isConnected() {
+            row = try? Db.table(tbl).where(idCol, "=", .string(identifier)).first()
+            if row == nil && idCol == "email" {
+                row = try? Db.table(tbl).where("username", "=", .string(identifier)).first()
+            }
+        }
+        guard let userRow = row, let storedHash = userRow[passCol]?.stringValue, !storedHash.isEmpty else {
+            // H-15: constant-time dummy verification prevents user enumeration via timing
+            _ = LynCrypto.verifyPassword(password, against: dummyHash())
+            return nil
+        }
+        guard LynCrypto.verifyPassword(password, against: storedHash) else {
+            return nil
+        }
+        // H-15: auto-rehash if parameters upgraded
+        if LynCrypto.passwordNeedsRehash(storedHash), let idVal = userRow["id"] {
+            let upgraded = LynCrypto.hashPassword(password)
+            _ = try? Db.table(tbl).where("id", "=", idVal).update([passCol: .string(upgraded)])
+        }
+        let clean = stripPassword(userRow)
+        login(clean, request: request)
+        return clean
+    }
+
+    /// Logs in a user and rotates the session ID & CSRF token (H-11).
+    public static func login(_ user: [String: LynValue], request: Request? = nil) {
+        let clean = stripPassword(user)
+        Session.regenerate(request: request)
+        Session.put(sessionUserKey, .object(clean))
+    }
+
+    /// Logs out the current user, revokes any active stateless token `jti`, and invalidates the session (H-11).
+    public static func logout(request: Request? = nil) {
+        let (jti, exp, revStore) = state.withLock { st -> (String?, TimeInterval?, any TokenRevocationStore) in
+            let info = (st.activeTokenJti, st.activeTokenExp, st.revocations)
+            st.activeTokenJti = nil
+            st.activeTokenExp = nil
+            st.propagatedUser = nil
+            return info
+        }
+        if let jti {
+            let until = (exp ?? Date().timeIntervalSince1970 + 3600) + clockLeeway
+            revStore.revoke(key: "jti:\(jti)", value: "1", until: until)
+        }
+        Session.invalidate(request: request)
+    }
+
+    public static func setPropagatedUser(_ user: [String: LynValue]?) {
+        let cleaned = user.map(stripPassword)
+        state.withLock { $0.propagatedUser = cleaned }
+    }
+
+    /// Hydrates stateless token from `Authorization: Bearer` or cookie when stateless mode is enabled.
+    public static func authenticateFromRequest(_ request: Request) {
+        let cookieName = state.withLock { $0.statelessCookieName }
+        let rawToken = request.bearerToken ?? cookieName.flatMap { request.cookie($0) }
+        guard let rawToken, !rawToken.isEmpty else { return }
+        if let claims = try? verifyToken(rawToken, expectedType: tokenAccess, checkRevoked: true) {
+            let cleanedUser: [String: LynValue]?
+            if let u = claims["user"]?.dictionaryValue {
+                cleanedUser = stripPassword(u)
+            } else {
+                var u: [String: LynValue] = [:]
+                if let sub = claims["sub"] { u["id"] = sub }
+                if let email = claims["email"] { u["email"] = email }
+                if let role = claims["role"] { u["role"] = role }
+                if let name = claims["name"] { u["name"] = name }
+                cleanedUser = u.isEmpty ? nil : u
+            }
+            state.withLock { st in
+                st.activeTokenJti = claims["jti"]?.stringValue
+                st.activeTokenExp = claims["exp"]?.doubleValue
+                if let cu = cleanedUser { st.propagatedUser = cu }
+            }
+        }
+    }
+
+    public static func user() -> [String: LynValue]? {
+        if let prop = state.withLock({ $0.propagatedUser }) {
+            return prop
+        }
+        if let adminAuth = Session.get("_lyn_admin_auth")?.dictionaryValue {
+            return stripPassword(adminAuth)
+        }
+        if let sess = Session.get(sessionUserKey)?.dictionaryValue {
+            return stripPassword(sess)
+        }
+        if let resolver = state.withLock({ $0.sessionUserResolver }), let resolved = resolver() {
+            return stripPassword(resolved)
+        }
+        return nil
+    }
+
+    public static func check() -> Bool {
+        user() != nil
+    }
+
+    public static func id() -> String? {
+        user()?["id"]?.coercedString
+    }
+
+    // MARK: - Gates & Authorization (H-13: Fail Closed)
+
+    public static func defineGate(_ ability: String, _ callback: @escaping @Sendable ([String: LynValue], [LynValue]) -> Bool) {
+        state.withLock { $0.gates[ability.lowercased()] = callback }
+    }
+
+    public static func can(_ ability: String, args: [LynValue] = [], user overrideUser: [String: LynValue]? = nil) -> Bool {
+        guard let activeUser = overrideUser ?? user() else { return false }
+        if let gate = state.withLock({ $0.gates[ability.lowercased()] }) {
+            return gate(activeUser, args)
+        }
+        // Delegate to Granular RBAC Permissions when no custom gate is registered and no extra args
+        if args.isEmpty {
+            return Permissions.allowed(ability, user: activeUser)
+        }
+        return false
+    }
+
+    public static func authorize(_ ability: String, args: [LynValue] = []) throws {
+        guard check() else {
+            throw RpcError("Unauthenticated", status: 401)
+        }
+        guard can(ability, args: args) else {
+            throw RpcError("Forbidden: missing ability '\(ability)'", status: 403)
+        }
+    }
+
+    // MARK: - Impersonation (Studio Dev Only)
+
+    public static func impersonate(userIdOrEmail: String) -> [String: LynValue]? {
+        guard !Env.isProduction() else { return nil }
+        var target: [String: LynValue]?
+        if let loader = state.withLock({ $0.userLoader }) {
+            target = loader(userIdOrEmail)
+        } else if Db.isConnected() {
+            let tbl = tableName
+            target = (try? Db.table(tbl).where("id", "=", .string(userIdOrEmail)).first())
+                ?? (try? Db.table(tbl).where("email", "=", .string(userIdOrEmail)).first())
+        }
+        guard let found = target else { return nil }
+        let clean = stripPassword(found)
+        if let original = user(), Session.get(impersonateKey) == nil {
+            Session.put(impersonateKey, .object(original))
+        }
+        Session.put(sessionUserKey, .object(clean))
+        return clean
+    }
+
+    public static func stopImpersonating() {
+        if let orig = Session.get(impersonateKey) {
+            Session.put(sessionUserKey, orig)
+            Session.forget(impersonateKey)
+        } else {
+            Session.forget(sessionUserKey)
+        }
+    }
+
+    public static func isImpersonating() -> Bool {
+        Session.get(impersonateKey) != nil
+    }
+
+    public static func impersonatableAccounts(limit: Int = 50) -> [[String: LynValue]] {
+        if let loader = state.withLock({ $0.accountsLoader }) {
+            return loader(limit).map(stripPassword)
+        }
+        guard Db.isConnected() else { return [] }
+        let rows = (try? Db.table(tableName).limit(limit).get()) ?? []
+        return rows.map(stripPassword)
+    }
+
+    // MARK: - Signed Tokens (H-03, H-16, H-17)
+
+    public static func resolveSecret(_ override: String? = nil) throws -> String {
+        let candidate = override ?? state.withLock { $0.secret } ?? Env.get("APP_KEY")
+        return try Env.checkSecret(candidate, what: "Auth signing secret (APP_KEY)")
+    }
+
+    public static func issueToken(
+        payload: [String: LynValue],
+        ttlSeconds: Int = 3600,
+        type: String = "token",
+        audience: String? = nil,
+        secret: String? = nil
+    ) throws -> String {
+        let key = try resolveSecret(secret)
+        let now = Date().timeIntervalSince1970
+        let iat = Int64(now)
+        let iatu = Int64(now * 1_000_000)
+        var claims = OrderedMap(payload)
+        claims["typ"] = .string(type)
+        if let audience { claims["aud"] = .string(audience) } else { claims["aud"] = nil }
+        claims["iat"] = .int(iat)
+        claims["iatu"] = .int(iatu)
+        claims["exp"] = .int(iat + Int64(max(1, ttlSeconds)))
+        claims["jti"] = .string(LynCrypto.randomHex(16))
+
+        let encodedPayload = LynCrypto.base64URLEncode(LynValue.object(claims).toJSONData())
+        let sig = LynCrypto.hmacSHA256Base64URL(encodedPayload, key: key)
+        return "\(encodedPayload).\(sig)"
+    }
+
+    public static func verifyToken(
+        _ token: String,
+        expectedType: String = "token",
+        expectedAudience: String? = nil,
+        secret: String? = nil,
+        checkRevoked: Bool = true
+    ) throws -> [String: LynValue] {
+        let key = try resolveSecret(secret)
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2 else {
+            throw RpcError("Malformed token", status: 401)
+        }
+        let encodedPayload = String(parts[0])
+        let sig = String(parts[1])
+        let expectedSig = LynCrypto.hmacSHA256Base64URL(encodedPayload, key: key)
+        guard LynCrypto.constantTimeEquals(sig, expectedSig) else {
+            throw RpcError("Invalid token signature", status: 401)
+        }
+        guard let jsonData = LynCrypto.base64URLDecode(encodedPayload),
+              let parsed = try? LynValue.parseJSON(jsonData),
+              let claims = parsed.dictionaryValue
+        else {
+            throw RpcError("Invalid token payload", status: 401)
+        }
+
+        // H-17: strict purpose (`typ`) & audience (`aud`) binding
+        guard claims["typ"]?.stringValue == expectedType else {
+            throw RpcError("Token purpose mismatch", status: 401)
+        }
+        if let aud = expectedAudience {
+            guard claims["aud"]?.stringValue == aud else {
+                throw RpcError("Token audience mismatch", status: 401)
+            }
+        } else if claims["aud"] != nil && !claims["aud"]!.isNull {
+            throw RpcError("Unexpected token audience", status: 401)
+        }
+
+        let now = Date().timeIntervalSince1970
+        guard let exp = claims["exp"]?.doubleValue, exp + clockLeeway >= now else {
+            throw RpcError("Token expired", status: 401)
+        }
+        if let nbf = claims["nbf"]?.doubleValue, nbf - clockLeeway > now {
+            throw RpcError("Token not yet valid", status: 401)
+        }
+        if let iat = claims["iat"]?.doubleValue, iat - clockLeeway > now {
+            throw RpcError("Token issued in the future", status: 401)
+        }
+
+        if checkRevoked {
+            let revStore = state.withLock { $0.revocations }
+            if let jti = claims["jti"]?.stringValue, revStore.lookup(key: "jti:\(jti)") != nil {
+                throw RpcError("Token has been revoked", status: 401)
+            }
+            if let sub = claims["sub"]?.coercedString, !sub.isEmpty,
+               let notBeforeStr = revStore.lookup(key: "sub:\(sub)"),
+               let notBefore = Int64(notBeforeStr) {
+                guard let iatu = claims["iatu"]?.int64Value, iatu >= notBefore else {
+                    throw RpcError("User tokens have been revoked", status: 401)
+                }
+            }
+        }
+        return claims
+    }
+
+    public static func revokeToken(jti: String, until: TimeInterval? = nil) {
+        let exp = until ?? (Date().timeIntervalSince1970 + 86_400)
+        state.withLock { $0.revocations }.revoke(key: "jti:\(jti)", value: "1", until: exp + clockLeeway)
+    }
+
+    public static func revokeUserTokens(userId: String, ttlSeconds: Int = 86_400) {
+        let now = Date().timeIntervalSince1970
+        let nowMicros = Int64(now * 1_000_000)
+        state.withLock { $0.revocations }.revoke(
+            key: "sub:\(userId)",
+            value: String(nowMicros),
+            until: now + Double(ttlSeconds) + clockLeeway
+        )
+    }
+}

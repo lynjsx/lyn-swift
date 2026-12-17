@@ -1,0 +1,31 @@
+# SwiftPM / build artifacts
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+
+# Lyn cache & runtime secrets
+.lyn-cache/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+/storage/
+
+# Coverage & temp
+*.profdata
+*.profraw
+coverage/
+.DS_Store
+
+# Node dev dependencies (only for runtime minification & optional E2E)
+node_modules/
+/dist/

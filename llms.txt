@@ -1,0 +1,20 @@
+# Lyn-Swift (.lyns · v0.1.0)
+
+> Full-stack reactive web framework in Swift 6 with zero external SwiftPM dependencies and no Node.js required at runtime. Components are Swift functions returning JSX in `.lyns` files. Static components ship 0 bytes of JavaScript; interactive islands hydrate with an embedded minified runtime (`/_lyn/lyn.js`) and tree-shaken `__pe.swift.*` helpers; lowercase Swift functions called from event handlers execute automatically over `POST /_lyn/rpc`.
+
+```bash
+swift build
+swift test
+./bin/lyns new my-app       # presets: default, --minimal, --api, --saas
+./bin/lyns check            # file:line:col compiler & security checks
+./bin/lyns serve --admin    # dev server + SSE HMR + Studio (/_lyn/studio) + Admin (/_lyn/admin)
+```
+
+Key rules when writing `.lyns`:
+- PascalCase `func` = UI Component (`<Name prop={...} />`); lowercase `func` = server function (auto-RPC when called from a handler).
+- Declare `var x = state(...)`, `var y = context("key", ...)`, `var rows = live(...)`, and `let (data, status, error, loading, run, progress) = call(...)` at the top level of a component only.
+- No `async`/`await` inside `.lyns` components or handlers; server RPC calls await automatically.
+- Security annotations work identically on Pages, Layouts, Endpoints, and RPCs via `@Route(...)`, `@Auth`, `@Auth("ability")`, `@Permission("key")`, `@RateLimit(max: 60, decaySeconds: 60)`, `@Middleware("Name")`, `@Service("name")`, and `@Admin(...)` (or `//lyn:*` comment directives).
+- Use `<div permission="key">` or `isAllowed("key")` for Granular RBAC; `permission=` is stripped during SSR and synced to browser hydration via `<meta name="lyn-permissions">`.
+- `srcdoc={...}` and lowercase `on*={...}` on HTML elements are compile errors (H-25); URL attributes (`href`, `src`, `action`, `formaction`, `poster`, `cite`, `xlink:href`, `srcset`) are sanitized identically on server and browser; `Page.redirect()` rejects cross-origin targets unless `external: true` (H-09).
+- Production mode (`LYN_ENV=production|prod` or `APP_ENV=production|prod`): Studio, HMR, debug error pages, and unguarded Admin refuse to boot; signing secrets require >= 32 bytes (`Env.checkSecret`, H-03); session cookies default to `Secure` (H-11).

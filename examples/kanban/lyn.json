@@ -1,0 +1,8 @@
+{
+  "demo": "kanban",
+  "sources": { "ui": "Kanban.Ui" },
+  "pages": "ui/pages",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa"
+}

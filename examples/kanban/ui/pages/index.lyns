@@ -1,0 +1,21 @@
+import LynSwift
+
+@Route("/")
+func Index(project: String = "SFL", priority: String = "ALL", sprint: String = "ALL", assignee: String = "0", q: String = "") -> LynNode {
+    Page.title("Board — SprintFlow")
+    var board = live(load_kanban_board(project))
+    var toast = context("toast", "")
+    return (
+        <div class="page">
+            <header class="page-head">
+                <h1>SprintFlow Kanban Board</h1>
+                <div class="head-actions">
+                    <button permission="board.manage_columns" class="btn btn-ghost">+ Add Column</button>
+                    <button permission="tasks.create" class="btn btn-primary">+ New Task</button>
+                    <span permission="tasks.edit"></span>
+                    <span permission="tasks.delete"></span>
+                </div>
+            </header>
+        </div>
+    )
+}

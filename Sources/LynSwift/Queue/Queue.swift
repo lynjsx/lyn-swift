@@ -1,0 +1,398 @@
+import Foundation
+
+/// Active job handle passed to registered Queue worker handlers with live progress reporting & lease extension.
+public struct JobContext: Sendable {
+    public let id: Int64
+    public let queue: String
+    public let name: String
+    public let attempts: Int
+    public let reservedBy: String
+    public let owner: String?
+
+    public func progress(_ percent: Int, message: String = "", result: LynValue? = nil) {
+        let clamped = max(0, min(100, percent))
+        Queue.updateProgress(jobId: id, status: "running", progress: clamped, message: message, result: result, error: nil, owner: owner)
+        Queue.extendLease(job: self)
+    }
+}
+
+/// Durable database-backed Job Queue with live progress streaming, atomic lease fencing,
+/// priority queues, delayed jobs, `uniqueKey` deduplication, exponential backoff retries,
+/// dead-letter recovery, and owner-scoped `jobGuard()` (H-19).
+public enum Queue {
+    public static let maxPayloadBytes = 1_048_576
+    public static let defaultLeaseSeconds = 60
+    public static let defaultProgressTtl = 3600
+
+    public typealias JobHandler = @Sendable ([String: LynValue], JobContext) throws -> Void
+
+    private struct State {
+        var handlers: [String: JobHandler] = [:]
+        var workerId: String = "lyn-worker-\(ProcessInfo.processInfo.processIdentifier)-\(LynCrypto.randomHex(4))"
+    }
+
+    private static let state = Locked(State())
+
+    public static func reset() {
+        state.withLock { $0.handlers.removeAll() }
+    }
+
+    public static func register(_ name: String, handler: @escaping JobHandler) {
+        state.withLock { $0.handlers[name] = handler }
+    }
+
+    public static func ensureTables() throws {
+        try Db.execute("""
+            CREATE TABLE IF NOT EXISTS _lyn_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                queue VARCHAR(64) NOT NULL DEFAULT 'default',
+                name VARCHAR(191) NOT NULL,
+                payload TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 3,
+                priority INTEGER NOT NULL DEFAULT 0,
+                available_at INTEGER NOT NULL,
+                reserved_at INTEGER NULL,
+                reserved_by VARCHAR(120) NULL,
+                unique_key VARCHAR(191) NULL,
+                last_error TEXT NULL,
+                created_at INTEGER NOT NULL,
+                owner VARCHAR(191) NULL
+            )
+        """)
+        try Db.execute("""
+            CREATE TABLE IF NOT EXISTS _lyn_job_unique_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                queue VARCHAR(64) NOT NULL,
+                unique_key VARCHAR(191) NOT NULL,
+                job_id INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE(queue, unique_key)
+            )
+        """)
+        try Db.execute("""
+            CREATE TABLE IF NOT EXISTS _lyn_failed_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                queue VARCHAR(64) NOT NULL,
+                name VARCHAR(191) NOT NULL,
+                payload TEXT NOT NULL,
+                attempts INTEGER NOT NULL,
+                exception_class VARCHAR(191) NOT NULL,
+                error_message TEXT NOT NULL,
+                trace TEXT NOT NULL,
+                failed_at INTEGER NOT NULL
+            )
+        """)
+        try Db.execute("""
+            CREATE TABLE IF NOT EXISTS _lyn_job_progress (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL UNIQUE,
+                queue VARCHAR(64) NOT NULL,
+                name VARCHAR(191) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                progress INTEGER NOT NULL DEFAULT 0,
+                message TEXT NULL,
+                result TEXT NULL,
+                error TEXT NULL,
+                updated_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                owner VARCHAR(191) NULL
+            )
+        """)
+    }
+
+    /// Dispatches a durable job (returns existing job ID if `uniqueKey` already active in queue).
+    @discardableResult
+    public static func dispatch(
+        _ name: String,
+        payload: [String: LynValue] = [:],
+        queue: String = "default",
+        delaySeconds: Int = 0,
+        priority: Int = 0,
+        maxAttempts: Int = 3,
+        uniqueKey: String? = nil,
+        owner: String? = nil
+    ) throws -> Int64 {
+        try ensureTables()
+        let encoded = LynValue.object(payload).toJSONString()
+        guard encoded.utf8.count <= maxPayloadBytes else {
+            throw RpcError("Job payload exceeds maximum size of \(maxPayloadBytes) bytes", status: 413)
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        let availableAt = now + Int64(max(0, delaySeconds))
+        let resolvedOwner = owner ?? Auth.id()
+
+        return try Db.transaction(immediate: true) {
+            if let uq = uniqueKey, !uq.isEmpty {
+                if let existing = try Db.table("_lyn_job_unique_keys")
+                    .where("queue", "=", .string(queue))
+                    .where("unique_key", "=", .string(uq))
+                    .first(),
+                   let existingJobId = existing["job_id"]?.int64Value {
+                    return existingJobId
+                }
+            }
+            var row: [String: LynValue] = [
+                "queue": .string(queue),
+                "name": .string(name),
+                "payload": .string(encoded),
+                "attempts": .int(0),
+                "max_attempts": .int(Int64(max(1, maxAttempts))),
+                "priority": .int(Int64(priority)),
+                "available_at": .int(availableAt),
+                "created_at": .int(now)
+            ]
+            if let uq = uniqueKey { row["unique_key"] = .string(uq) }
+            if let own = resolvedOwner { row["owner"] = .string(own) }
+            let jobId = Int64(try Db.table("_lyn_jobs").insert(row))
+
+            if let uq = uniqueKey, !uq.isEmpty {
+                _ = try Db.table("_lyn_job_unique_keys").insert([
+                    "queue": .string(queue),
+                    "unique_key": .string(uq),
+                    "job_id": .int(jobId),
+                    "created_at": .int(now)
+                ])
+            }
+            // Seed progress row
+            _ = try Db.table("_lyn_job_progress").insert([
+                "job_id": .int(jobId),
+                "queue": .string(queue),
+                "name": .string(name),
+                "status": .string("pending"),
+                "progress": .int(0),
+                "message": .string("Queued"),
+                "updated_at": .int(now),
+                "expires_at": .int(now + Int64(defaultProgressTtl)),
+                "owner": resolvedOwner.map { .string($0) } ?? .null
+            ])
+            return jobId
+        }
+    }
+
+    /// Processes up to `maxJobs` ready jobs (0 = all currently ready jobs). Returns processed count.
+    @discardableResult
+    public static func work(queue: String = "default", leaseSeconds: Int = defaultLeaseSeconds, maxJobs: Int = 0) throws -> Int {
+        try ensureTables()
+        var processed = 0
+        while maxJobs == 0 || processed < maxJobs {
+            guard let claimed = try reserveNext(queue: queue, leaseSeconds: leaseSeconds) else {
+                break
+            }
+            processed += 1
+            executeJob(claimed)
+        }
+        return processed
+    }
+
+    private struct ClaimedJob {
+        let context: JobContext
+        let payload: [String: LynValue]
+        let maxAttempts: Int
+        let uniqueKey: String?
+    }
+
+    private static func reserveNext(queue: String, leaseSeconds: Int) throws -> ClaimedJob? {
+        let now = Int64(Date().timeIntervalSince1970)
+        let staleBefore = now - Int64(max(1, leaseSeconds))
+        let workerId = state.withLock { $0.workerId }
+
+        return try Db.transaction(immediate: true) {
+            let candidates = try Db.select("""
+                SELECT * FROM _lyn_jobs
+                WHERE queue = ? AND available_at <= ? AND (reserved_at IS NULL OR reserved_at <= ?)
+                ORDER BY priority DESC, available_at ASC, id ASC
+                LIMIT 1
+            """, bindings: [.string(queue), .int(now), .int(staleBefore)])
+
+            guard let row = candidates.first,
+                  let id = row["id"]?.int64Value,
+                  let name = row["name"]?.stringValue
+            else { return nil }
+
+            let nextAttempts = (row["attempts"]?.intValue ?? 0) + 1
+            let maxAttempts = row["max_attempts"]?.intValue ?? 3
+            let owner = row["owner"]?.stringValue
+            let uniqueKey = row["unique_key"]?.stringValue
+            let payloadRaw = row["payload"]?.stringValue ?? "{}"
+            let payload = (try? LynValue.parseJSON(payloadRaw).dictionaryValue) ?? [:]
+
+            _ = try Db.table("_lyn_jobs").where("id", "=", .int(id)).update([
+                "attempts": .int(Int64(nextAttempts)),
+                "reserved_at": .int(now),
+                "reserved_by": .string(workerId)
+            ])
+            let ctx = JobContext(id: id, queue: queue, name: name, attempts: nextAttempts, reservedBy: workerId, owner: owner)
+            updateProgress(jobId: id, status: "running", progress: 0, message: "Started", result: nil, error: nil, owner: owner)
+            return ClaimedJob(context: ctx, payload: payload, maxAttempts: maxAttempts, uniqueKey: uniqueKey)
+        }
+    }
+
+    private static func executeJob(_ claimed: ClaimedJob) {
+        let handler = state.withLock { $0.handlers[claimed.context.name] }
+        do {
+            guard let handler else {
+                throw LynFrameworkError("No handler registered for job '\(claimed.context.name)'")
+            }
+            try handler(claimed.payload, claimed.context)
+            recordSuccess(claimed)
+        } catch {
+            recordFailure(claimed, error: error)
+        }
+    }
+
+    private static func recordSuccess(_ claimed: ClaimedJob) {
+        let ctx = claimed.context
+        _ = try? Db.transaction(immediate: true) {
+            // Lease fencing: only delete if still owned by this (id, attempts, reserved_by)
+            let deleted = try Db.execute(
+                "DELETE FROM _lyn_jobs WHERE id = ? AND attempts = ? AND reserved_by = ?",
+                bindings: [.int(ctx.id), .int(Int64(ctx.attempts)), .string(ctx.reservedBy)]
+            )
+            if deleted > 0 {
+                if let uq = claimed.uniqueKey {
+                    _ = try Db.table("_lyn_job_unique_keys").where("queue", "=", .string(ctx.queue)).where("unique_key", "=", .string(uq)).delete()
+                }
+                updateProgress(jobId: ctx.id, status: "completed", progress: 100, message: "Completed", result: nil, error: nil, owner: ctx.owner)
+            }
+        }
+    }
+
+    private static func recordFailure(_ claimed: ClaimedJob, error: Error) {
+        let ctx = claimed.context
+        let now = Int64(Date().timeIntervalSince1970)
+        let errMsg = error.localizedDescription
+        _ = try? Db.transaction(immediate: true) {
+            if ctx.attempts >= claimed.maxAttempts {
+                let deleted = try Db.execute(
+                    "DELETE FROM _lyn_jobs WHERE id = ? AND attempts = ? AND reserved_by = ?",
+                    bindings: [.int(ctx.id), .int(Int64(ctx.attempts)), .string(ctx.reservedBy)]
+                )
+                if deleted > 0 {
+                    if let uq = claimed.uniqueKey {
+                        _ = try Db.table("_lyn_job_unique_keys").where("queue", "=", .string(ctx.queue)).where("unique_key", "=", .string(uq)).delete()
+                    }
+                    _ = try Db.table("_lyn_failed_jobs").insert([
+                        "queue": .string(ctx.queue),
+                        "name": .string(ctx.name),
+                        "payload": .string(LynValue.object(claimed.payload).toJSONString()),
+                        "attempts": .int(Int64(ctx.attempts)),
+                        "exception_class": .string(String(describing: type(of: error))),
+                        "error_message": .string(errMsg),
+                        "trace": .string(""),
+                        "failed_at": .int(now)
+                    ])
+                    updateProgress(jobId: ctx.id, status: "failed", progress: 0, message: "Failed", result: nil, error: errMsg, owner: ctx.owner)
+                }
+            } else {
+                // Exponential backoff: min(3600, 5 * 2^(attempts-1))
+                let backoff = min(3600, 5 * (1 << min(10, max(0, ctx.attempts - 1))))
+                _ = try Db.execute(
+                    "UPDATE _lyn_jobs SET reserved_at = NULL, reserved_by = NULL, available_at = ?, last_error = ? WHERE id = ? AND attempts = ? AND reserved_by = ?",
+                    bindings: [.int(now + Int64(backoff)), .string(errMsg), .int(ctx.id), .int(Int64(ctx.attempts)), .string(ctx.reservedBy)]
+                )
+            }
+        }
+    }
+
+    public static func extendLease(job: JobContext) {
+        let now = Int64(Date().timeIntervalSince1970)
+        _ = try? Db.execute(
+            "UPDATE _lyn_jobs SET reserved_at = ? WHERE id = ? AND attempts = ? AND reserved_by = ?",
+            bindings: [.int(now), .int(job.id), .int(Int64(job.attempts)), .string(job.reservedBy)]
+        )
+    }
+
+    public static func updateProgress(jobId: Int64, status: String, progress: Int, message: String, result: LynValue?, error: String?, owner: String?) {
+        let now = Int64(Date().timeIntervalSince1970)
+        var upd: [String: LynValue] = [
+            "status": .string(status),
+            "progress": .int(Int64(progress)),
+            "message": .string(message),
+            "updated_at": .int(now),
+            "expires_at": .int(now + Int64(defaultProgressTtl))
+        ]
+        if let res = result { upd["result"] = .string(res.toJSONString()) }
+        if let err = error { upd["error"] = .string(err) }
+        _ = try? Db.table("_lyn_job_progress").where("job_id", "=", .int(jobId)).update(upd)
+        Live.publish(channel: "job:\(jobId)", event: "progress", payload: .object([
+            "jobId": .int(jobId), "status": .string(status), "progress": .int(Int64(progress)), "message": .string(message)
+        ]))
+    }
+
+    public static func jobProgress(_ jobId: Int64) -> [String: LynValue]? {
+        guard Db.isConnected() else { return nil }
+        guard var row = try? Db.table("_lyn_job_progress").where("job_id", "=", .int(jobId)).first() else { return nil }
+        if let resStr = row["result"]?.stringValue, let parsed = try? LynValue.parseJSON(resStr) {
+            row["result"] = parsed
+        }
+        return row
+    }
+
+    /// Channel guard for `job:{id}` live channels (H-19): checks numeric ID + constant-time owner match.
+    public static func isOwner(jobId: String, user: [String: LynValue]?, userKey: String = "id") -> Bool {
+        guard jobId.range(of: "^[1-9][0-9]{0,17}$", options: .regularExpression) != nil,
+              let jid = Int64(jobId),
+              let uid = user?[userKey]?.coercedString, !uid.isEmpty,
+              let row = jobProgress(jid),
+              let owner = row["owner"]?.stringValue, !owner.isEmpty
+        else { return false }
+        return LynCrypto.constantTimeEquals(owner, uid)
+    }
+
+    public static func stats() -> [String: LynValue] {
+        guard Db.isConnected() else {
+            return ["pending": .int(0), "delayed": .int(0), "reserved": .int(0), "failed": .int(0)]
+        }
+        try? ensureTables()
+        let now = Int64(Date().timeIntervalSince1970)
+        let pending = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NULL AND available_at <= ?", bindings: [.int(now)]).first?["c"]?.int64Value) ?? 0
+        let delayed = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NULL AND available_at > ?", bindings: [.int(now)]).first?["c"]?.int64Value) ?? 0
+        let reserved = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NOT NULL").first?["c"]?.int64Value) ?? 0
+        let failedCount = (try? Db.table("_lyn_failed_jobs").count()) ?? 0
+        return ["pending": .int(pending), "delayed": .int(delayed), "reserved": .int(reserved), "failed": .int(Int64(failedCount))]
+    }
+
+    public static func failed(limit: Int = 50) -> [[String: LynValue]] {
+        guard Db.isConnected() else { return [] }
+        try? ensureTables()
+        return (try? Db.table("_lyn_failed_jobs").orderBy("id", "DESC").limit(limit).get()) ?? []
+    }
+
+    @discardableResult
+    public static func retryFailed(id: Int64? = nil) throws -> Int {
+        try ensureTables()
+        let rows: [[String: LynValue]]
+        if let id {
+            rows = try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).get()
+        } else {
+            rows = try Db.table("_lyn_failed_jobs").get()
+        }
+        var count = 0
+        for row in rows {
+            guard let fid = row["id"]?.int64Value,
+                  let name = row["name"]?.stringValue,
+                  let queue = row["queue"]?.stringValue
+            else { continue }
+            let payload = (row["payload"]?.stringValue.flatMap { try? LynValue.parseJSON($0).dictionaryValue }) ?? [:]
+            _ = try dispatch(name, payload: payload, queue: queue)
+            _ = try Db.table("_lyn_failed_jobs").where("id", "=", .int(fid)).delete()
+            count += 1
+        }
+        return count
+    }
+
+    public static func forgetFailed(id: Int64) throws {
+        try ensureTables()
+        _ = try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).delete()
+    }
+}
+
+@discardableResult
+public func dispatch(_ name: String, payload: [String: LynValue] = [:], queue: String = "default", delaySeconds: Int = 0) throws -> Int64 {
+    try Queue.dispatch(name, payload: payload, queue: queue, delaySeconds: delaySeconds)
+}
+
+public func jobProgress(_ jobId: Int64) -> [String: LynValue]? {
+    Queue.jobProgress(jobId)
+}

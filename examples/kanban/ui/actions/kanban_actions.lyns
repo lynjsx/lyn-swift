@@ -1,0 +1,16 @@
+import LynSwift
+
+@Service("analytics")
+func load_insights(projectCode: String = "SFL") -> LynValue { return .object([:]) }
+func load_kanban_board(projectCode: String = "SFL") -> LynValue { return .object([:]) }
+func load_sprints_overview(projectCode: String = "SFL") -> LynValue { return .object([:]) }
+func load_team_workload() -> LynValue { return .object([:]) }
+func move_kanban_task(taskId: Int, targetColumnId: Int, beforeTaskId: Int = 0) -> LynValue { return .object([:]) }
+func quick_create_task(projectId: Int, columnId: Int, title: String, sprintId: Int = 0) -> LynValue { return .object([:]) }
+func dispatch_auto_balance(projectId: Int) -> LynValue { return .object([:]) }
+func dispatch_project_export(projectId: Int) -> LynValue { return .object([:]) }
+
+@Auth("admin_workspace")
+@Permission("users.manage", enforce: false)
+@Admin(group: "Users & Team", type: "form", title: "Create Member")
+func create_admin_member(name: String, email: String, role: String = "member", title: String = "Engineer") -> LynValue { return .object([:]) }

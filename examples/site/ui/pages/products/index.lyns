@@ -1,0 +1,21 @@
+import LynSwift
+
+@Route("/products")
+func ProductsIndex(sort: String = "name", q: String = "") -> LynNode {
+    Page.title(q == "" ? "Products" : "Products matching \(q)")
+    return (
+        <section>
+            <h1>Products</h1>
+            <div class="tabs">
+                <a href="/products">By name</a>
+                <a href="/products?sort=price">By price</a>
+            </div>
+            <ul class="products">
+                <li><a href="/products/green-tea">Green tea</a><span>$4.50</span></li>
+                <li><a href="/products/black-tea">Black tea</a><span>$3.90</span></li>
+                <li><a href="/products/mug">Mug</a><span>$12.00</span></li>
+                <li><a href="/products/teapot">Teapot</a><span>$34.00</span></li>
+            </ul>
+        </section>
+    )
+}

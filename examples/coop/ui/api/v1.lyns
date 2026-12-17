@@ -1,0 +1,22 @@
+import LynSwift
+
+@Route("GET", "/api/v1/health")
+func coop_health() -> LynValue { return .object(["ok": .bool(true), "service": .string("bayanicoop-api")]) }
+
+@Route("GET", "/api/v1/summary")
+func coop_summary() -> LynValue { return .object([:]) }
+
+@Route("GET", "/api/v1/loan-configs")
+func coop_loan_configs() -> LynValue { return .array([]) }
+
+@Route("GET", "/api/v1/loan-quote")
+func coop_loan_quote(configId: Int = 1, principal: Double = 10000, termMonths: Int = 12) -> LynValue { return .object([:]) }
+
+@Route("GET", "/api/v1/store/products")
+func coop_store_products() -> LynValue { return .array([]) }
+
+@Route("GET", "/api/v1/raffles")
+func coop_raffles() -> LynValue { return .array([]) }
+
+@Route("GET", "/export/ledger.csv")
+func export_ledger_csv() -> String { return "" }

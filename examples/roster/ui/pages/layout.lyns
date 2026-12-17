@@ -1,0 +1,22 @@
+import LynSwift
+
+func Layout(children: String = "") -> LynNode {
+    Page.title("ShiftGrid — Lyn Employee Shift Roster")
+    Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+    var theme = context("theme", "light")
+    var toast = context("toast", "")
+    return (
+        <div class="app-shell">
+            <aside class="sidebar">
+                <div class="brand"><div class="brand-mark">SG</div><div><div class="brand-name">ShiftGrid</div><div class="brand-sub">Zero-JS Lyn Roster</div></div></div>
+                <nav class="nav-list">
+                    <a class="nav-item" href="/">Weekly Roster</a>
+                    <a class="nav-item" href="/requests">Swaps &amp; Time Off</a>
+                    <a class="nav-item" href="/staff">Staff &amp; Depts</a>
+                    <a class="nav-item" href="/analytics">Budget &amp; Payroll</a>
+                </nav>
+            </aside>
+            <main class="main-area">{children}</main>
+        </div>
+    )
+}

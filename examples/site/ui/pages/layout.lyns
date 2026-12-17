@@ -1,0 +1,22 @@
+import LynSwift
+
+func Layout(children: String = "") -> LynNode {
+    Page.title("Tea shop")
+    Page.head("<link rel=\"stylesheet\" href=\"/site.css\">")
+    var dark = state(false)
+    var cart = context("cart", [:])
+
+    return (
+        <div class={dark ? "site dark" : "site"}>
+            <nav>
+                <a href="/">Home</a>
+                <a href="/products">Products</a>
+                <a href="/about">About</a>
+                <span class="spacer"></span>
+                <span class="cart">Cart: {sum(cart)}</span>
+                <button onClick={() => dark = !dark}>{dark ? "Light" : "Dark"}</button>
+            </nav>
+            <main>{children}</main>
+        </div>
+    )
+}

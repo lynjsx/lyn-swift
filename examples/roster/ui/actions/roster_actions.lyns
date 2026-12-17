@@ -1,0 +1,10 @@
+import LynSwift
+
+func list_week_roster(week: String = "") -> LynValue { return .object([:]) }
+func list_requests() -> LynValue { return .object([:]) }
+func list_staff_directory() -> LynValue { return .object([:]) }
+func get_analytics(week: String = "") -> LynValue { return .object([:]) }
+func claim_open_shift(shiftId: Int) -> LynValue { return .object([:]) }
+func publish_week(week: String) -> Int { return 0 }
+func review_swap(id: Int, decision: String) -> Bool { return true }
+func review_time_off(id: Int, decision: String) -> Bool { return true }

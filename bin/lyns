@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN_RELEASE="$ROOT/.build/release/lyns"
+BIN_DEBUG="$ROOT/.build/debug/lyns"
+
+if [[ -x "$BIN_RELEASE" ]]; then
+  exec "$BIN_RELEASE" "$@"
+elif [[ -x "$BIN_DEBUG" ]]; then
+  exec "$BIN_DEBUG" "$@"
+else
+  (cd "$ROOT" && swift build -c release >/dev/null)
+  exec "$BIN_RELEASE" "$@"
+fi

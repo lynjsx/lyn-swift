@@ -1,0 +1,970 @@
+import Foundation
+import SQLite3
+
+/// Supported SQL dialects for identifier quoting and DDL/UPSERT generation.
+public enum SqlDialect: String, Sendable {
+    case sqlite, postgres, mysql, sqlsrv
+}
+
+/// Recorded SQL query entry for Lyn Studio Request & SQL Profiler.
+public struct SqlQueryLog: Sendable {
+    public let sql: String
+    public let bindings: [LynValue]
+    public let durationMs: Double
+    public let rowCount: Int
+}
+
+/// Thread-safe SQLite3 database connection with WAL mode, prepared statements,
+/// H-22 identifier quoting & binding safety, nested SAVEPOINT transactions, `afterCommit()`,
+/// and Live read/write hooks.
+public final class DbConnection: @unchecked Sendable {
+    public let name: String
+    public let path: String
+    public let dialect: SqlDialect
+    private var handle: OpaquePointer?
+    private let lock = NSRecursiveLock()
+    private var txDepth: Int = 0
+    private var savepointCounter: Int = 0
+    private var afterCommitHooks: [@Sendable () -> Void] = []
+
+    public init(name: String = "default", path: String, dialect: SqlDialect = .sqlite, wal: Bool = true) throws {
+        self.name = name
+        self.path = path
+        self.dialect = dialect
+        if path != ":memory:" {
+            let dir = (path as NSString).deletingLastPathComponent
+            if !dir.isEmpty {
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            }
+        }
+        var db: OpaquePointer?
+        let rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
+        guard rc == SQLITE_OK, let opened = db else {
+            let err = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open failed"
+            if let db { sqlite3_close(db) }
+            throw LynFrameworkError("Failed to open SQLite database '\(path)': \(err)")
+        }
+        self.handle = opened
+        try executeRaw("PRAGMA foreign_keys = ON;")
+        try executeRaw("PRAGMA busy_timeout = 5000;")
+        if wal && path != ":memory:" {
+            _ = try? executeRaw("PRAGMA journal_mode = WAL;")
+        }
+    }
+
+    deinit {
+        close()
+    }
+
+    public func close() {
+        lock.lock(); defer { lock.unlock() }
+        if let h = handle {
+            sqlite3_close_v2(h)
+            handle = nil
+        }
+    }
+
+    private func executeRaw(_ sql: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(h, sql, nil, nil, &errMsg)
+        if rc != SQLITE_OK {
+            let msg = errMsg.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(h))
+            if let errMsg { sqlite3_free(errMsg) }
+            throw LynFrameworkError("SQLite error: \(msg)")
+        }
+    }
+
+    public func query(_ sql: String, _ bindings: [LynValue] = []) throws -> [[String: LynValue]] {
+        try Db.checkBindings(bindings)
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        let start = Date()
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(h, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
+            throw LynFrameworkError("SQL prepare failed: \(String(cString: sqlite3_errmsg(h))) [SQL: \(sql)]")
+        }
+        defer { sqlite3_finalize(prepared) }
+        try bindAll(stmt: prepared, bindings: bindings)
+
+        var rows: [[String: LynValue]] = []
+        let colCount = sqlite3_column_count(prepared)
+        let colNames: [String] = (0..<colCount).map { i in
+            sqlite3_column_name(prepared, i).map { String(cString: $0) } ?? "col_\(i)"
+        }
+
+        while true {
+            let step = sqlite3_step(prepared)
+            if step == SQLITE_ROW {
+                var row: [String: LynValue] = [:]
+                for i in 0..<colCount {
+                    row[colNames[Int(i)]] = readColumn(stmt: prepared, index: i)
+                }
+                rows.append(row)
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw LynFrameworkError("SQL step failed: \(String(cString: sqlite3_errmsg(h)))")
+            }
+        }
+        let ms = Date().timeIntervalSince(start) * 1000.0
+        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: rows.count))
+        return rows
+    }
+
+    @discardableResult
+    public func execute(_ sql: String, _ bindings: [LynValue] = []) throws -> Int {
+        try Db.checkBindings(bindings)
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        let start = Date()
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(h, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
+            throw LynFrameworkError("SQL prepare failed: \(String(cString: sqlite3_errmsg(h))) [SQL: \(sql)]")
+        }
+        defer { sqlite3_finalize(prepared) }
+        try bindAll(stmt: prepared, bindings: bindings)
+
+        let step = sqlite3_step(prepared)
+        if step != SQLITE_DONE && step != SQLITE_ROW {
+            throw LynFrameworkError("SQL execute failed: \(String(cString: sqlite3_errmsg(h)))")
+        }
+        let changes = Int(sqlite3_changes(h))
+        let ms = Date().timeIntervalSince(start) * 1000.0
+        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: changes))
+        return changes
+    }
+
+    public func insertGetId(_ sql: String, _ bindings: [LynValue] = []) throws -> Int {
+        lock.lock(); defer { lock.unlock() }
+        _ = try execute(sql, bindings)
+        guard let h = handle else { return 0 }
+        return Int(sqlite3_last_insert_rowid(h))
+    }
+
+    public func inTransaction() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return txDepth > 0
+    }
+
+    public func afterCommit(_ callback: @escaping @Sendable () -> Void) {
+        lock.lock()
+        let inTx = txDepth > 0
+        if inTx { afterCommitHooks.append(callback) }
+        lock.unlock()
+        if !inTx { callback() }
+    }
+
+    /// Transaction with `BEGIN IMMEDIATE`, nested `SAVEPOINT lyn_sp_N`, retry on SQLITE_BUSY/LOCKED, and `afterCommit` promotion.
+    public func transaction<T>(immediate: Bool = true, attempts: Int = 3, _ body: () throws -> T) throws -> T {
+        let maxAttempts = max(1, attempts)
+        var lastError: Error?
+        for attempt in 1...maxAttempts {
+            do {
+                return try runTransactionOnce(immediate: immediate, body)
+            } catch {
+                lastError = error
+                let msg = error.localizedDescription.lowercased()
+                let retryable = msg.contains("busy") || msg.contains("locked") || msg.contains("deadlock")
+                if !retryable || attempt == maxAttempts || txDepth > 0 {
+                    throw error
+                }
+                Thread.sleep(forTimeInterval: Double(attempt) * 0.02)
+            }
+        }
+        throw lastError ?? LynFrameworkError("Transaction failed")
+    }
+
+    private func runTransactionOnce<T>(immediate: Bool, _ body: () throws -> T) throws -> T {
+        lock.lock()
+        let isOuter = txDepth == 0
+        let spName: String?
+        if isOuter {
+            spName = nil
+            try executeRaw(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
+        } else {
+            savepointCounter += 1
+            let sp = "lyn_sp_\(savepointCounter)"
+            spName = sp
+            try executeRaw("SAVEPOINT \(sp)")
+        }
+        txDepth += 1
+        let hookMark = afterCommitHooks.count
+        lock.unlock()
+
+        do {
+            let result = try body()
+            var toFire: [@Sendable () -> Void] = []
+            lock.lock()
+            txDepth = max(0, txDepth - 1)
+            if let sp = spName {
+                try executeRaw("RELEASE SAVEPOINT \(sp)")
+            } else {
+                try executeRaw("COMMIT")
+                toFire = afterCommitHooks
+                afterCommitHooks.removeAll()
+            }
+            lock.unlock()
+            for hook in toFire { hook() }
+            return result
+        } catch {
+            lock.lock()
+            txDepth = max(0, txDepth - 1)
+            if afterCommitHooks.count > hookMark {
+                afterCommitHooks.removeSubrange(hookMark..<afterCommitHooks.count)
+            }
+            if let sp = spName {
+                _ = try? executeRaw("ROLLBACK TO SAVEPOINT \(sp)")
+                _ = try? executeRaw("RELEASE SAVEPOINT \(sp)")
+            } else {
+                _ = try? executeRaw("ROLLBACK")
+                afterCommitHooks.removeAll()
+            }
+            lock.unlock()
+            throw error
+        }
+    }
+
+    private func bindAll(stmt: OpaquePointer, bindings: [LynValue]) throws {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (idx, val) in bindings.enumerated() {
+            let param = Int32(idx + 1)
+            switch val {
+            case .null:
+                sqlite3_bind_null(stmt, param)
+            case .bool(let b):
+                sqlite3_bind_int64(stmt, param, b ? 1 : 0)
+            case .int(let i):
+                sqlite3_bind_int64(stmt, param, i)
+            case .double(let d):
+                sqlite3_bind_double(stmt, param, d)
+            case .string(let s):
+                sqlite3_bind_text(stmt, param, s, -1, transient)
+            case .array, .object:
+                throw LynFrameworkError("SQL bindings cannot contain raw array/object values (encode JSON explicitly)")
+            }
+        }
+    }
+
+    private func readColumn(stmt: OpaquePointer, index: Int32) -> LynValue {
+        switch sqlite3_column_type(stmt, index) {
+        case SQLITE_NULL:
+            return .null
+        case SQLITE_INTEGER:
+            return .int(sqlite3_column_int64(stmt, index))
+        case SQLITE_FLOAT:
+            return .double(sqlite3_column_double(stmt, index))
+        case SQLITE_TEXT:
+            if let cStr = sqlite3_column_text(stmt, index) {
+                return .string(String(cString: cStr))
+            }
+            return .string("")
+        case SQLITE_BLOB:
+            let len = Int(sqlite3_column_bytes(stmt, index))
+            if let ptr = sqlite3_column_blob(stmt, index), len > 0 {
+                return .string(Data(bytes: ptr, count: len).base64EncodedString())
+            }
+            return .string("")
+        default:
+            return .null
+        }
+    }
+
+    public static func isValidIdent(_ s: String) -> Bool {
+        Db.isValidIdentSegment(s)
+    }
+
+    public func tables() -> [String] {
+        let rows = (try? query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")) ?? []
+        return rows.compactMap { $0["name"]?.stringValue }
+    }
+
+    public func columns(of table: String) throws -> [[String: LynValue]] {
+        let quoted = try Db.quoteIdentifier(table, dialect: dialect)
+        return try query("PRAGMA table_info(\(quoted))")
+    }
+}
+
+/// Global Database Facade with named connections, multi-dialect identifier quoting (H-22),
+/// query logging (for Lyn Studio Profiler), and Live table read/write notifications.
+public enum Db {
+    private struct Store {
+        var connections: [String: DbConnection] = [:]
+        var lazyFactories: [String: @Sendable () throws -> DbConnection] = [:]
+        var queryListener: (@Sendable (SqlQueryLog) -> Void)?
+    }
+
+    private static let store = Locked(Store())
+
+    public static func reset() {
+        store.withLock { st in
+            for c in st.connections.values { c.close() }
+            st.connections.removeAll()
+            st.lazyFactories.removeAll()
+            st.queryListener = nil
+        }
+    }
+
+    @discardableResult
+    public static func connect(_ dsn: String, name: String = "default", wal: Bool = true) throws -> DbConnection {
+        let path: String
+        if dsn.hasPrefix("sqlite:") {
+            path = String(dsn.dropFirst(7))
+        } else {
+            path = dsn
+        }
+        let conn = try DbConnection(name: name, path: path, dialect: .sqlite, wal: wal)
+        store.withLock { st in
+            st.connections[name]?.close()
+            st.connections[name] = conn
+        }
+        return conn
+    }
+
+    public static func register(name: String = "default", dsn: String, wal: Bool = true) {
+        store.withLock { st in
+            st.lazyFactories[name] = { try DbConnection(name: name, path: dsn.hasPrefix("sqlite:") ? String(dsn.dropFirst(7)) : dsn, wal: wal) }
+        }
+    }
+
+    public static func isConnected(_ name: String = "default") -> Bool {
+        store.withLock { $0.connections[name] != nil || $0.lazyFactories[name] != nil }
+    }
+
+    public static func connection(_ name: String = "default") throws -> DbConnection {
+        if let existing = store.withLock({ $0.connections[name] }) {
+            return existing
+        }
+        if let factory = store.withLock({ $0.lazyFactories[name] }) {
+            let conn = try factory()
+            store.withLock { $0.connections[name] = conn }
+            return conn
+        }
+        throw LynFrameworkError("Database connection '\(name)' is not configured")
+    }
+
+    public static func setQueryListener(_ listener: (@Sendable (SqlQueryLog) -> Void)?) {
+        store.withLock { $0.queryListener = listener }
+    }
+
+    public static func recordQueryLog(_ log: SqlQueryLog) {
+        store.withLock { $0.queryListener }?(log)
+    }
+
+    public static func table(_ tableName: String, connection name: String = "default") -> QueryBuilder {
+        QueryBuilder(table: tableName, connectionName: name)
+    }
+
+    public static func query(_ sql: String, _ bindings: [LynValue] = [], connection name: String = "default") throws -> [[String: LynValue]] {
+        try connection(name).query(sql, bindings)
+    }
+
+    public static func select(_ sql: String, bindings: [LynValue] = [], connection name: String = "default") throws -> [[String: LynValue]] {
+        try connection(name).query(sql, bindings)
+    }
+
+    @discardableResult
+    public static func execute(_ sql: String, _ bindings: [LynValue] = [], connection name: String = "default") throws -> Int {
+        try connection(name).execute(sql, bindings)
+    }
+
+    @discardableResult
+    public static func execute(_ sql: String, bindings: [LynValue], connection name: String = "default") throws -> Int {
+        try connection(name).execute(sql, bindings)
+    }
+
+    public static func insertGetId(_ sql: String, _ bindings: [LynValue] = [], connection name: String = "default") throws -> Int {
+        try connection(name).insertGetId(sql, bindings)
+    }
+
+    public static func transaction<T>(immediate: Bool = true, attempts: Int = 3, connection name: String = "default", _ body: () throws -> T) throws -> T {
+        try connection(name).transaction(immediate: immediate, attempts: attempts, body)
+    }
+
+    public static func afterCommit(connection name: String = "default", _ callback: @escaping @Sendable () -> Void) {
+        if let conn = try? connection(name) {
+            conn.afterCommit(callback)
+        } else {
+            callback()
+        }
+    }
+
+    /// Strict SQL identifier quoting (H-22): only allows `*`, `ident`, `table.col`, `table.*` matching `^[A-Za-z_][A-Za-z0-9_]*$`.
+    public static func quoteIdentifier(_ ident: String, dialect: SqlDialect = .sqlite) throws -> String {
+        if ident == "*" { return "*" }
+        if Response.containsCrLfNul(ident) {
+            throw LynFrameworkError("Invalid SQL identifier '\(ident)'")
+        }
+        let parts = ident.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 1 || parts.count == 2 else {
+            throw LynFrameworkError("Invalid SQL identifier '\(ident)'")
+        }
+        var quoted: [String] = []
+        for (idx, part) in parts.enumerated() {
+            if idx == 1 && part == "*" {
+                quoted.append("*")
+                continue
+            }
+            guard isValidIdentSegment(part) else {
+                throw LynFrameworkError("Invalid SQL identifier segment '\(part)'")
+            }
+            switch dialect {
+            case .mysql: quoted.append("`\(part)`")
+            case .sqlsrv: quoted.append("[\(part)]")
+            case .sqlite, .postgres: quoted.append("\"\(part)\"")
+            }
+        }
+        return quoted.joined(separator: ".")
+    }
+
+    public static func isValidIdentSegment(_ s: String) -> Bool {
+        guard let first = s.first,
+              (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") || first == "_"
+        else { return false }
+        return s.allSatisfy { ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z") || ($0 >= "0" && $0 <= "9") || $0 == "_" }
+    }
+
+    public static func checkBindings(_ bindings: [LynValue]) throws {
+        for b in bindings {
+            switch b {
+            case .array, .object:
+                throw LynFrameworkError("SQL bindings must be scalar values (H-22)")
+            default:
+                break
+            }
+        }
+    }
+}
+
+/// Global helper matching `phpeir`'s `db('table')`.
+public func db(_ table: String) -> QueryBuilder {
+    Db.table(table)
+}
+
+// MARK: - Hardened Fluent Query Builder
+
+public final class QueryBuilder: @unchecked Sendable {
+    private static let allowedOperators: Set<String> = ["=", "!=", "<>", "<", "<=", ">", ">=", "LIKE", "NOT LIKE", "ILIKE", "NOT ILIKE"]
+    private static let allowedJoins: Set<String> = ["INNER", "LEFT", "RIGHT", "CROSS"]
+
+    public let tableName: String
+    public let connectionName: String
+    private var selectCols: [String] = ["*"]
+    private var isDistinct: Bool = false
+    private var wheres: [(conj: String, sql: String, bindings: [LynValue], rowIdHint: String?)] = []
+    private var joins: [(type: String, table: String, first: String, op: String, second: String)] = []
+    private var groupCols: [String] = []
+    private var orders: [(col: String, dir: String)] = []
+    private var limitVal: Int?
+    private var offsetVal: Int?
+    private var lockClause: String?
+
+    public init(table: String, connectionName: String = "default") {
+        self.tableName = table
+        self.connectionName = connectionName
+    }
+
+    @discardableResult
+    public func select(_ columns: String...) -> QueryBuilder {
+        if !columns.isEmpty { selectCols = columns }
+        return self
+    }
+
+    @discardableResult
+    public func distinct() -> QueryBuilder {
+        isDistinct = true
+        return self
+    }
+
+    @discardableResult
+    public func `where`(_ column: String, _ opOrValue: Any? = nil, _ value: LynValue? = nil) -> QueryBuilder {
+        return addWhere(conj: "AND", column: column, opOrValue: opOrValue, value: value)
+    }
+
+    @discardableResult
+    public func `where`(_ column: String, _ value: LynValue) -> QueryBuilder {
+        return addWhere(conj: "AND", column: column, op: "=", value: value)
+    }
+
+    @discardableResult
+    public func `where`(_ column: String, _ op: String, _ value: LynValue) -> QueryBuilder {
+        return addWhere(conj: "AND", column: column, op: op, value: value)
+    }
+
+    @discardableResult
+    public func orWhere(_ column: String, _ op: String, _ value: LynValue) -> QueryBuilder {
+        return addWhere(conj: "OR", column: column, op: op, value: value)
+    }
+
+    private func addWhere(conj: String, column: String, opOrValue: Any?, value: LynValue?) -> QueryBuilder {
+        if let v = value, let op = opOrValue as? String {
+            return addWhere(conj: conj, column: column, op: op, value: v)
+        }
+        if let lv = opOrValue as? LynValue {
+            return addWhere(conj: conj, column: column, op: "=", value: lv)
+        }
+        return self
+    }
+
+    private func addWhere(conj: String, column: String, op: String, value: LynValue) -> QueryBuilder {
+        let upperOp = op.trimmingCharacters(in: .whitespaces).uppercased()
+        guard Self.allowedOperators.contains(upperOp) else {
+            wheres.append((conj, "1 = 0 /* invalid operator */", [], nil))
+            return self
+        }
+        guard let qCol = try? Db.quoteIdentifier(column) else {
+            wheres.append((conj, "1 = 0 /* invalid ident */", [], nil))
+            return self
+        }
+        if value.isNull {
+            let nullSql = (upperOp == "=" || upperOp == "IS") ? "\(qCol) IS NULL" : "\(qCol) IS NOT NULL"
+            wheres.append((conj, nullSql, [], nil))
+        } else {
+            let rowHint = (column == "id" && upperOp == "=") ? value.coercedString : nil
+            wheres.append((conj, "\(qCol) \(upperOp) ?", [value], rowHint))
+        }
+        return self
+    }
+
+    @discardableResult
+    public func whereIn(_ column: String, _ values: [LynValue]) -> QueryBuilder {
+        guard let qCol = try? Db.quoteIdentifier(column) else { return self }
+        if values.isEmpty {
+            wheres.append(("AND", "1 = 0", [], nil))
+            return self
+        }
+        let placeholders = Array(repeating: "?", count: values.count).joined(separator: ", ")
+        wheres.append(("AND", "\(qCol) IN (\(placeholders))", values, nil))
+        return self
+    }
+
+    @discardableResult
+    public func whereNotIn(_ column: String, _ values: [LynValue]) -> QueryBuilder {
+        guard let qCol = try? Db.quoteIdentifier(column) else { return self }
+        if values.isEmpty {
+            wheres.append(("AND", "1 = 1", [], nil))
+            return self
+        }
+        let placeholders = Array(repeating: "?", count: values.count).joined(separator: ", ")
+        wheres.append(("AND", "\(qCol) NOT IN (\(placeholders))", values, nil))
+        return self
+    }
+
+    @discardableResult
+    public func whereNull(_ column: String) -> QueryBuilder {
+        if let qCol = try? Db.quoteIdentifier(column) {
+            wheres.append(("AND", "\(qCol) IS NULL", [], nil))
+        }
+        return self
+    }
+
+    @discardableResult
+    public func whereNotNull(_ column: String) -> QueryBuilder {
+        if let qCol = try? Db.quoteIdentifier(column) {
+            wheres.append(("AND", "\(qCol) IS NOT NULL", [], nil))
+        }
+        return self
+    }
+
+    @discardableResult
+    public func join(_ table: String, _ first: String, _ op: String, _ second: String, type: String = "INNER") -> QueryBuilder {
+        let t = type.uppercased()
+        if Self.allowedJoins.contains(t) && Self.allowedOperators.contains(op.uppercased()) {
+            joins.append((t, table, first, op.uppercased(), second))
+        }
+        return self
+    }
+
+    @discardableResult
+    public func leftJoin(_ table: String, _ first: String, _ op: String, _ second: String) -> QueryBuilder {
+        join(table, first, op, second, type: "LEFT")
+    }
+
+    @discardableResult
+    public func groupBy(_ columns: String...) -> QueryBuilder {
+        groupCols.append(contentsOf: columns)
+        return self
+    }
+
+    @discardableResult
+    public func orderBy(_ column: String, _ direction: String = "ASC") -> QueryBuilder {
+        let dir = direction.trimmingCharacters(in: .whitespaces).uppercased() == "DESC" ? "DESC" : "ASC"
+        orders.append((column, dir))
+        return self
+    }
+
+    @discardableResult
+    public func limit(_ n: Int) -> QueryBuilder {
+        limitVal = max(0, n)
+        return self
+    }
+
+    @discardableResult
+    public func offset(_ n: Int) -> QueryBuilder {
+        offsetVal = max(0, n)
+        return self
+    }
+
+    @discardableResult
+    public func lockForUpdate() -> QueryBuilder {
+        lockClause = "FOR UPDATE"
+        return self
+    }
+
+    @discardableResult
+    public func sharedLock() -> QueryBuilder {
+        lockClause = "FOR SHARE"
+        return self
+    }
+
+    private func buildWhereSql() -> (String, [LynValue]) {
+        guard !wheres.isEmpty else { return ("", []) }
+        var sql = " WHERE "
+        var binds: [LynValue] = []
+        for (idx, w) in wheres.enumerated() {
+            if idx > 0 { sql += " \(w.conj) " }
+            sql += w.sql
+            binds.append(contentsOf: w.bindings)
+        }
+        return (sql, binds)
+    }
+
+    private func compileSelect(dialect: SqlDialect) throws -> (String, [LynValue]) {
+        let qTable = try Db.quoteIdentifier(tableName, dialect: dialect)
+        let qCols = try selectCols.map { try Db.quoteIdentifier($0, dialect: dialect) }.joined(separator: ", ")
+        var sql = "SELECT \(isDistinct ? "DISTINCT " : "")\(qCols) FROM \(qTable)"
+        for j in joins {
+            let jt = try Db.quoteIdentifier(j.table, dialect: dialect)
+            let jf = try Db.quoteIdentifier(j.first, dialect: dialect)
+            let js = try Db.quoteIdentifier(j.second, dialect: dialect)
+            sql += " \(j.type) JOIN \(jt) ON \(jf) \(j.op) \(js)"
+        }
+        let (whereSql, binds) = buildWhereSql()
+        sql += whereSql
+        if !groupCols.isEmpty {
+            let gq = try groupCols.map { try Db.quoteIdentifier($0, dialect: dialect) }.joined(separator: ", ")
+            sql += " GROUP BY \(gq)"
+        }
+        if !orders.isEmpty {
+            let oq = try orders.map { "\(try Db.quoteIdentifier($0.col, dialect: dialect)) \($0.dir)" }.joined(separator: ", ")
+            sql += " ORDER BY \(oq)"
+        }
+        if let l = limitVal { sql += " LIMIT \(l)" }
+        if let o = offsetVal { sql += " OFFSET \(o)" }
+        if let lock = lockClause, dialect != .sqlite { sql += " \(lock)" }
+        return (sql, binds)
+    }
+
+    public func get() throws -> [[String: LynValue]] {
+        let conn = try Db.connection(connectionName)
+        Live.noteRead(table: tableName, rowIds: wheres.compactMap(\.rowIdHint))
+        let (sql, binds) = try compileSelect(dialect: conn.dialect)
+        return try conn.query(sql, binds)
+    }
+
+    public func first() throws -> [String: LynValue]? {
+        let prevLimit = limitVal
+        limitVal = 1
+        defer { limitVal = prevLimit }
+        return try get().first
+    }
+
+    public func count() throws -> Int {
+        let conn = try Db.connection(connectionName)
+        let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
+        let (whereSql, binds) = buildWhereSql()
+        let rows = try conn.query("SELECT COUNT(*) AS cnt FROM \(qTable)\(whereSql)", binds)
+        return rows.first?["cnt"]?.intValue ?? 0
+    }
+
+    public func paginate(page: Int = 1, perPage: Int = 20) throws -> [String: LynValue] {
+        let clampedPerPage = max(1, min(1000, perPage))
+        let clampedPage = max(1, min(Int.max / clampedPerPage, page))
+        let total = try count()
+        let lastPage = max(1, Int(ceil(Double(total) / Double(clampedPerPage))))
+        let items = try limit(clampedPerPage).offset((clampedPage - 1) * clampedPerPage).get()
+        return [
+            "data": .array(items.map { .object($0) }),
+            "total": .int(Int64(total)),
+            "page": .int(Int64(clampedPage)),
+            "perPage": .int(Int64(clampedPerPage)),
+            "lastPage": .int(Int64(lastPage))
+        ]
+    }
+
+    @discardableResult
+    public func insert(_ values: [String: LynValue]) throws -> Int {
+        guard !values.isEmpty else { throw LynFrameworkError("Cannot insert empty row") }
+        let conn = try Db.connection(connectionName)
+        let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
+        let keys = values.keys.sorted()
+        let qCols = try keys.map { try Db.quoteIdentifier($0, dialect: conn.dialect) }.joined(separator: ", ")
+        let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ", ")
+        let binds = keys.map { values[$0] ?? .null }
+        let id = try conn.insertGetId("INSERT INTO \(qTable) (\(qCols)) VALUES (\(placeholders))", binds)
+        Live.notifyTableWrite(table: tableName, event: "insert", rowId: String(id), connection: conn)
+        return id
+    }
+
+    @discardableResult
+    public func update(_ values: [String: LynValue]) throws -> Int {
+        guard !values.isEmpty else { return 0 }
+        let conn = try Db.connection(connectionName)
+        let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
+        let keys = values.keys.sorted()
+        let sets = try keys.map { "\(try Db.quoteIdentifier($0, dialect: conn.dialect)) = ?" }.joined(separator: ", ")
+        var binds = keys.map { values[$0] ?? .null }
+        let (whereSql, whereBinds) = buildWhereSql()
+        binds.append(contentsOf: whereBinds)
+        let affected = try conn.execute("UPDATE \(qTable) SET \(sets)\(whereSql)", binds)
+        Live.notifyTableWrite(table: tableName, event: "update", rowId: wheres.compactMap(\.rowIdHint).first, connection: conn)
+        return affected
+    }
+
+    @discardableResult
+    public func upsert(_ values: [String: LynValue], uniqueBy: [String], updateColumns: [String]? = nil) throws -> Int {
+        guard !values.isEmpty, !uniqueBy.isEmpty else { throw LynFrameworkError("upsert requires values and uniqueBy columns") }
+        let conn = try Db.connection(connectionName)
+        let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
+        let keys = values.keys.sorted()
+        let qCols = try keys.map { try Db.quoteIdentifier($0, dialect: conn.dialect) }.joined(separator: ", ")
+        let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ", ")
+        let conflictCols = try uniqueBy.map { try Db.quoteIdentifier($0, dialect: conn.dialect) }.joined(separator: ", ")
+        let updCols = updateColumns ?? keys.filter { !uniqueBy.contains($0) }
+        let updSets = try updCols.map { c -> String in
+            let qc = try Db.quoteIdentifier(c, dialect: conn.dialect)
+            return "\(qc) = excluded.\(qc)"
+        }.joined(separator: ", ")
+        let binds = keys.map { values[$0] ?? .null }
+        let sql = updSets.isEmpty
+            ? "INSERT INTO \(qTable) (\(qCols)) VALUES (\(placeholders)) ON CONFLICT (\(conflictCols)) DO NOTHING"
+            : "INSERT INTO \(qTable) (\(qCols)) VALUES (\(placeholders)) ON CONFLICT (\(conflictCols)) DO UPDATE SET \(updSets)"
+        let affected = try conn.execute(sql, binds)
+        Live.notifyTableWrite(table: tableName, event: "upsert", rowId: nil, connection: conn)
+        return affected
+    }
+
+    @discardableResult
+    public func increment(_ column: String, by amount: Int64 = 1) throws -> Int {
+        let conn = try Db.connection(connectionName)
+        let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
+        let qCol = try Db.quoteIdentifier(column, dialect: conn.dialect)
+        let (whereSql, whereBinds) = buildWhereSql()
+        let affected = try conn.execute("UPDATE \(qTable) SET \(qCol) = \(qCol) + ?\(whereSql)", [.int(amount)] + whereBinds)
+        Live.notifyTableWrite(table: tableName, event: "update", rowId: wheres.compactMap(\.rowIdHint).first, connection: conn)
+        return affected
+    }
+
+    @discardableResult
+    public func decrement(_ column: String, by amount: Int64 = 1) throws -> Int {
+        try increment(column, by: -amount)
+    }
+
+    @discardableResult
+    public func delete() throws -> Int {
+        let conn = try Db.connection(connectionName)
+        let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
+        let (whereSql, binds) = buildWhereSql()
+        let affected = try conn.execute("DELETE FROM \(qTable)\(whereSql)", binds)
+        Live.notifyTableWrite(table: tableName, event: "delete", rowId: wheres.compactMap(\.rowIdHint).first, connection: conn)
+        return affected
+    }
+}
+
+// MARK: - Schema Builder & Migrator
+
+public final class TableBuilder {
+    private var definitions: [String] = []
+    private var indexes: [(columns: [String], unique: Bool)] = []
+
+    public init() {}
+
+    @discardableResult public func id(_ name: String = "id") -> TableBuilder {
+        definitions.append("\"\(name)\" INTEGER PRIMARY KEY AUTOINCREMENT")
+        return self
+    }
+    @discardableResult public func string(_ name: String, length: Int = 255, nullable: Bool = false, default defaultVal: String? = nil, unique: Bool = false) -> TableBuilder {
+        var col = "\"\(name)\" VARCHAR(\(length))\(nullable ? "" : " NOT NULL")"
+        if let d = defaultVal { col += " DEFAULT '\(d.replacingOccurrences(of: "'", with: "''"))'" }
+        if unique { col += " UNIQUE" }
+        definitions.append(col)
+        return self
+    }
+    @discardableResult public func text(_ name: String, nullable: Bool = true) -> TableBuilder {
+        definitions.append("\"\(name)\" TEXT\(nullable ? "" : " NOT NULL")")
+        return self
+    }
+    @discardableResult public func integer(_ name: String, nullable: Bool = false, default defaultVal: Int? = nil) -> TableBuilder {
+        var col = "\"\(name)\" INTEGER\(nullable ? "" : " NOT NULL")"
+        if let d = defaultVal { col += " DEFAULT \(d)" }
+        definitions.append(col)
+        return self
+    }
+    @discardableResult public func real(_ name: String, nullable: Bool = false, default defaultVal: Double? = nil) -> TableBuilder {
+        var col = "\"\(name)\" REAL\(nullable ? "" : " NOT NULL")"
+        if let d = defaultVal { col += " DEFAULT \(d)" }
+        definitions.append(col)
+        return self
+    }
+    @discardableResult public func boolean(_ name: String, default defaultVal: Bool = false) -> TableBuilder {
+        definitions.append("\"\(name)\" INTEGER NOT NULL DEFAULT \(defaultVal ? 1 : 0)")
+        return self
+    }
+    @discardableResult public func timestamps() -> TableBuilder {
+        definitions.append("\"created_at\" TEXT")
+        definitions.append("\"updated_at\" TEXT")
+        return self
+    }
+    @discardableResult public func softDeletes() -> TableBuilder {
+        definitions.append("\"deleted_at\" TEXT")
+        return self
+    }
+    @discardableResult public func unique(_ columns: [String]) -> TableBuilder {
+        let cols = columns.map { "\"\($0)\"" }.joined(separator: ", ")
+        definitions.append("UNIQUE(\(cols))")
+        return self
+    }
+    @discardableResult public func index(_ columns: [String], unique: Bool = false) -> TableBuilder {
+        indexes.append((columns, unique))
+        return self
+    }
+
+    func compile(tableName: String, ifNotExists: Bool) throws -> [String] {
+        let qt = try Db.quoteIdentifier(tableName)
+        var stmts = ["CREATE TABLE \(ifNotExists ? "IF NOT EXISTS " : "")\(qt) (\(definitions.joined(separator: ", ")))"]
+        for (i, idx) in indexes.enumerated() {
+            let cols = try idx.columns.map { try Db.quoteIdentifier($0) }.joined(separator: ", ")
+            let idxName = try Db.quoteIdentifier("idx_\(tableName)_\(i)")
+            stmts.append("CREATE \(idx.unique ? "UNIQUE " : "")INDEX IF NOT EXISTS \(idxName) ON \(qt) (\(cols))")
+        }
+        return stmts
+    }
+}
+
+public enum Schema {
+    public static func create(_ tableName: String, ifNotExists: Bool = false, connection name: String = "default", _ build: (TableBuilder) -> Void) throws {
+        let tb = TableBuilder()
+        build(tb)
+        for sql in try tb.compile(tableName: tableName, ifNotExists: ifNotExists) {
+            try Db.execute(sql, connection: name)
+        }
+    }
+
+    public static func dropIfExists(_ tableName: String, connection name: String = "default") throws {
+        let qt = try Db.quoteIdentifier(tableName)
+        try Db.execute("DROP TABLE IF EXISTS \(qt)", connection: name)
+    }
+
+    public static func hasTable(_ tableName: String, connection name: String = "default") -> Bool {
+        ((try? Db.connection(name).tables()) ?? []).contains(tableName)
+    }
+}
+
+/// File-based SQL migration runner (`_lyn_migrations` table, supports `-- down` split & path-traversal rejection).
+public enum Migrator {
+    public struct MigrationStatus: Sendable {
+        public let name: String
+        public let ran: Bool
+        public let batch: Int?
+    }
+
+    public static func ensureTable(connection name: String = "default") throws {
+        try Db.execute("""
+            CREATE TABLE IF NOT EXISTS _lyn_migrations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                migration VARCHAR(255) NOT NULL UNIQUE,
+                batch INTEGER NOT NULL,
+                ran_at TEXT NOT NULL
+            )
+        """, connection: name)
+    }
+
+    public static func status(directory: String, connection name: String = "default") throws -> [MigrationStatus] {
+        try ensureTable(connection: name)
+        let files = listMigrationFiles(in: directory)
+        let rows = try Db.query("SELECT migration, batch FROM _lyn_migrations ORDER BY id", connection: name)
+        var ranMap: [String: Int] = [:]
+        for r in rows {
+            if let m = r["migration"]?.stringValue, let b = r["batch"]?.intValue { ranMap[m] = b }
+        }
+        return files.map { f in
+            MigrationStatus(name: f, ran: ranMap[f] != nil, batch: ranMap[f])
+        }
+    }
+
+    @discardableResult
+    public static func migrate(directory: String, connection name: String = "default") throws -> [String] {
+        try ensureTable(connection: name)
+        let files = listMigrationFiles(in: directory)
+        let rows = try Db.query("SELECT migration, batch FROM _lyn_migrations", connection: name)
+        let ranSet = Set(rows.compactMap { $0["migration"]?.stringValue })
+        let nextBatch = (rows.compactMap { $0["batch"]?.intValue }.max() ?? 0) + 1
+        var executed: [String] = []
+        let now = ISO8601DateFormatter().string(from: Date())
+
+        for file in files where !ranSet.contains(file) {
+            let full = (directory as NSString).appendingPathComponent(file)
+            let sql = try String(contentsOfFile: full, encoding: .utf8)
+            let (upSql, _) = splitUpDown(sql)
+            try Db.transaction(connection: name) {
+                for stmt in splitStatements(upSql) {
+                    try Db.execute(stmt, connection: name)
+                }
+                try Db.execute("INSERT INTO _lyn_migrations (migration, batch, ran_at) VALUES (?, ?, ?)", [.string(file), .int(Int64(nextBatch)), .string(now)], connection: name)
+            }
+            executed.append(file)
+        }
+        return executed
+    }
+
+    @discardableResult
+    public static func rollback(directory: String, steps: Int = 1, connection name: String = "default") throws -> [String] {
+        try ensureTable(connection: name)
+        let rows = try Db.query("SELECT migration, batch FROM _lyn_migrations ORDER BY batch DESC, id DESC", connection: name)
+        let batches = Array(Set(rows.compactMap { $0["batch"]?.intValue })).sorted(by: >).prefix(max(1, steps))
+        let targetBatches = Set(batches)
+        var rolledBack: [String] = []
+
+        for row in rows {
+            guard let file = row["migration"]?.stringValue,
+                  let batch = row["batch"]?.intValue,
+                  targetBatches.contains(batch)
+            else { continue }
+            let full = (directory as NSString).appendingPathComponent(file)
+            if let sql = try? String(contentsOfFile: full, encoding: .utf8) {
+                let (_, downSql) = splitUpDown(sql)
+                try Db.transaction(connection: name) {
+                    for stmt in splitStatements(downSql) {
+                        try Db.execute(stmt, connection: name)
+                    }
+                    try Db.execute("DELETE FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name)
+                }
+            } else {
+                try Db.execute("DELETE FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name)
+            }
+            rolledBack.append(file)
+        }
+        return rolledBack
+    }
+
+    private static func listMigrationFiles(in directory: String) -> [String] {
+        guard let items = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return [] }
+        return items.filter { name in
+            !name.contains("/") && !name.contains("\\") && !name.contains("..") && name.hasSuffix(".sql")
+        }.sorted()
+    }
+
+    private static func splitUpDown(_ sql: String) -> (up: String, down: String) {
+        if let range = sql.range(of: "-- down", options: [.caseInsensitive]) {
+            return (String(sql[..<range.lowerBound]), String(sql[range.upperBound...]))
+        }
+        return (sql, "")
+    }
+
+    private static func splitStatements(_ sql: String) -> [String] {
+        sql.split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("--") }
+    }
+}

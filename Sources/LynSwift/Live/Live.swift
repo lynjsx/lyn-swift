@@ -1,0 +1,446 @@
+import Foundation
+
+public struct LiveEvent: Sendable {
+    public let id: Int64
+    public let channel: String
+    public let event: String
+    public let payload: LynValue
+    public let createdAt: Int64
+
+    public func toLynValue() -> LynValue {
+        .object([
+            ("id", .int(id)),
+            ("channel", .string(channel)),
+            ("event", .string(event)),
+            ("payload", payload),
+            ("createdAt", .int(createdAt))
+        ])
+    }
+}
+
+public protocol LiveTransportProtocol: Sendable {
+    func publish(channel: String, event: String, payload: LynValue) -> LiveEvent
+    func since(channels: [String], after: Int64, limit: Int) -> (cursor: Int64, events: [LiveEvent])
+    func currentCursor() -> Int64
+    func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?)
+}
+
+/// Default SQL/Memory Live transport (`_lyn_live_events` when DB is connected, else in-memory ring).
+public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Sendable {
+    private struct MemState {
+        var seq: Int64 = 0
+        var events: [LiveEvent] = []
+    }
+    private let mem = Locked(MemState())
+
+    public init() {}
+
+    public func ensureTable() {
+        guard Db.isConnected() else { return }
+        _ = try? Db.execute("""
+            CREATE TABLE IF NOT EXISTS _lyn_live_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel VARCHAR(191) NOT NULL,
+                event VARCHAR(120) NOT NULL,
+                payload TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """)
+    }
+
+    public func publish(channel: String, event: String, payload: LynValue) -> LiveEvent {
+        let now = Int64(Date().timeIntervalSince1970)
+        if Db.isConnected() {
+            ensureTable()
+            if let rawId = try? Db.table("_lyn_live_events").insert([
+                "channel": .string(channel),
+                "event": .string(event),
+                "payload": .string(payload.toJSONString()),
+                "created_at": .int(now)
+            ]) {
+                return LiveEvent(id: Int64(rawId), channel: channel, event: event, payload: payload, createdAt: now)
+            }
+        }
+        return mem.withLock { st in
+            st.seq += 1
+            let ev = LiveEvent(id: st.seq, channel: channel, event: event, payload: payload, createdAt: now)
+            st.events.append(ev)
+            if st.events.count > 2000 { st.events.removeFirst(st.events.count - 2000) }
+            return ev
+        }
+    }
+
+    public func since(channels: [String], after: Int64, limit: Int = 100) -> (cursor: Int64, events: [LiveEvent]) {
+        let chSet = Set(channels)
+        if Db.isConnected() {
+            ensureTable()
+            let cur = currentCursor()
+            guard !channels.isEmpty else { return (cur, []) }
+            let rows = (try? Db.table("_lyn_live_events")
+                .whereIn("channel", channels.map { .string($0) })
+                .where("id", ">", .int(after))
+                .orderBy("id", "ASC")
+                .limit(limit)
+                .get()) ?? []
+            let evs = rows.compactMap { row -> LiveEvent? in
+                guard let id = row["id"]?.int64Value, let ch = row["channel"]?.stringValue, let ev = row["event"]?.stringValue else { return nil }
+                let payload = row["payload"]?.stringValue.flatMap { try? LynValue.parseJSON($0) } ?? .null
+                return LiveEvent(id: id, channel: ch, event: ev, payload: payload, createdAt: row["created_at"]?.int64Value ?? 0)
+            }
+            return (max(cur, evs.last?.id ?? after), evs)
+        }
+        return mem.withLock { st in
+            let evs = st.events.filter { $0.id > after && chSet.contains($0.channel) }.prefix(limit)
+            return (st.seq, Array(evs))
+        }
+    }
+
+    public func currentCursor() -> Int64 {
+        if Db.isConnected() {
+            ensureTable()
+            if let rows = try? Db.select("SELECT COALESCE(MAX(id), 0) AS c FROM _lyn_live_events"),
+               let c = rows.first?["c"]?.int64Value {
+                return c
+            }
+        }
+        return mem.withLock { $0.seq }
+    }
+
+    public func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?) {
+        (nil, nil, nil)
+    }
+}
+
+/// Scale-out Redis RESP2 Live transport (ZSET + PubSub + optional signed Hub token).
+public final class RedisLiveTransport: LiveTransportProtocol, @unchecked Sendable {
+    public let client: RedisResp2Client
+    public let prefix: String
+    public let hubUrl: String?
+    public let hubSecret: String?
+
+    public init(host: String = "127.0.0.1", port: UInt16 = 6379, password: String? = nil, prefix: String = "lyn:live", hubUrl: String? = nil, hubSecret: String? = nil) {
+        self.client = RedisResp2Client(host: host, port: port, password: password)
+        self.prefix = prefix
+        self.hubUrl = hubUrl
+        self.hubSecret = hubSecret
+    }
+
+    public func publish(channel: String, event: String, payload: LynValue) -> LiveEvent {
+        let now = Int64(Date().timeIntervalSince1970)
+        let id = (try? client.command(["INCR", "\(prefix):seq"]).int64Value) ?? now
+        let ev = LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: now)
+        let json = ev.toLynValue().toJSONString()
+        _ = try? client.command(["ZADD", "\(prefix):ch:\(channel)", String(id), json])
+        _ = try? client.command(["ZREMRANGEBYRANK", "\(prefix):ch:\(channel)", "0", "-501"])
+        _ = try? client.command(["EXPIRE", "\(prefix):ch:\(channel)", "3600"])
+        _ = try? client.command(["PUBLISH", "\(prefix):pubsub:\(channel)", json])
+        return ev
+    }
+
+    public func since(channels: [String], after: Int64, limit: Int = 100) -> (cursor: Int64, events: [LiveEvent]) {
+        var collected: [LiveEvent] = []
+        for ch in channels {
+            if let arr = try? client.command(["ZRANGEBYSCORE", "\(prefix):ch:\(ch)", "(\(after)", "+inf", "LIMIT", "0", String(limit)]).arrayValue {
+                for item in arr {
+                    if let s = item.stringValue, let parsed = try? LynValue.parseJSON(s),
+                       let id = parsed["id"]?.int64Value, let evName = parsed["event"]?.stringValue {
+                        collected.append(LiveEvent(id: id, channel: ch, event: evName, payload: parsed["payload"] ?? .null, createdAt: parsed["createdAt"]?.int64Value ?? 0))
+                    }
+                }
+            }
+        }
+        collected.sort { $0.id < $1.id }
+        return (max(currentCursor(), collected.last?.id ?? after), Array(collected.prefix(limit)))
+    }
+
+    public func currentCursor() -> Int64 {
+        (try? client.command(["GET", "\(prefix):seq"]).stringValue).flatMap(Int64.init) ?? 0
+    }
+
+    public func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?) {
+        guard let url = hubUrl, let secret = hubSecret else { return (nil, nil, nil) }
+        let exp = Int64(Date().timeIntervalSince1970) + 300
+        let payload = LynValue.object([("channels", .array(channels.map { .string($0) })), ("exp", .int(exp))])
+        let b64 = LynCrypto.base64URLEncode(payload.toJSONData())
+        let sig = LynCrypto.hmacSHA256Base64URL(b64, key: secret)
+        return (url, "\(b64).\(sig)", nil)
+    }
+}
+
+/// Scale-out Mercure Hub Live transport (HS256 publisher/subscriber JWTs via hardened `Outbound`, H-31).
+public final class MercureLiveTransport: LiveTransportProtocol, @unchecked Sendable {
+    public let hubUrl: String
+    public let publisherKey: String
+    public let subscriberKey: String
+    public let topicPrefix: String
+    private let cursorSeq = Locked<Int64>(0)
+
+    public init(hubUrl: String, publisherKey: String, subscriberKey: String? = nil, topicPrefix: String = "https://lyn.local/live/") {
+        self.hubUrl = hubUrl
+        self.publisherKey = publisherKey
+        self.subscriberKey = subscriberKey ?? publisherKey
+        self.topicPrefix = topicPrefix
+    }
+
+    public func publish(channel: String, event: String, payload: LynValue) -> LiveEvent {
+        let now = Int64(Date().timeIntervalSince1970)
+        let id = cursorSeq.withLock { c -> Int64 in c = max(c + 1, Int64(Date().timeIntervalSince1970 * 1000)); return c }
+        let ev = LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: now)
+        let topic = topicPrefix + channel
+        let jwt = signHs256Jwt(claims: ["mercure": .object(["publish": .array([.string(topic)])]), "exp": .int(now + 60)], secret: publisherKey)
+        let body = "topic=\(topic)&data=\(ev.toLynValue().toJSONString())&id=\(id)-\(LynCrypto.randomHex(4))&private=on"
+        _ = try? Outbound.request(
+            method: "POST",
+            url: hubUrl,
+            headers: ["Authorization": "Bearer \(jwt)", "Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(body.utf8),
+            timeout: 10
+        )
+        return ev
+    }
+
+    public func since(channels: [String], after: Int64, limit: Int) -> (cursor: Int64, events: [LiveEvent]) {
+        (currentCursor(), [])
+    }
+
+    public func currentCursor() -> Int64 {
+        cursorSeq.current
+    }
+
+    public func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?) {
+        let topics = channels.map { topicPrefix + $0 }
+        let exp = Int64(Date().timeIntervalSince1970) + 300
+        let jwt = signHs256Jwt(claims: ["mercure": .object(["subscribe": .array(topics.map { .string($0) })]), "exp": .int(exp)], secret: subscriberKey)
+        let topicParams = topics.map { "topic=\($0)" }.joined(separator: "&")
+        return (hubUrl, jwt, "\(hubUrl)?\(topicParams)&authorization=\(jwt)")
+    }
+
+    public func signHs256Jwt(claims: [String: LynValue], secret: String) -> String {
+        let header = LynCrypto.base64URLEncode(LynValue.object([("alg", .string("HS256")), ("typ", .string("JWT"))]).toJSONData())
+        let body = LynCrypto.base64URLEncode(LynValue.object(claims).toJSONData())
+        let sig = LynCrypto.hmacSHA256Base64URL("\(header).\(body)", key: secret)
+        return "\(header).\(body).\(sig)"
+    }
+}
+
+/// Realtime `live()` subscription hub (H-19 deny-by-default channels, auto table tracking, ETag 304, native SSE).
+public enum Live {
+    public static let path = "/_lyn/live"
+    public static let maxChannels = 32
+
+    public typealias ChannelGuard = @Sendable ([String: LynValue]?, [String: String]) -> Bool
+
+    private struct ChannelRule {
+        let pattern: String
+        let regex: NSRegularExpression
+        let paramNames: [String]
+        let guardFn: ChannelGuard
+    }
+
+    private struct State {
+        var rules: [ChannelRule] = []
+        var watchedTables: Set<String> = []
+        var transport: any LiveTransportProtocol = DefaultLiveTransport()
+        var trackingReads: Bool = false
+        var trackedChannels: [String] = []
+    }
+
+    private static let state = Locked(State())
+
+    public static func reset() {
+        state.withLock { $0 = State() }
+    }
+
+    public static func useTransport(_ transport: any LiveTransportProtocol) {
+        state.withLock { $0.transport = transport }
+    }
+
+    public static func useRedis(host: String = "127.0.0.1", port: UInt16 = 6379, password: String? = nil, prefix: String = "lyn:live", hubUrl: String? = nil, hubSecret: String? = nil) {
+        useTransport(RedisLiveTransport(host: host, port: port, password: password, prefix: prefix, hubUrl: hubUrl, hubSecret: hubSecret))
+    }
+
+    public static func useMercure(hubUrl: String, publisherKey: String, subscriberKey: String? = nil, topicPrefix: String = "https://lyn.local/live/") {
+        useTransport(MercureLiveTransport(hubUrl: hubUrl, publisherKey: publisherKey, subscriberKey: subscriberKey, topicPrefix: topicPrefix))
+    }
+
+    /// Registers an authorized channel pattern (`orders`, `orders:{id}`, `job:{id}`) — deny-by-default (H-19).
+    public static func channel(_ pattern: String, guard guardFn: @escaping ChannelGuard) {
+        var paramNames: [String] = []
+        var regexStr = "^"
+        var i = pattern.startIndex
+        while i < pattern.endIndex {
+            if pattern[i] == "{", let close = pattern[i...].firstIndex(of: "}") {
+                let pName = String(pattern[pattern.index(after: i)..<close])
+                paramNames.append(pName)
+                regexStr += "([^/:]+)"
+                i = pattern.index(after: close)
+            } else {
+                regexStr += NSRegularExpression.escapedPattern(for: String(pattern[i]))
+                i = pattern.index(after: i)
+            }
+        }
+        regexStr += "$"
+        guard let rx = try? NSRegularExpression(pattern: regexStr) else { return }
+        state.withLock { st in
+            st.rules.append(ChannelRule(pattern: pattern, regex: rx, paramNames: paramNames, guardFn: guardFn))
+            // Auto-watch base table name if simple identifier or `table:{id}`
+            let base = String(pattern.split(separator: ":").first ?? "")
+            if DbConnection.isValidIdent(base) { st.watchedTables.insert(base) }
+        }
+    }
+
+    public static func watch(_ table: String) {
+        state.withLock { _ = $0.watchedTables.insert(table) }
+    }
+
+    /// Denies by default unless a registered channel guard returns strictly `true` (H-19).
+    public static func canSubscribe(_ channel: String, user: [String: LynValue]?) -> Bool {
+        guard !channel.isEmpty, channel.count <= 191, !Response.hasControlChars(channel) else {
+            return false
+        }
+        let rules = state.withLock { $0.rules }
+        let ns = channel as NSString
+        for rule in rules {
+            if let m = rule.regex.firstMatch(in: channel, range: NSRange(location: 0, length: ns.length)) {
+                var params: [String: String] = [:]
+                for (idx, pName) in rule.paramNames.enumerated() where idx + 1 < m.numberOfRanges {
+                    params[pName] = ns.substring(with: m.range(at: idx + 1))
+                }
+                if rule.guardFn(user, params) { return true }
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public static func publish(channel: String, event: String = "change", payload: LynValue = .object([:])) -> LiveEvent {
+        state.withLock { $0.transport }.publish(channel: channel, event: event, payload: payload)
+    }
+
+    public static func currentCursor() -> Int64 {
+        state.withLock { $0.transport }.currentCursor()
+    }
+
+    /// Prunes expired realtime events older than `olderThanSeconds` from `_lyn_live_events`.
+    @discardableResult
+    public static func prune(olderThanSeconds: Int = 3600) -> Int {
+        guard Db.isConnected() else { return 0 }
+        let cutoff = Int64(Date().timeIntervalSince1970) - Int64(max(1, olderThanSeconds))
+        return (try? Db.execute("DELETE FROM _lyn_live_events WHERE created_at < ?", [.int(cutoff)])) ?? 0
+    }
+
+    /// Tracks queried DB tables & row IDs during SSR for zero-channel `live(list_orders())`.
+    public static func trackReads<T>(_ body: () throws -> T) throws -> (T, [String]) {
+        state.withLock { st in
+            st.trackingReads = true
+            st.trackedChannels = []
+        }
+        defer { state.withLock { $0.trackingReads = false } }
+        let value = try body()
+        let channels = state.withLock { Array(Set($0.trackedChannels)).sorted() }
+        return (value, channels)
+    }
+
+    public static func recordTableRead(table: String, rowId: String?) {
+        state.withLock { st in
+            guard st.trackingReads else { return }
+            if let rid = rowId, !rid.isEmpty {
+                st.trackedChannels.append("\(table):\(rid)")
+            } else {
+                st.trackedChannels.append(table)
+            }
+        }
+    }
+
+    public static func noteRead(table: String, rowIds: [String]) {
+        if rowIds.isEmpty {
+            recordTableRead(table: table, rowId: nil)
+        } else {
+            for rid in rowIds { recordTableRead(table: table, rowId: rid) }
+        }
+    }
+
+    public static func notifyTableWrite(table: String, event: String, rowId: String?, connection: DbConnection) {
+        connection.afterCommit {
+            notifyTableWrite(table: table, event: event, rowId: rowId)
+        }
+    }
+
+    public static func notifyTableWrite(table: String, event: String, rowId: String?) {
+        let watched = state.withLock { $0.watchedTables.contains(table) }
+        guard watched else { return }
+        // Never leak raw WHERE filter values in published payloads
+        _ = publish(channel: table, event: event, payload: .object(["table": .string(table), "event": .string(event)]))
+        if let rid = rowId, !rid.isEmpty {
+            _ = publish(channel: "\(table):\(rid)", event: event, payload: .object(["table": .string(table), "id": .string(rid), "event": .string(event)]))
+        }
+    }
+
+    /// Handles `GET /_lyn/live?channels=a,b&since=N[&stream=1]` with H-19 auth, ETag 304, and SSE.
+    public static func handle(_ request: Request) -> Response {
+        guard request.method == "GET" else {
+            return Response.json(["error": .string("Method not allowed")], status: 405, headers: [("Allow", "GET")])
+        }
+        let rawCh = request.query["channels"] ?? ""
+        var seen = Set<String>()
+        var channels: [String] = []
+        for part in rawCh.split(separator: ",") {
+            let c = String(part).trimmingCharacters(in: .whitespaces)
+            if !c.isEmpty && !seen.contains(c) {
+                seen.insert(c)
+                channels.append(c)
+            }
+        }
+        guard !channels.isEmpty, channels.count <= maxChannels else {
+            return Response.json(["error": .string("Provide 1..\(maxChannels) channels")], status: 400)
+        }
+
+        let user = Auth.user()
+        for ch in channels {
+            if !canSubscribe(ch, user: user) {
+                return Response.json(["error": .string("Forbidden channel '\(ch)'")], status: 403)
+            }
+        }
+
+        var since = Int64(request.query["since"] ?? "0") ?? 0
+        if since <= 0, let lastId = request.header("last-event-id"), let parsed = Int64(lastId) {
+            since = parsed
+        }
+        since = max(0, since)
+
+        let transport = state.withLock { $0.transport }
+        let (cursor, events) = transport.since(channels: channels, after: since, limit: 100)
+        let hubInfo = transport.hubConnection(for: channels)
+        let isSse = request.query["stream"] == "1" || (request.header("accept") ?? "").lowercased().contains("text/event-stream")
+
+        if isSse {
+            var sse = "retry: 1500\n"
+            if events.isEmpty {
+                sse += ": cursor \(cursor)\n\n"
+            } else {
+                for ev in events {
+                    sse += "id: \(ev.id)\ndata: \(ev.toLynValue().toJSONString())\n\n"
+                }
+            }
+            return Response.sse(sse)
+        }
+
+        let etag = "W/\"live-\(cursor)\""
+        if hubInfo.hub == nil && events.isEmpty && request.header("if-none-match") == etag {
+            return Response(status: 304, headers: [("ETag", etag), ("Cache-Control", "no-store")])
+        }
+
+        var payload = OrderedMap([
+            ("cursor", .int(cursor)),
+            ("events", .array(events.map { $0.toLynValue() }))
+        ])
+        if let h = hubInfo.hub { payload["hub"] = .string(h) }
+        if let t = hubInfo.token { payload["token"] = .string(t) }
+        if let hu = hubInfo.hubUrl { payload["hubUrl"] = .string(hu) }
+
+        return Response.json(.object(payload), status: 200, headers: [
+            ("ETag", etag),
+            ("Cache-Control", "no-store")
+        ])
+    }
+}
