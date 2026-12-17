@@ -37,8 +37,8 @@ LYN_ENV=production LYN_SERVICE=analytics ./dist/app --port 8081
 LYN_ENV=production LYN_SPLIT_SERVICES='{"analytics":["http://127.0.0.1:8081/_lyn/rpc"]}' ./dist/app --port 8080
 ```
 
-**A call fails until the service has an address**, also while developing: `Service 'analytics' has no configured replica URLs` (502). Put `LYN_SPLIT_SERVICES` and
-`INTERNAL_SERVICE_KEY` in `.env`, and start both:
+Without `LYN_SPLIT_SERVICES` the app isn't split, and runs these functions itself: so while developing, there is nothing to do. Once it names a service, calls to a service that it doesn't name fail:
+`Service 'analytics' has no configured replica URLs` (502). To try the split on your machine, put `LYN_SPLIT_SERVICES` and `INTERNAL_SERVICE_KEY` in `.env`, and start both:
 
 ```bash
 lyns serve                                                          # the app, on 8080

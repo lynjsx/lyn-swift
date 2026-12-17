@@ -108,6 +108,6 @@ While developing the program is `.lyn-cache/app/.build/debug/App`. See [Jobs and
 | Command | |
 | --- | --- |
 | `lyns version` | |
-| `lyns lsp` | The [language server](editors.md#the-language-server) |
+| `lyns lsp` | The [language server](editors.md) |
 | `lyns cache` | Compiles the `.lyns` files to `.lyn-cache/generated/`, for a look. Nothing uses them |
 | `lyns hmr` | Prints a line about hot reloading |

@@ -1,7 +1,15 @@
 # Editors
 
-`.lyns` files are Swift with markup, so an editor that colors them as Swift is most of the way there. Errors come from `lyns check`, which is quick enough to run on every save, and from
-the terminal of `lyns serve`.
+`.lyns` files are Swift with markup, so colors come from Swift. Errors, completion and the rest come from Lyn's language server, `lyns lsp`, which any editor with a language client can start. The examples assume that `lyns` is
+on your `PATH`.
+
+| The language server does | |
+| --- | --- |
+| Errors | What `lyns check` finds, as you type. The Swift compiler's own errors only show in a build |
+| Completion | HTML elements and components after `<`, guards after `@`, `Page.` and its calls, events, Lyn's functions, and what Swift has in the browser |
+| Hover | Lyn's functions, and the components and functions of your app |
+| Go to definition | Components and functions, also in other files |
+| Outline | The components and functions of a file |
 
 ## VS Code
 
@@ -15,7 +23,7 @@ In the app's `.vscode/settings.json`:
 
 The Swift extension then also looks at these files, and reports the markup as mistakes. To have the colors without that, turn the extension off for this folder: VS Code colors Swift by itself.
 
-This task in `.vscode/tasks.json` puts the errors of `lyns check` in the Problems panel and at their lines:
+There is no extension for Lyn Swift yet. One for any language server can start it: command `lyns`, argument `lsp`. Or use this task in `.vscode/tasks.json`, which puts the errors of `lyns check` in the Problems panel and at their lines:
 
 ```json
 {
@@ -41,19 +49,20 @@ Run it with Cmd+Shift+B.
 
 ## Neovim
 
-Version 0.11 or newer, in `init.lua`. Colors are Swift's, and `:make` fills the quickfix list with the errors:
+Version 0.11 or newer, in `init.lua`. Colors are Swift's, if you have its parser (`:TSInstall swift`):
 
 ```lua
 vim.filetype.add({ extension = { lyns = "lyns" } })
 vim.treesitter.language.register("swift", "lyns")
+
+vim.lsp.config("lyns", { cmd = { "lyns", "lsp" }, filetypes = { "lyns" }, root_markers = { "lyn.json" } })
+vim.lsp.enable("lyns")
 
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "lyns",
   callback = function(ev)
     pcall(vim.treesitter.start, ev.buf, "swift")
     vim.bo[ev.buf].commentstring = "// %s"
-    vim.bo[ev.buf].makeprg = "lyns check"
-    vim.bo[ev.buf].errorformat = "%f:%l:%c: %m"
   end,
 })
 ```
@@ -63,6 +72,10 @@ vim.api.nvim_create_autocmd("FileType", {
 In `~/.config/helix/languages.toml`:
 
 ```toml
+[language-server.lyns]
+command = "lyns"
+args = ["lsp"]
+
 [[language]]
 name = "lyns"
 scope = "source.lyns"
@@ -70,6 +83,8 @@ grammar = "swift"
 file-types = ["lyns"]
 comment-token = "//"
 indent = { tab-width = 4, unit = "    " }
+roots = ["lyn.json"]
+language-servers = ["lyns"]
 ```
 
 For colors, put a file `~/.config/helix/runtime/queries/lyns/highlights.scm` with the line `; inherits: swift`.
@@ -79,11 +94,14 @@ For colors, put a file `~/.config/helix/runtime/queries/lyns/highlights.scm` wit
 Xcode opens `.lyns` files as plain text. Choose Editor > Syntax Coloring > Swift for an open file. The plain `.swift` files in `app/` have no project of their own, so Xcode colors them but doesn't
 complete names of Lyn.
 
-## The language server
+## Is the language server running?
 
-`lyns lsp` speaks the Language Server Protocol over standard input and output: errors as you type, completion, hover, go to definition and an outline.
-
-**In 0.1.0 it stops answering after the first messages.** An editor gets the errors of the first file you open, and nothing after that. Until that is fixed, use `lyns check` as above.
+```bash
+printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lyns lsp
+# Content-Length: 353
+#
+# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-swift-lsp","version":"0.1.0"}}}
+```
 
 ## Checks elsewhere
 

@@ -178,4 +178,21 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual([all["orders.view"]?.label, all["orders.view"]?.category, all["orders.view"]?.description], ["See orders", "Shop", "The list"])
         XCTAssertEqual([all["orders.delete"]?.label, all["orders.delete"]?.category], ["Orders Delete", "Orders"])
     }
+
+    /// The server reads one message after another from its input, as they arrive.
+    func testTheLanguageServerReadsEveryMessage() throws {
+        func frame(_ s: String) -> Data { Data("Content-Length: \(s.utf8.count)\r\n\r\n\(s)".utf8) }
+        let messages = (0..<20).map { "{\"id\":\($0),\"text\":\"\(String(repeating: "€x", count: $0 * 7))\"}" }
+        var buffer = Data(), got: [String] = []
+        let all = messages.reduce(Data()) { $0 + frame($1) }
+        for at in stride(from: 0, to: all.count, by: 37) {
+            buffer.append(all[at..<min(at + 37, all.count)])
+            while let (payload, consumed) = LspServer.extractFrame(from: buffer) {
+                got.append(String(decoding: payload, as: UTF8.self))
+                buffer.removeFirst(consumed)
+            }
+        }
+        XCTAssertEqual(got, messages)
+        XCTAssertNil(LspServer.extractFrame(from: Data("Content-Length: 9223372036854775807\r\n\r\nx".utf8)))
+    }
 }

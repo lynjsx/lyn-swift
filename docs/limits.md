@@ -94,13 +94,8 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 - `queue:work` ends when there is nothing to do, and `schedule:work` runs once: something has to start them again.
 - SMTP without encryption: [Mail](mail.md#where-mail-goes).
 
-## Microservices
-
-- A function with `@Service` fails until its service has an address, also while developing: [Microservices](microservices.md).
-
 ## Tools
 
-- `lyns lsp` stops answering after the first messages (**bug**): [Editors](editors.md#the-language-server).
 - Parts of Studio's pages are empty (**bug**): [Studio](studio.md#what-doesnt-work-in-010).
 - The ready-made `DataTable`, `VirtualList`, `CrudPanel` and `Pagination` are frames without rows: [UI Components](ui-components.md).
 - `lyns list` shows no endpoints (**bug**), and `make:model` ignores a folder (**bug**): [Command Line](cli.md).
