@@ -497,6 +497,8 @@ final class ServerFixTests: ServerTestCase {
 
     /// A mistake in lyn.json says where it is, rather than that the app runs without its bootstrap file.
     func testAMistakeInLynJsonHasItsLine() throws {
+        let here = FileManager.default.currentDirectoryPath // (the app goes to its own folder)
+        defer { _ = FileManager.default.changeCurrentDirectoryPath(here) }
         func problem(_ json: String) throws -> String? {
             let dir = try folder(["lyn.json": json, "ui/pages/index.lyns": "func Index() -> LynNode { return (<p>Hi</p>) }"])
             let project = LynProject(rootDir: dir), root = project.rootDir + "/"
