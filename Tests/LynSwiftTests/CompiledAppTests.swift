@@ -14,8 +14,9 @@ final class CompiledAppTests: XCTestCase {
     final class Running: @unchecked Sendable {
         let dir: String
         let origin: String
-        let process: Process
-        init(_ dir: String, _ origin: String, _ p: Process) { self.dir = dir; self.origin = origin; process = p }
+        let app: RunningApp
+        var process: Process { app.process }
+        init(_ dir: String, _ app: RunningApp) { self.dir = dir; origin = app.origin; self.app = app }
     }
     nonisolated(unsafe) static var app: Result<Running, Error>?
 
@@ -31,25 +32,8 @@ final class CompiledAppTests: XCTestCase {
 
     private static func start() throws -> Running {
         let dir = try write(TestPages.files)
-        let exe = try AppBuilder(project: LynProject(rootDir: dir)).build()
-        // A free port: bound once here, then the app's
-        let probe = HttpServer(host: "127.0.0.1", port: 0, publicDir: nil) { _ in Response.noContent() }
-        try probe.start(blocking: false)
-        let port = probe.boundPort
-        probe.stop()
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = ["--dir", dir, "--port", "\(port)", "--admin"]
-        p.standardOutput = FileHandle.nullDevice
-        p.environment = ProcessInfo.processInfo.environment.merging(["LYN_ENV": "development", "ADMIN_PASSWORD": "sesame"]) { $1 }
-        try p.run()
-        let origin = "http://127.0.0.1:\(port)"
-        for _ in 0..<100 {
-            if (try? Data(contentsOf: URL(string: origin + "/api/health")!)) != nil { return Running(dir, origin, p) }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        p.terminate()
-        throw LynFrameworkError("The app didn't start")
+        let app = try RunningApp(dir, ["--admin"], ["ADMIN_PASSWORD": "sesame"])
+        return Running(dir, app)
     }
 
     private func app() throws -> Running {
@@ -170,6 +154,8 @@ final class CompiledAppTests: XCTestCase {
         XCTAssertEqual(try invoke(ann, "wipeShop").status, 401)
         XCTAssertTrue(try invoke(admin, "wipeShop").body.contains("\"result\":\"wiped\""))
         XCTAssertEqual(try invoke(admin, "uncalled").status, 404)
+        XCTAssertEqual(try request("/api/g/auth", "GET", nil, ann).status, 200)
+        XCTAssertEqual(try request("/api/g/auth", "GET", nil, admin).status, 401, "who signed in at the console is nobody in the app")
     }
 
     /// The cookie of who signs in to the app, with a permission.
@@ -218,12 +204,45 @@ final class CompiledAppTests: XCTestCase {
         // The app's own build folder, which has the framework compiled already
         let cache = (dir as NSString).appendingPathComponent(".lyn-cache/app")
         try FileManager.default.createDirectory(atPath: cache, withIntermediateDirectories: true)
-        XCTAssertThrowsError(try AppBuilder(project: LynProject(rootDir: dir)).build()) { e in
+        XCTAssertThrowsError(try RunningApp.build(dir)) { e in
             let errors = (e as? AppBuilder.Failure)?.errors ?? []
             XCTAssertEqual(errors.map(\.line), [5, 9], e.localizedDescription)
             XCTAssertTrue(errors.allSatisfy { $0.file.hasSuffix("ui/pages/index.lyns") })
             XCTAssertTrue(errors.last?.message.contains("cannot find 'missing' in scope") ?? false)
         }
+    }
+
+    // MARK: The app's own jobs
+
+    /// Runs the app's program with a command, and gives what it printed.
+    private func command(_ args: [String]) throws -> (status: Int32, out: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: try app().process.executableURL!.path)
+        p.arguments = args + ["--dir", try app().dir]
+        let out = Pipe()
+        p.standardOutput = out
+        try p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    func testMigrationsJobsAndScheduledTasksOfTheApp() throws {
+        XCTAssertTrue(try command(["migrate:status"]).out.contains("[pending] 001_notes"))
+        XCTAssertTrue(try command(["migrate"]).out.contains("Ran 1 migration(s)"))
+        XCTAssertEqual(try command(["migrate"]).out, "Nothing to migrate.\n")
+        XCTAssertEqual(try request("/api/notes", "POST", "{\"text\":\"one\"}").status, 200)
+        XCTAssertEqual(try request("/api/notes", "POST", "{\"text\":\"two\"}").status, 200)
+        XCTAssertEqual(try request("/api/notes").body, "[]", "a worker runs them, not the request")
+        XCTAssertTrue(try command(["queue:status"]).out.contains("\"pending\": 2"))
+        XCTAssertTrue(try command(["queue:work", "--max-jobs", "1"]).out.contains("Processed 1 job(s)"))
+        XCTAssertEqual(try request("/api/notes").body, "[\"HEARD ONE\"]")
+        XCTAssertTrue(try command(["schedule:list"]).out.contains("* * * * *  tick"))
+        XCTAssertTrue(try command(["schedule:run"]).out.contains("[ran] tick"))
+        // As `lyns queue:work` does: the app is built, and the command runs in it
+        XCTAssertEqual(CliApplication.run(args: ["lyns", "queue:work", try app().dir, "--queue", "low,default", "--stop-when-empty"]), 0)
+        XCTAssertEqual(try request("/api/notes").body, "[\"HEARD ONE\",\"HEARD TICK\",\"HEARD TWO\"]")
+        XCTAssertTrue(try command(["migrate:rollback"]).out.contains("Rolled back 1"))
     }
 
     // MARK: An `if` follows state

@@ -1,0 +1,122 @@
+import LynSwift
+
+@Route("/")
+func Dashboard() -> LynNode {
+    let me = try viewer()
+    let people = demoMembers()
+    var data = live(loadDashboard())
+    var flash = state("")
+    var problem = state("")
+    Page.title("Dashboard — BayaniCoop")
+
+    func answer(request: Int, decision: String) {
+        do {
+            _ = try loansCoMakerDecision(request, decision, "From the dashboard")
+            data = try loadDashboard()
+            problem = ""
+            flash = decision == "accept" ? "Accepted co-maker request" : "Declined co-maker request"
+        } catch {
+            flash = ""
+            problem = error.localizedDescription
+        }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            <div class="grid grid-4">
+                <Stat label="Share Capital (CBU)" value={"₱" + formatNumber(data.me.shareCapital, 2)} note="Required collateral for loans" />
+                <Stat label="Regular Savings" value={"₱" + formatNumber(data.me.regularSavings, 2)} note="Available for Coop Mart & repayments" />
+                <Stat label="Time Deposit" value={"₱" + formatNumber(data.me.timeDeposit, 2)} note={"Reward Points: \(data.me.rewardPoints)"} />
+                <Stat label="Active Loan Balance" value={"₱" + formatNumber(data.loanBalance, 2)} note={"\(data.activeLoans) active loan(s)"} />
+            </div>
+
+            <div class="card" style="margin-top:16px">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Demo Persona Switcher</h2>
+                        <div class="card-sub">Switch instantly between Member, Loan Officer, Store Clerk, Treasurer, and Board Chair</div>
+                    </div>
+                </div>
+                <div class="demo-grid">
+                    {people.map { p in
+                        <button
+                            key={p.email}
+                            type="button"
+                            class="demo-btn"
+                            style={p.email == me.email ? "border-color:var(--primary)" : ""}
+                            onClick={() => navigate(try switchDemo(p.email), reload: true)}
+                        >
+                            <span class="demo-name">{p.name}</span><span class="demo-role">{p.role}</span>
+                        </button>
+                    }}
+                </div>
+            </div>
+
+            {!data.requests.isEmpty ? (
+                <div class="card" style="margin-top:16px">
+                    <div class="card-header"><h2 class="card-title">Pending Co-Maker Requests ({data.requests.count})</h2></div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Loan</th><th>Borrower</th><th class="num">Guaranteed</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.requests.map { r in
+                                    <tr key={r.id}>
+                                        <td class="mono">{r.loanNumber}</td>
+                                        <td>{r.borrowerName}</td>
+                                        <td class="num">₱{formatNumber(r.guaranteedAmount, 2)}</td>
+                                        <td class="row-actions">
+                                            <button type="button" class="btn btn-primary btn-sm" onClick={() => answer(r.id, "accept")}>Accept</button>
+                                            <button type="button" class="btn btn-danger btn-sm" onClick={() => answer(r.id, "decline")}>Decline</button>
+                                        </td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            ) : nil}
+
+            <div class="grid grid-2" style="margin-top:16px">
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title">Recent Account Transactions</h2><a class="btn btn-sm" href="/balances">Full Ledger →</a></div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Ref</th><th>Type</th><th class="num">Amount</th><th class="num">Balance</th></tr></thead>
+                            <tbody>
+                                {data.txns.map { t in
+                                    <tr key={t.id}><td class="mono">{t.reference}</td><td>{t.txnType}</td><td class="num">₱{formatNumber(t.amount, 2)}</td><td class="num">₱{formatNumber(t.balanceAfter, 2)}</td></tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h2 class="card-title">Open Board Resolutions ({data.resolutions.count})</h2><a class="btn btn-sm" href="/board">Board →</a></div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Code</th><th>Title</th><th>Votes</th></tr></thead>
+                            <tbody>
+                                {data.resolutions.map { r in <tr key={r.id}><td class="mono">{r.code}</td><td>{r.title}</td><td>{r.votes.count} vote(s)</td></tr> }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card" style="margin-top:16px">
+                <div class="card-header"><h2 class="card-title">Cooperative Activity Feed</h2></div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+                        <tbody>
+                            {data.activity.map { a in
+                                <tr key={a.id}><td>{a.actorName}</td><td><span class="badge badge-info">{a.action}</span></td><td class="mono">{a.target}</td><td>{a.note}</td></tr>
+                            }}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    )
+}

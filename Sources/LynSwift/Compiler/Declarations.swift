@@ -137,6 +137,8 @@ struct Symbols {
     var functions: [String: FuncDecl] = [:]
     var types: [String: TypeDecl] = [:]
     var globals: [String: Type] = [:]
+    /// What the functions of the project's .swift files return
+    var swiftFunctions: [String: Type] = [:]
     /// Whether every file of the project is here: then a component nobody declares is an error
     var complete = false
 
@@ -236,21 +238,48 @@ struct FileScan {
                 let name = toks[i + 1].text
                 var type = Type.unknown
                 if toks[i + 2].text == ":" { type = .parse(Self.typeText(src, toks, i + 3).0) }
-                else if toks[i + 2].text == "=", toks[i + 3].kind != .end, toks[i + 4].newline || toks[i + 4].kind == .end {
-                    switch toks[i + 3].kind {
-                    case .int: type = .int
-                    case .double: type = .double
-                    case .string: type = .string
-                    case .ident where ["true", "false"].contains(toks[i + 3].text): type = .bool
-                    default: break
-                    }
-                }
+                else if toks[i + 2].text == "=" { type = Self.valueType(src, toks, i + 3) }
                 globals[name] = type
             }
             isPrivate = false
             if t.kind == .punct && "([{".contains(t.text), let close = match(i) { i = close + 1; gap = toks[close].range.upperBound } else { i += 1 }
         }
         if let d = directives.first { throw src.error("\(d.text.prefix { $0 != "(" }) goes in front of a function", d.offset) }
+    }
+
+    /// The type of `var x = value`, where the value at token k says it by itself: `false`, `[1, 2]`, `[String]()`, `Item(id: 1)`.
+    private static func valueType(_ src: Src, _ toks: [Tok], _ k: Int) -> Type {
+        var depth = 0
+        var j = k
+        while toks[j].kind != .end, j == k || depth > 0 || !(toks[j].newline || [";", "}", "{"].contains(toks[j].text)) {
+            if toks[j].kind == .punct { if "([{".contains(toks[j].text) { depth += 1 } else if ")]}".contains(toks[j].text) { depth -= 1 } }
+            if depth < 0 { break }
+            j += 1
+        }
+        guard j > k, let e = try? SwiftParser.expression(src, toks[k].range.lowerBound..<toks[j - 1].range.upperBound) else { return .unknown }
+        func named(_ e: Ex) -> String? { if case .id(let n) = e.k, n.first?.isUppercase == true { return n } else { return nil } }
+        func type(_ e: Ex) -> Type {
+            switch e.k {
+            case .int: return .int
+            case .double: return .double
+            case .bool: return .bool
+            case .string: return .string
+            case .paren(let x), .unary("-", let x): return type(x)
+            case .array(let xs):
+                let all = xs.map(type)
+                return all.first.map { f in all.allSatisfy { $0 == f } ? .array(f) : all.allSatisfy(\.isNumber) ? .array(.double) : .unknown } ?? .unknown
+            case .dict(let xs):
+                let all = xs.map { type($0.1) }
+                return all.first.map { f in all.allSatisfy { $0 == f } && xs.allSatisfy { type($0.0) == .string } ? .dict(.string, f) : .unknown } ?? .unknown
+            case .call(let f, _):
+                if let n = named(f) { return .parse(n) }
+                if case .array(let xs) = f.k, xs.count == 1, named(xs[0]) != nil { return .parse(src[f.r]) }
+                if case .dict(let xs) = f.k, xs.count == 1, named(xs[0].0) != nil { return .parse(src[f.r]) }
+                return .unknown
+            default: return .unknown
+            }
+        }
+        return type(e)
     }
 
     /// A type's text from token k, and the token after it.
@@ -279,7 +308,7 @@ struct FileScan {
                 if toks[next].text == "{" { continue } // computed: not in its JSON
                 out.append((toks[k + 1].text, .parse(text)))
             } else {
-                out.append((toks[k + 1].text, .unknown))
+                out.append((toks[k + 1].text, toks[k + 2].text == "=" ? valueType(src, toks, k + 3) : .unknown))
             }
         }
         return out

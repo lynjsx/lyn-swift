@@ -1,0 +1,142 @@
+import LynSwift
+
+@Auth
+@Permission("insights.view", label: "View Sprint Insights", group: "Insights", description: "Access sprint velocity charts, queue exports, and audit stream", enforce: false)
+func Insights(project: String = "SFL") -> LynNode {
+    var data = live(load_insights(project))
+    var toast = context("toast", "")
+    let proj = data.project
+    Page.title("Insights & Cron · \(proj.code) — SprintFlow")
+
+    var exported: StartedJob? = state(nil)
+    var exporting = state(false)
+
+    func runExport() {
+        exporting = true
+        do {
+            let job = try dispatch_project_export(proj.id)
+            _ = try process_kanban_jobs(3)
+            exported = job
+        } catch {
+            toast = error.localizedDescription
+        }
+        exporting = false
+    }
+
+    func runCron() {
+        do {
+            let ran = try trigger_scheduled_tasks()
+            data = try load_insights(proj.code)
+            toast = "Ran scheduled tasks: " + ran.joined(separator: ", ")
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    let total = max(1, data.totalTasks)
+
+    let jobId = exported?.jobId ?? 0
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={"background:\(proj.color)"}>{proj.code}</span>
+                        <h1>Insights, Queue Exports &amp; Cron</h1>
+                    </div>
+                    <p class="muted">Live task distribution, durable CSV exports, scheduled cron tasks &amp; audit stream</p>
+                </div>
+                <div class="head-actions">
+                    {data.projects.map { p in
+                        <a key={p.id} href={"/insights?project=" + encodeURIComponent(p.code)} class={p.code == proj.code ? "chip active" : "chip"}>{p.code}</a>
+                    }}
+                    <div permission="insights.export_csv">
+                        <button type="button" class="btn btn-primary" onClick={runExport} disabled={exporting}>{exporting ? "Exporting CSV..." : "⤓ Export Project CSV (Queue)"}</button>
+                    </div>
+                </div>
+            </header>
+
+            {jobId > 0 ? (
+                <div class="alert alert-ok row-between">
+                    <span>CSV export job <strong>#{jobId}</strong> completed!</span>
+                    <div class="row-gap">
+                        <a href={"/api/exports/\(jobId)/download"} class="btn btn-sm btn-primary" data-reload>Download CSV</a>
+                        <a href={"/jobs/\(jobId)"} class="btn btn-sm btn-ghost">Job Monitor →</a>
+                    </div>
+                </div>
+            ) : nil}
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Priority Breakdown</h2>
+                    <div class="bar-list">
+                        {["urgent", "high", "medium", "low"].map { prio in
+                            let count = data.priorities[prio] ?? 0
+                            return (
+                                <div key={prio} class="bar-row">
+                                    <div class="row-between small">
+                                        <strong>{prio.prefix(1).uppercased() + prio.dropFirst(1)}</strong>
+                                        <span>{count}</span>
+                                    </div>
+                                    <div class="progress-track">
+                                        <div class={"progress-fill prio-bg-\(prio)"} style={"width:\(count * 100 / total)%"}></div>
+                                    </div>
+                                </div>
+                            )
+                        }}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <div class="row-between">
+                        <h2>Scheduled Cron Tasks</h2>
+                        <button permission="insights.run_cron" type="button" class="btn btn-sm btn-ghost" onClick={runCron}>▶ Run Now</button>
+                    </div>
+                    <p class="small muted">Registered with <code>Schedule.call()</code> (<code>lyns schedule:list</code>, <code>lyns schedule:work</code>)</p>
+                    <div class="cron-list">
+                        {data.scheduledTasks.map { c in
+                            <div key={c.name} class="cron-row">
+                                <div class="row-between">
+                                    <strong>{c.name}</strong>
+                                    <code class="cron-expr">{c.expression}</code>
+                                </div>
+                                <div class="small muted">{c.description} · Next: {c.nextRun}</div>
+                            </div>
+                        }}
+                    </div>
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Live Activity Stream</h2>
+                    <div class="activity-list">
+                        {data.activities.map { a in
+                            <div key={a.id} class="activity-row">
+                                <div><strong>{a.actor}</strong> · {a.summary}</div>
+                                <span class="small muted">{a.at}</span>
+                            </div>
+                        }}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <h2>Recent Background Jobs</h2>
+                    {data.recentJobs.isEmpty ? (
+                        <p class="small muted">No background jobs dispatched yet. Click "Export Project CSV" above or "Auto-Balance" on Sprints.</p>
+                    ) : (
+                        <div class="activity-list">
+                            {data.recentJobs.map { j in
+                                <div key={j.job_id} class="activity-row">
+                                    <div><strong>#{j.job_id}</strong> · {j.message ?? j.status} ({j.progress}%)</div>
+                                    <a href={"/jobs/\(j.job_id)"} class="btn btn-sm btn-ghost">Inspect</a>
+                                </div>
+                            }}
+                        </div>
+                    )}
+                </section>
+            </div>
+        </div>
+    )
+}

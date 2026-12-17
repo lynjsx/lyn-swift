@@ -1,0 +1,195 @@
+import Foundation
+import LynSwift
+
+// MARK: - Approvals: staff and directors decide, members may look
+
+@Auth
+func loadApprovals() throws -> ApprovalsData {
+    _ = try activeMember()
+    let loans: [Loan] = try Store.all()
+    return try ApprovalsData(
+        applicants: Store.all(Member.self).filter { $0.status == "pending" }.map { Applicant(id: $0.id, memberCode: $0.memberCode, name: $0.name, department: $0.department, pledgedShareCapital: $0.pledgedShareCapital) },
+        staffLoans: loans.filter { ["pending_staff", "approved"].contains($0.status) }, boardLoans: loans.filter { $0.status == "pending_board" },
+        vouchers: Store.all(Voucher.self).filter { ["requested", "approved"].contains($0.status) }, awaitingCoMakers: loans.filter { $0.status == "awaiting_comakers" }.count
+    )
+}
+
+private func approves(_ decision: String) throws -> Bool {
+    guard ["approve", "reject"].contains(decision) else { throw RpcError("Approve or reject.", status: 422) }
+    return decision == "approve"
+}
+
+@Auth
+func submitMemberDecision(memberId: Int, decision: String) throws -> Bool {
+    let approved = try approves(decision)
+    try Store.change {
+        let me = try staffMember()
+        var member: Member = try Store.find(memberId)
+        guard member.status == "pending" else { throw RpcError("This application is decided already.", status: 422) }
+        member.status = approved ? "active" : "rejected"
+        (member.approvedBy, member.approvedAt) = (me.name, now())
+        if approved {
+            let pledge = member.pledgedShareCapital
+            try Store.post(&member, .shareCapital, pledge, "deposit", reference: "CBU-OPEN", note: "Opening CBU share capital")
+            try Store.treasury { $0.cashOnHand += pledge }
+        } else { try Store.save(member) }
+        try Store.audit(me, "MEMBER_\(decision.uppercased())", member.memberCode)
+    }
+    return true
+}
+
+@Auth
+func submitStaffLoanDecision(loanId: Int, decision: String) throws -> Bool {
+    let approved = try approves(decision)
+    try Store.change {
+        let me = try staffMember()
+        var loan: Loan = try Store.find(loanId)
+        guard loan.status == "pending_staff" else { throw RpcError("This loan isn't waiting for staff.", status: 422) }
+        guard loan.memberId != me.id else { throw RpcError("Somebody else must review your own loan.", status: 403) }
+        let config: LoanConfig = try Store.find(loan.configId)
+        loan.staffReviewedBy = me.name
+        if approved { loan.status = loan.principal >= config.boardApprovalAbove ? "pending_board" : "approved" } else { try Loans.reject(&loan) }
+        try Store.save(loan)
+        try Store.audit(me, "LOAN_STAFF_\(decision.uppercased())", loan.loanNumber)
+    }
+    return true
+}
+
+@Auth
+func submitBoardLoanDecision(loanId: Int, vote: String, note: String = "") throws -> Bool {
+    try Store.change {
+        let me = try director()
+        var loan: Loan = try Store.find(loanId)
+        guard loan.status == "pending_board" else { throw RpcError("This loan isn't before the board.", status: 422) }
+        let decided = try cast(vote, note, by: me, in: &loan.boardVotes)
+        if decided == "approve" { loan.status = "approved" }
+        if decided == "reject" { try Loans.reject(&loan) }
+        try Store.save(loan)
+        try Store.audit(me, "BOARD_LOAN_VOTE", loan.loanNumber, "Voted \(vote)")
+    }
+    return true
+}
+
+@Auth
+func submitDisburseLoan(loanId: Int) throws -> Bool {
+    try Store.change {
+        let me = try staffMember()
+        var loan: Loan = try Store.find(loanId)
+        try Loans.disburse(&loan, by: me)
+    }
+    return true
+}
+
+// MARK: - Board
+
+@Auth
+func loadBoard() throws -> BoardPage {
+    _ = try activeMember()
+    let treasury: Treasury = try Store.get()
+    return try BoardPage(
+        directors: Store.all(Member.self).filter { $0.isActive && $0.isDirector }.count, quorum: quorum(), resolutions: Store.all(),
+        loans: Store.all(Loan.self).filter { $0.status == "pending_board" }, cashOnHand: treasury.cashOnHand
+    )
+}
+
+@Auth
+func submitResolution(title: String, category: String, summary: String) throws -> Bool {
+    let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    try Store.change {
+        let me = try director()
+        guard (4...200).contains(name.count) else { throw RpcError("Resolution title required.", status: 422) }
+        let id = try Store.nextId(Resolution.self)
+        let code = String(format: "RES-2026-%02d", id)
+        try Store.add(Resolution(
+            id: id, code: code, title: name, category: category.isEmpty ? "Governance" : category, summary: summary, proposedBy: me.name, status: "open",
+            votes: [Vote(directorId: me.id, directorName: me.name, vote: "approve", note: "Proponent")], createdAt: now()
+        ))
+        try Store.audit(me, "BOARD_RESOLUTION_FILED", code, name)
+    }
+    return true
+}
+
+@Auth
+func submitResolutionVote(resolutionId: Int, vote: String, note: String = "") throws -> Bool {
+    try Store.change {
+        let me = try director()
+        var r: Resolution = try Store.find(resolutionId)
+        guard r.status == "open" else { throw RpcError("This resolution is decided already.", status: 422) }
+        let decided = try cast(vote, note, by: me, in: &r.votes)
+        if let decided { r.status = decided == "approve" ? "passed" : "rejected" }
+        try Store.save(r)
+        try Store.audit(me, "RESOLUTION_VOTE", r.code, "Voted \(vote)")
+    }
+    return true
+}
+
+// MARK: - Petty cash
+
+@Auth
+func loadPettyCash() throws -> PettyCashData {
+    _ = try activeMember()
+    return try PettyCashData(fund: Store.get(), vouchers: Store.all())
+}
+
+@Auth
+func submitPettyVoucher(payee: String, category: String, purpose: String, amount: Double, receiptRef: String) throws -> Bool {
+    let to = payee.trimmingCharacters(in: .whitespacesAndNewlines), sum = round2(amount)
+    try Store.change {
+        let me = try staffMember()
+        guard !to.isEmpty, sum > 0 else { throw RpcError("Payee and positive amount required.", status: 422) }
+        let id = try Store.nextId(Voucher.self)
+        let number = String(format: "PCV-2026-%03d", id + 10)
+        try Store.add(Voucher(
+            id: id, voucherNumber: number, requestedById: me.id, requestedByName: me.name, payee: to, category: category, purpose: purpose,
+            amount: sum, receiptRef: receiptRef, status: "requested", createdAt: now()
+        ))
+        try Store.audit(me, "PETTY_CASH_REQUEST", number, "\(peso(sum)) to \(to)")
+    }
+    return true
+}
+
+/// requested → approved (or rejected) → disbursed → liquidated, with the change back in the box.
+@Auth
+func submitVoucherStep(voucherId: Int, action: String, actualSpent: Double = 0, receiptRef: String = "") throws -> Bool {
+    let steps = ["approve": ("requested", "approved"), "reject": ("requested", "rejected"), "disburse": ("approved", "disbursed"), "liquidate": ("disbursed", "liquidated")]
+    guard let (from, to) = steps[action] else { throw RpcError("Approve, reject, disburse or liquidate.", status: 422) }
+    try Store.change {
+        let me = try staffMember()
+        var voucher: Voucher = try Store.find(voucherId)
+        guard voucher.status == from else { throw RpcError("This voucher is \(voucher.status).", status: 422) }
+        var box: PettyCash = try Store.get()
+        switch action {
+        case "approve": voucher.approvedBy = me.name
+        case "disburse":
+            guard box.balance >= voucher.amount else { throw RpcError("Insufficient petty cash balance.", status: 422) }
+            box.balance = round2(box.balance - voucher.amount)
+        case "liquidate":
+            let spent = actualSpent > 0 ? min(voucher.amount, round2(actualSpent)) : voucher.amount
+            box.balance = round2(box.balance + voucher.amount - spent)
+            voucher.actualSpent = spent
+            if !receiptRef.isEmpty { voucher.receiptRef = receiptRef }
+        default: break
+        }
+        voucher.status = to
+        try Store.save(voucher)
+        try Store.set(box)
+        try Store.audit(me, "PETTY_CASH_\(action.uppercased())", voucher.voucherNumber)
+    }
+    return true
+}
+
+@Auth
+func submitReplenish(amount: Double, note: String) throws -> Bool {
+    let sum = round2(amount)
+    try Store.change {
+        let me = try staffMember()
+        var box: PettyCash = try Store.get()
+        guard sum > 0, box.balance + sum <= box.fundLimit else { throw RpcError("Amount exceeds petty cash fund limit (max \(peso(box.fundLimit - box.balance))).", status: 422) }
+        box.balance = round2(box.balance + sum)
+        try Store.set(box)
+        try Store.add(Replenishment(id: Store.nextId(Replenishment.self), amount: sum, byName: me.name, note: note, createdAt: now()))
+        try Store.treasury { $0.cashOnHand -= sum }
+        try Store.audit(me, "PETTY_CASH_REPLENISH", "FUND", peso(sum))
+    }
+    return true
+}

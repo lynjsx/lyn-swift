@@ -1,0 +1,132 @@
+import LynSwift
+
+@Route("/raffles")
+func Raffles() -> LynNode {
+    let me = try viewer()
+    var data = live(loadRaffles())
+    var flash = state("")
+    var problem = state("")
+    var selected = state(data.raffles.first?.id ?? 0)
+    var spinning = state(false)
+    var member = state(data.members.first?.id ?? 0)
+    var count = state("1")
+    var title = state("")
+    var drawDate = state("2026-12-31")
+    var prizes = state("Grand Prize: ₱10,000 Cash")
+    Page.title("Raffle Draws — BayaniCoop")
+
+    let raffle = data.raffles.first { $0.id == selected }
+    let isOpen = raffle?.status == "open"
+    let drum = raffle?.tickets ?? []
+
+    func done(message: String) {
+        data = try loadRaffles()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func draw(prize: Int) {
+        spinning = true
+        do {
+            _ = try submitRaffleDraw(selected, prize)
+            done("Winner drawn!")
+        } catch { failed(error.localizedDescription) }
+        spinning = false
+    }
+
+    func issueBulk() {
+        do {
+            _ = try submitRaffleBulkTickets(selected, 10000)
+            done("Issued bulk savings tickets!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func issue(e: Event) {
+        e.preventDefault()
+        do {
+            _ = try submitRaffleTickets(selected, member, Int(count) ?? 1, "Member bonus")
+            done("Tickets issued!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func create(e: Event) {
+        e.preventDefault()
+        do {
+            _ = try submitNewRaffleCampaign(title, "", drawDate, prizes)
+            title = ""
+            done("Created raffle campaign!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            <div class="tabs">
+                {data.raffles.map { r in <button key={r.id} type="button" class={r.id == selected ? "tab-btn active" : "tab-btn"} onClick={() => selected = r.id}>{r.title} ({r.status})</button> }}
+            </div>
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">{raffle?.title ?? "No raffles yet"}</h2>
+                        <div class="card-sub">Draw Date: {raffle?.drawDate ?? "—"} · {drum.count} tickets in drum</div>
+                    </div>
+                    <StatusBadge status={raffle?.status ?? "none"} />
+                </div>
+                {spinning ? <div class="alert alert-info">🎰 Spinning ticket drum...</div> : nil}
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Tier</th><th>Prize</th><th>Winner</th><th>Ticket</th><th>Draw</th></tr></thead>
+                        <tbody>
+                            {(raffle?.prizes ?? []).enumerated().map { i, p in
+                                <tr key={i}>
+                                    <td><strong>{p.tier}</strong></td><td>{p.name}</td><td>{p.winnerName ?? "—"}</td><td class="mono">{p.winningTicket ?? "—"}</td>
+                                    <td>{p.winnerId != nil ? <span class="badge badge-success">Drawn</span> : me.isStaff ? <button type="button" class="btn btn-accent btn-sm" disabled={spinning} onClick={() => draw(i)}>Draw Winner</button> : <span>Pending</span>}</td>
+                                </tr>
+                            }}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {me.isStaff ? (
+                <div class="grid grid-2" style="margin-top:16px">
+                    <div class="card">
+                        <h2 class="card-title">Issue Tickets</h2>
+                        <div class="row-actions" style="margin:10px 0"><button type="button" class="btn btn-accent btn-sm" disabled={!isOpen} onClick={issueBulk}>Bulk Issue (1 per ₱10,000)</button></div>
+                        <form class="form-grid issue" onSubmit={issue}>
+                            <label class="field">
+                                <span>Member</span>
+                                <select value={member} onChange={(e) => member = Int(e.target.value) ?? 0}>{data.members.map { m in <option key={m.id} value={m.id}>{m.name}</option> }}</select>
+                            </label>
+                            <label class="field"><span>Count</span><input name="count" type="number" min="1" max="20" value={count} onInput={(e) => count = e.target.value} /></label>
+                            <div class="field full"><button type="submit" class="btn btn-primary btn-sm" disabled={!isOpen}>Issue Manual Ticket(s)</button></div>
+                        </form>
+                    </div>
+                    <div class="card">
+                        <h2 class="card-title">Create New Raffle Campaign</h2>
+                        <form class="form-grid create" style="margin-top:10px" onSubmit={create}>
+                            <label class="field"><span>Title</span><input name="title" value={title} onInput={(e) => title = e.target.value} required /></label>
+                            <label class="field"><span>Draw Date</span><input type="date" value={drawDate} onInput={(e) => drawDate = e.target.value} /></label>
+                            <label class="field full"><span>Prizes (one per line: Tier: Name)</span><textarea rows="2" value={prizes} onInput={(e) => prizes = e.target.value}></textarea></label>
+                            <div class="field full"><button type="submit" class="btn btn-primary btn-sm">Create Campaign</button></div>
+                        </form>
+                    </div>
+                </div>
+            ) : nil}
+
+            <div class="card" style="margin-top:16px">
+                <h2 class="card-title">Ticket Drum ({drum.count})</h2>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Ticket Code</th><th>Member</th><th>Source</th></tr></thead>
+                        <tbody>{drum.map { t in <tr key={t.id}><td class="mono">{t.code}</td><td>{t.memberName}</td><td>{t.reason}</td></tr> }}</tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    )
+}

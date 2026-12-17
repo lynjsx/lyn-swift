@@ -3,7 +3,7 @@
 Write a web app in Swift: pages, the parts that react in the browser, and server functions, together in `.lyns` files. The server runs your Swift and sends finished HTML. Event handlers, and what depends on state,
 are translated to JavaScript, and a handler that calls a server function makes the HTTP request for you. `lyns build` makes one program of it all.
 
-Lyn Swift needs macOS 14 and Swift 6.0 or newer, and has no package dependencies. Node.js isn't needed.
+Lyn Swift needs macOS 14 and Swift 6 (Xcode 16) or newer, and has no package dependencies. It doesn't build on Linux yet. Node.js isn't needed, except for its own tests.
 
 **Version 0.1.0 is a preview.** Some parts don't work yet. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app online.
 
@@ -90,6 +90,17 @@ LYN_ENV=production ./dist/app --port 8080
 
 The first build takes some seconds, later ones one to three. Go on with [Getting Started](docs/getting-started.md).
 
+## Example apps
+
+Four example apps show it at work. They are apps like yours, compiled when you serve them (the first start takes a minute or two):
+
+| App | Command | Highlights |
+| --- | --- | --- |
+| **Tea shop** (`examples/site`) | `lyns serve examples/site` | Pages with typed parameters, a cart in shared `context()`, an About page with no JavaScript |
+| **SprintFlow** (`examples/kanban`) | `lyns serve examples/kanban` | Drag-and-drop board, uploads with progress, jobs, schedules, mail, roles, 13 admin panels |
+| **ShiftGrid** (`examples/roster`) | `lyns serve examples/roster` | A shift roster with its rules, open shifts, swaps and time off, payroll export |
+| **BayaniCoop** (`examples/coop`) | `lyns serve examples/coop` | A savings and loans cooperative: accounts, approvals by role, store, raffles, REST and CSV |
+
 ## What is in it
 
 | Part | |
@@ -115,7 +126,7 @@ The first build takes some seconds, later ones one to three. Go on with [Getting
 | Live and background | [Live Updates](docs/live.md) · [Jobs and Schedules](docs/queue-and-schedule.md) · [Microservices](docs/microservices.md) |
 | Working with it | [Hot Reloading](docs/hot-reloading.md) · [Lyn Studio](docs/studio.md) · [Editors](docs/editors.md) · [Testing](docs/testing.md) · [Building and Deploying](docs/building-and-deploying.md) · [Limits](docs/limits.md) |
 
-For AI assistants there is [llms.txt](llms.txt). Larger apps are in [examples/](examples).
+For AI assistants there is [llms.txt](llms.txt).
 
 ## Working on Lyn Swift
 

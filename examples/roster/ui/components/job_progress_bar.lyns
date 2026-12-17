@@ -1,0 +1,23 @@
+import LynSwift
+
+func JobProgressBar(jobId: Int, label: String = "Background Job") -> LynNode {
+    var job = live(job_progress(jobId))
+    let file = job.result?.downloadUrl ?? ""
+    let details = job.result?.details ?? []
+
+    return (
+        <div class={"job-card job-\(job.status)"}>
+            <div class="job-head">
+                <strong>{label} #{jobId}</strong>
+                <span class={"pill pill-\(job.status)"}>{job.status.uppercased()} · {job.progress}%</span>
+            </div>
+            <div class="progress-track">
+                <div class="progress-fill" style={"width:\(job.progress)%"}></div>
+            </div>
+            <p class="job-msg">{job.result?.summary ?? job.message ?? "Queued..."}</p>
+            {!(job.error ?? "").isEmpty ? <p class="err-text">{job.error}</p> : nil}
+            {!file.isEmpty ? <a class="btn btn-primary btn-sm" href={file} data-reload>Download Payroll CSV</a> : nil}
+            {!details.isEmpty ? <ul class="job-details">{details.map { line in <li>{line}</li> }}</ul> : nil}
+        </div>
+    )
+}

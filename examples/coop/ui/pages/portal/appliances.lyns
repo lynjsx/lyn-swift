@@ -1,0 +1,94 @@
+import LynSwift
+
+@Route("/appliances")
+func Appliances() -> LynNode {
+    let me = try viewer()
+    var data = live(loadAppliances())
+    var flash = state("")
+    var problem = state("")
+    var productId = state(data.products.first?.id ?? 0)
+    var downPayment = state("2490")
+    var term = state("12")
+    var coMaker = state(data.peers.first?.id ?? 0)
+    Page.title("Appliance Loans — BayaniCoop")
+
+    let product = data.products.first { $0.id == productId }
+    let price = product?.memberPrice ?? 0
+    let months = max(1, Int(term) ?? 1)
+    let financed = max(0, price - (Double(downPayment) ?? 0))
+
+    func done(message: String) {
+        data = try loadAppliances()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func apply(e: Event) {
+        e.preventDefault()
+        do {
+            _ = try submitApplianceLoan(productId, months, Double(downPayment) ?? 0, [coMaker])
+            done("Appliance loan application submitted!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func deliver(loan: Int) {
+        do {
+            _ = try submitApplianceDelivery(loan)
+            done("Marked appliance delivered!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            <div class="grid grid-2">
+                <div class="card">
+                    <h2 class="card-title">Appliance &amp; Gadget Financing</h2>
+                    <form class="form-grid" style="margin-top:12px" onSubmit={apply}>
+                        <label class="field full">
+                            <span>Select Eligible Appliance</span>
+                            <select name="product" value={productId} onChange={(e) => productId = Int(e.target.value) ?? 0}>
+                                {data.products.map { p in <option key={p.id} value={p.id}>{p.name} — ₱{formatNumber(p.memberPrice, 2)} ({p.stock} in stock)</option> }}
+                            </select>
+                        </label>
+                        <label class="field"><span>Down Payment (₱)</span><input name="down" type="number" min="0" value={downPayment} onInput={(e) => downPayment = e.target.value} /></label>
+                        <label class="field"><span>Term (6–24 mos)</span><input name="term" type="number" min="6" max="24" value={term} onInput={(e) => term = e.target.value} /></label>
+                        <label class="field full">
+                            <span>Co-Maker</span>
+                            <select value={coMaker} onChange={(e) => coMaker = Int(e.target.value) ?? 0}>{data.peers.map { p in <option key={p.id} value={p.id}>{p.name}</option> }}</select>
+                        </label>
+                        <div class="field full"><button type="submit" class="btn btn-primary">Apply for Appliance Loan</button></div>
+                    </form>
+                </div>
+                <div class="card">
+                    <h2 class="card-title">Financing Breakdown</h2>
+                    <p>Item: <strong>{product?.name ?? ""}</strong></p>
+                    <p>Member Price: <strong>₱{formatNumber(price, 2)}</strong></p>
+                    <p>Financed Principal: <strong>₱{formatNumber(financed, 2)}</strong></p>
+                    <p>Est. Monthly ({data.rate}% flat): <strong>₱{formatNumber(financed * (1 + data.rate / 100 * Double(months) / 12) / Double(months), 2)}</strong></p>
+                </div>
+            </div>
+            <div class="card" style="margin-top:16px">
+                <h2 class="card-title">Appliance Loans &amp; Delivery Tracking</h2>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Loan #</th><th>Member</th><th>Appliance</th><th class="num">Principal</th><th>Loan Status</th><th>Delivery</th><th>Action</th></tr></thead>
+                        <tbody>
+                            {data.loans.map { l in
+                                <tr key={l.id}>
+                                    <td class="mono">{l.loanNumber}</td><td>{l.memberName}</td><td>{l.productName ?? l.purpose}</td><td class="num">₱{formatNumber(l.principal, 2)}</td>
+                                    <td><StatusBadge status={l.status} /></td><td><StatusBadge status={l.deliveryStatus ?? "pending"} /></td>
+                                    <td>{me.isStaff && l.deliveryStatus == "approved_for_release" ? <button type="button" class="btn btn-primary btn-sm" onClick={() => deliver(l.id)}>Mark Delivered</button> : <span>—</span>}</td>
+                                </tr>
+                            }}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    )
+}

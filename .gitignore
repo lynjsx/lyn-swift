@@ -19,6 +19,8 @@ DerivedData/
 *.sqlite-shm
 *.db
 /storage/
+/examples/*/storage/
+/examples/*/dist/
 
 # Coverage & temp
 *.profdata

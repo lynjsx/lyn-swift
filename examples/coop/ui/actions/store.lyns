@@ -1,0 +1,67 @@
+import Foundation
+import LynSwift
+
+@Auth
+func loadStore() throws -> StoreData {
+    let me = try activeMember()
+    let orders: [Order] = try Store.all()
+    return StoreData(products: try Store.all(), mine: orders.filter { $0.memberId == me.id }, all: me.isStaff ? orders : [])
+}
+
+/// items: how many, by the product's id.
+@Auth
+func submitStoreOrder(items: [String: Int], paymentMethod: String, deliveryMethod: String) throws -> Bool {
+    guard ["savings_deduct", "cash_pickup"].contains(paymentMethod), ["pickup", "delivery"].contains(deliveryMethod) else { throw RpcError("Choose how to pay and how to get it.", status: 422) }
+    guard !items.isEmpty else { throw RpcError("Cart is empty.", status: 422) }
+    try Store.change {
+        var me = try activeMember()
+        var lines: [OrderLine] = []
+        for (key, qty) in items.sorted(by: { $0.key < $1.key }) {
+            var product: Product = try Store.find(Int(key) ?? 0)
+            guard (1...1000).contains(qty), product.stock >= qty else { throw RpcError("Insufficient stock for \(product.name)", status: 422) }
+            product.stock -= qty
+            try Store.save(product)
+            lines.append(OrderLine(productId: product.id, name: product.name, qty: qty, unitPrice: product.memberPrice))
+        }
+        let total = round2(lines.reduce(0) { $0 + $1.unitPrice * Double($1.qty) })
+        let id = try Store.nextId(Order.self)
+        let number = String(format: "ORD-2026-%03d", id)
+        if paymentMethod == "savings_deduct" {
+            guard me.regularSavings >= total else { throw RpcError("Insufficient regular savings (\(peso(me.regularSavings))).", status: 422) }
+            me.rewardPoints += Int(total / 100)
+            try Store.post(&me, .regularSavings, -total, "store_purchase", reference: number, note: "Coop Mart order")
+            try Store.treasury { $0.storeRevenue += total }
+        }
+        try Store.add(Order(
+            id: id, orderNumber: number, memberId: me.id, memberName: me.name, items: lines, totalAmount: total, paymentMethod: paymentMethod,
+            deliveryMethod: deliveryMethod, status: "pending_fulfillment", createdAt: now()
+        ))
+        try Store.audit(me, "STORE_ORDER", number, "\(peso(total)) via \(paymentMethod)")
+    }
+    return true
+}
+
+@Auth
+func submitStoreOrderStatus(orderId: Int, status: String) throws -> Bool {
+    guard ["ready_for_release", "completed"].contains(status) else { throw RpcError("An order is made ready, or completed.", status: 422) }
+    try Store.change {
+        let me = try staffMember()
+        var order: Order = try Store.find(orderId)
+        guard !["completed", "cancelled"].contains(order.status) else { throw RpcError("This order is \(order.status) already.", status: 422) }
+        guard order.status != "awaiting_loan_approval" else { throw RpcError("Its loan isn't approved yet.", status: 422) }
+        if status == "completed" && order.paymentMethod == "cash_pickup" {
+            let total = order.totalAmount
+            try Store.treasury { t in
+                t.cashOnHand += total
+                t.storeRevenue += total
+            }
+            var buyer: Member = try Store.find(order.memberId)
+            buyer.rewardPoints += Int(total / 100)
+            try Store.save(buyer)
+        }
+        order.status = status
+        try Store.save(order)
+        try Store.audit(me, "ORDER_STATUS", order.orderNumber, "Marked \(status)")
+    }
+    return true
+}

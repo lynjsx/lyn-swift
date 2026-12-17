@@ -260,6 +260,7 @@ public final class AdminPanel: @unchecked Sendable {
     }
 
     public func handle(_ request: Request, rawPeerIp: String) -> Response {
+        Auth.enterConsole()
         // Host allow-list validation (DNS rebinding protection when configured or in dev loopback)
         if let hostErr = hostError(for: request) {
             return adminResponse(Response.json(["error": .string(hostErr)], status: 403))
@@ -435,7 +436,6 @@ public final class AdminPanel: @unchecked Sendable {
         let clean = Auth.stripPassword(user)
         Session.regenerate(request: request)
         Session.put(Self.sessionAuthKey, .object(clean))
-        Session.put(Auth.sessionUserKey, .object(clean))
         return Response.json(["ok": .bool(true), "user": .object(clean)])
     }
 
@@ -1098,6 +1098,6 @@ public final class AdminPanel: @unchecked Sendable {
     }
 
     public static func parseCsv(_ content: String) -> (headers: [String], rows: [[String: String]]) {
-        DemoBootstrap.parseCsv(content)
+        Csv.parse(content)
     }
 }

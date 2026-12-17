@@ -1,21 +1,29 @@
 import LynSwift
 
-@Route("/products")
-func ProductsIndex(sort: String = "name", q: String = "") -> LynNode {
-    Page.title(q == "" ? "Products" : "Products matching \(q)")
+// /products. Optional parameters come from the query string, typed: /products?sort=price&q=tea
+func Products(sort: String = "name", q: String = "") -> LynNode {
+    Page.title(q.isEmpty ? "Products" : "Products matching \(q)")
+    let items = catalog()
+        .filter { q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) }
+        .sorted { sort == "price" ? $0.cents < $1.cents : $0.name < $1.name }
+    let search = q.isEmpty ? "" : "q=" + encodeURIComponent(q)
+
     return (
         <section>
             <h1>Products</h1>
             <div class="tabs">
-                <a href="/products">By name</a>
-                <a href="/products?sort=price">By price</a>
+                <a href={search.isEmpty ? "/products" : "/products?\(search)"}>By name</a>
+                <a href={search.isEmpty ? "/products?sort=price" : "/products?sort=price&\(search)"}>By price</a>
             </div>
             <ul class="products">
-                <li><a href="/products/green-tea">Green tea</a><span>$4.50</span></li>
-                <li><a href="/products/black-tea">Black tea</a><span>$3.90</span></li>
-                <li><a href="/products/mug">Mug</a><span>$12.00</span></li>
-                <li><a href="/products/teapot">Teapot</a><span>$34.00</span></li>
+                {items.map { p in
+                    <li>
+                        <a href={"/products/\(p.sku)"}>{p.name}</a>
+                        <span>{money(p.cents)}</span>
+                    </li>
+                }}
             </ul>
+            {items.isEmpty ? <p>No products match “{q}”.</p> : nil}
         </section>
     )
 }

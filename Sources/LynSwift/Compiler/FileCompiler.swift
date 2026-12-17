@@ -131,6 +131,7 @@ public enum FileCompiler {
         for (n, f) in outer.functions where symbols.functions[n] == nil { symbols.functions[n] = f }
         for (n, t) in outer.types where symbols.types[n] == nil { symbols.types[n] = t }
         for (n, t) in outer.globals where symbols.globals[n] == nil { symbols.globals[n] = t }
+        symbols.swiftFunctions = outer.swiftFunctions
 
         var functions: [CompiledFunction] = []
         var parts: [SwiftEmitter.Part] = []

@@ -266,7 +266,11 @@ final class ComponentCompiler {
         var isStatic = true
         var reactive = false
         Reads.visit(e, bound: [], handlers: false) { n, _ in
-            guard let v = env[n] else { if self.client { isStatic = false }; return }
+            guard let v = env[n] else {
+                // (`window` in a handler: the browser's, so the server can't decide it)
+                if self.client || self.handlerDepth > 0 && Self.browserGlobals.contains(n) { isStatic = false }
+                return
+            }
             if case .slot = v.k { return }
             if case .null = v.k { return }
             isStatic = false
@@ -948,16 +952,17 @@ final class ComponentCompiler {
         edits.replaced.append((value.r, names.count == 1 ? parts[0] : "(\(parts.joined(separator: ", ")))"))
     }
 
-    /// Functions written in the component that only handlers call: the server has no use for them.
+    /// Functions written in the component that only handlers call, also through each other: the server has no use for them.
     private func dropUnusedFunctions(_ stmts: [Stmt]) {
-        for s in stmts {
-            guard case .function(let name, _, _, _) = s.k else { continue }
-            var used = false
-            for other in stmts where other !== s {
-                Reads.visit([other], bound: [], handlers: false) { n, _ in if n == name { used = true } }
+        var unused: [String: Stmt] = [:]
+        for s in stmts { if case .function(let name, _, _, _) = s.k { unused[name] = s } }
+        var look = stmts.filter { s in !unused.values.contains { $0 === s } }
+        while let s = look.popLast() {
+            Reads.visit([s], bound: [], handlers: false) { n, _ in
+                if let f = unused.removeValue(forKey: n) { look.append(f) }
             }
-            if !used { edits.blanks.append(s.r) }
         }
+        for s in unused.values { edits.blanks.append(s.r) }
     }
 
     // MARK: Formulas

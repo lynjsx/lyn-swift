@@ -1,8 +1,8 @@
 {
-  "demo": "kanban",
   "sources": { "ui": "Kanban.Ui" },
   "pages": "ui/pages",
   "public": "public",
   "cache": ".lyn-cache",
+  "bootstrap": "app/bootstrap.swift",
   "navigation": "spa"
 }

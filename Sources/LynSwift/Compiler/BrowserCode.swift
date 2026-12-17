@@ -270,6 +270,9 @@ extension ComponentCompiler {
         "setTimeout", "clearTimeout"
     ]
 
+    /// The browser's own functions, and what they give.
+    private static let browserFunctions: [String: Type] = ["alert": .void, "confirm": .bool, "prompt": .optional(.string), "setTimeout": .unknown, "clearTimeout": .void]
+
     private func notTranslated(_ e: Ex, _ cx: Cx) -> CompileError {
         let text = src[e.r].replacingOccurrences(of: "\n", with: " ").prefix(60)
         return error(cx.handler
@@ -358,6 +361,7 @@ extension ComponentCompiler {
         case .call(let f, let args): return try call(e, f, args, cx)
         case .jsx(let j): return Code(dry > 0 ? "" : try node(j, cx), .node)
         case .assign: throw error("An assignment stands alone", e.r.lowerBound)
+        case .closure(let c) where cx.handler: return try listener(c, cx)
         case .closure: throw error("The browser can only run a closure given to map, filter and the like", e.r.lowerBound)
         case .tuple, .dot, .bad, .unary: throw notTranslated(e, cx)
         }
@@ -555,7 +559,10 @@ extension ComponentCompiler {
             }
         case .event: return Code("\(base.js).\(n)", Self.eventTypes[n] ?? .unknown)
         case .target: return Code("\(base.js).\(n)", Self.targetTypes[n] ?? .unknown)
-        case .named("Error") where n == "localizedDescription": return Code("\(base.js).message", .string)
+        // What a server function threw, with RpcError's status and data; status is nil for an error of the browser's own
+        case .named("Error") where ["localizedDescription", "message"].contains(n): return Code("\(base.js).message", .string)
+        case .named("Error") where n == "status": return Code("(\(base.js).status||null)", .optional(.int))
+        case .named("Error") where n == "data": return Code("(\(base.js).data??null)", .value)
         case .named(let name):
             if let d = symbols.types[name] {
                 if d.codesItself && dry == 0 { throw error("\(name) has its own CodingKeys or encode(to:), so the compiler can't tell what '\(n)' is in its JSON. Compute it in a `let`, or make rows of another struct", e.r.lowerBound) }
@@ -592,7 +599,6 @@ extension ComponentCompiler {
             }
             throw error("Write this as a closure: { x in ... }", a.value.r.lowerBound)
         }
-        guard let body = c.single else { throw error("In the browser, a closure here is one expression", a.value.r.lowerBound) }
         var inner = cx
         inner.site.certain = false
         var names: [String] = []
@@ -607,11 +613,30 @@ extension ComponentCompiler {
             }
         }
         if c.params.count > params.count { throw error("This closure takes \(params.count) value\(params.count == 1 ? "" : "s")", a.value.r.lowerBound) }
+        // `let`s, then the value
+        var locals = ""
+        var value: Ex?
+        for (i, s) in c.body.enumerated() {
+            switch s.k {
+            case .local(let names, let type, let e?, _) where names.count == 1 && i < c.body.count - 1:
+                let t = type.map(Type.parse) ?? infer(e, inner.env)
+                let v = isMarkup(e, inner.env) ? Code(dry > 0 ? "" : try child(e, inner), .node) : try part(e, inner)
+                let name = "l_\(names[0])_\(newEpoch())"
+                locals += "const \(name)=\(v.type == .node ? v.js : try converted(v, to: t, e, "'\(names[0])'"));"
+                let local = val(.bound(name), t)
+                bounds[local.id] = (v.path, v.origin)
+                declare(names[0], local, &inner.env)
+            case .ret(let e?) where i == c.body.count - 1: value = e
+            case .expr(let e) where i == c.body.count - 1: value = e
+            default: throw error("In the browser, a closure here is `let`s and a value: write what it decides with `?:`", s.r.lowerBound)
+            }
+        }
+        guard let body = value else { throw error("This closure gives no value", a.value.r.lowerBound) }
         let wantsNode = isMarkup(body, inner.env)
         let r = wantsNode ? Code(dry > 0 ? "" : try child(body, inner), .node) : try part(body, inner)
         let js = r.js.hasPrefix("{") ? "(\(r.js))" : r.js
         if !Self.hasFields(r.type) { use(r, whole: true, inner) }
-        return Code("((\(names.joined(separator: ",")))=>\(js))", r.type).at(r)
+        return Code("((\(names.joined(separator: ",")))=>\(locals.isEmpty ? js : "{\(locals)return \(r.js)}"))", r.type).at(r)
     }
 
     private func call(_ e: Ex, _ f: Ex, _ args: [Arg], _ cx: Cx) throws -> Code {
@@ -632,12 +657,18 @@ extension ComponentCompiler {
                 }
             }
             if let d = symbols.functions[n] { return try server(d, args, e, cx) }
+            if let t = symbols.swiftFunctions[n] {
+                if dry > 0 { return Code("", t) }
+                throw error("\(n)() is in a .swift file, so only the server has it. Compute it in a `let` that reads no state, or call it in a function of a .lyns file, which an event handler can call", e.r.lowerBound)
+            }
+            if cx.handler, let t = Self.browserFunctions[n] { return Code("\(n)(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", t) }
             return try builtin(e, n, args, arg, cx)
         case .member(let b, let n, let opt):
             if case .id("Page") = b.k { return try page(e, n, args, cx) }
             if cx.handler, case .id(let g) = root(b).k, cx.env[g] == nil, Self.browserGlobals.contains(g) {
                 let base = try code(b, cx).js
-                return Code("\(base).\(n)(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", .unknown)
+                // (a closure given to the browser runs when its event does)
+                return Code("\(base).\(n)(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", Self.browserFunctions[n] ?? .unknown)
             }
             return try method(e, b, n, opt, args, cx)
         case .dot(let n):
@@ -715,7 +746,15 @@ extension ComponentCompiler {
         case "print" where cx.handler: return Code("console.log(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", .void)
         case "navigate":
             guard cx.handler else { throw error("navigate() goes in an event handler. To send a visitor elsewhere while rendering, use Page.redirect()", e.r.lowerBound) }
-            return Code("window.__lyn.navigate(\(try converted(arg(0), to: .string, args[0].value, "navigate()'s argument")))", .void)
+            var options: [String] = []
+            for a in args.dropFirst() {
+                switch a.label {
+                case "replace", "reload", "shallow": options.append("\(a.label!):\(try bool(a.value, cx))")
+                case "title": options.append("title:\(try converted(code(a.value, cx), to: .string, a.value, "the title"))")
+                default: throw error("navigate(url) takes replace:, reload:, shallow: and title:", a.value.r.lowerBound)
+                }
+            }
+            return Code("window.__lyn.navigate(\(try converted(arg(0), to: .string, args[0].value, "navigate()'s argument"))\(options.isEmpty ? "" : ",{\(options.joined(separator: ","))}"))", .void)
         default:
             if dry > 0 { return Code("", symbols.types[n] != nil ? .named(n) : .unknown) }
             if n.first?.isUppercase == true { throw notTranslated(e, cx) }
@@ -889,6 +928,21 @@ extension ComponentCompiler {
         throw error("The browser can't run `.\(n)()` on \(article(base.type.wrapped)). Compute it in a `let` that reads no state, or in a server function", e.r.lowerBound)
     }
 
+    /// A closure as a value in a handler: a listener (`document.addEventListener("keydown", onKey)`), or what onMount runs
+    /// when the element goes.
+    private func listener(_ c: Closure, _ outer: Cx) throws -> Code {
+        if dry > 0 { return Code("", .unknown) }
+        var cx = outer
+        cx.epoch = newEpoch()
+        cx.phi = decided(outer.phi)
+        for p in c.params { declare(p, val(.bound("l_\(p)"), .event), &cx.env) }
+        let before = awaits
+        awaits = false
+        defer { awaits = before }
+        let body = try block(c.body, cx, returns: .void)
+        return Code("(\(awaits ? "async" : "")(\(c.params.map { "l_\($0)" }.joined(separator: ",")))=>\(body))", .unknown)
+    }
+
     private func predicate(_ c: Code, _ a: Arg) throws -> String {
         if c.type != .bool && dry == 0 { throw error("This closure gives a Bool", a.value.r.lowerBound) }
         return c.js
@@ -999,6 +1053,7 @@ extension ComponentCompiler {
                 if n == "_" { out += "\(init_.dropFirst());"; continue }
                 declare(n, val(.bound(name), t ?? .unknown), &cx.env)
                 out += "let \(name)\(init_);"
+            case .assign("=", let target, let value) where target.isDiscard: out += try code(value, cx).js + ";"
             case .assign(let op, let target, let value): out += try change(op, target, value, s, cx) + ";"
             case .expr(let e):
                 if let m = try mutation(e, cx) { out += m + ";" } else { out += try code(e, cx).js + ";" }
@@ -1026,10 +1081,17 @@ extension ComponentCompiler {
                 var inner = cx
                 if n != "_" { declare(n, val(.bound("l_\(n)"), t), &inner.env) }
                 out += "for(const \(n == "_" ? "_x" : "l_\(n)") of \(seq.js))\(try block(b, inner, returns: returns))"
-            case .doCatch(let a, let b):
-                var inner = cx
-                declare("error", val(.bound("l_error"), .named("Error")), &inner.env)
-                out += "try\(try block(a, cx, returns: returns))catch(l_error)\(try block(b, inner, returns: returns))"
+            case .doCatch(let a, let catches):
+                out += "try\(try block(a, cx, returns: returns))"
+                if catches.isEmpty { out += "finally{}"; continue }
+                var rest = "throw l_error;"
+                for c in catches.reversed() {
+                    var inner = cx
+                    declare(c.name, val(.bound("l_\(c.name)"), .named("Error")), &inner.env)
+                    let body = "\(c.name == "error" ? "" : "const l_\(c.name)=l_error;")\(try block(c.body, inner, returns: returns))"
+                    rest = c.onlyServer ? "if(l_error.name===\"LynServerError\"){\(body)}else{\(rest)}" : body
+                }
+                out += "catch(l_error){\(rest)}"
             case .function: throw error("Write this function at the top of the component, or as a server function", s.r.lowerBound)
             case .other: throw notTranslated(Ex(.null, s.r), cx)
             }

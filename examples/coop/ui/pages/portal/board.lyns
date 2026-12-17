@@ -1,0 +1,91 @@
+import LynSwift
+
+@Route("/board")
+func Board() -> LynNode {
+    let me = try viewer()
+    var data = live(loadBoard())
+    var flash = state("")
+    var problem = state("")
+    var title = state("")
+    var category = state("Treasury & Petty Cash")
+    var summary = state("")
+    Page.title("Board of Directors — BayaniCoop")
+    let open = data.resolutions.filter { $0.status == "open" }.count
+
+    func done(message: String) {
+        data = try loadBoard()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func file(e: Event) {
+        e.preventDefault()
+        do {
+            _ = try submitResolution(title, category, summary)
+            title = ""
+            summary = ""
+            done("Filed new board resolution!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func vote(id: Int, choice: String, message: String) {
+        do {
+            _ = try submitResolutionVote(id, choice)
+            done(message)
+        } catch { failed(error.localizedDescription) }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            {!me.isDirector ? <div class="alert alert-warning">Board governance actions require a Director seat. Switch to Elena Santos, David Lim, or Ramon Torres to file resolutions and cast quorum votes.</div> : nil}
+            <div class="grid grid-4">
+                <Stat label="Active Directors" value={"\(data.directors)"} note={"Quorum: \(data.quorum)"} />
+                <Stat label="Open Resolutions" value={"\(open)"} />
+                <Stat label="High-Value Loans" value={"\(data.loans.count)"} note="Vote on the Approvals page" />
+                <Stat label="Treasury Cash" value={"₱" + formatNumber(data.cashOnHand, 2)} />
+            </div>
+
+            {me.isDirector ? (
+                <div class="card" style="margin-top:16px">
+                    <h2 class="card-title">File New Board Resolution</h2>
+                    <form class="form-grid" style="margin-top:10px" onSubmit={file}>
+                        <label class="field"><span>Resolution Title</span><input name="title" value={title} onInput={(e) => title = e.target.value} required /></label>
+                        <label class="field"><span>Category</span><input name="category" value={category} onInput={(e) => category = e.target.value} /></label>
+                        <label class="field full"><span>Summary</span><textarea rows="2" value={summary} onInput={(e) => summary = e.target.value}></textarea></label>
+                        <div class="field full"><button type="submit" class="btn btn-primary">File Resolution</button></div>
+                    </form>
+                </div>
+            ) : nil}
+
+            <div class="card" style="margin-top:16px">
+                <h2 class="card-title">Board Resolutions &amp; Voting Ledger</h2>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Code</th><th>Title</th><th>Proponent</th><th>Votes</th><th>Status</th><th>Vote</th></tr></thead>
+                        <tbody>
+                            {data.resolutions.map { r in
+                                <tr key={r.id}>
+                                    <td class="mono">{r.code}</td>
+                                    <td><strong>{r.title}</strong><div class="muted" style="font-size:.82rem">{r.summary}</div></td>
+                                    <td>{r.proposedBy}</td><td>{r.votes.count} vote(s)</td><td><StatusBadge status={r.status} /></td>
+                                    <td class="row-actions">{me.isDirector && r.status == "open" ? (
+                                        <>
+                                            <button type="button" class="btn btn-primary btn-sm" onClick={() => vote(r.id, "approve", "Voted Approve")}>Approve</button>
+                                            <button type="button" class="btn btn-sm" onClick={() => vote(r.id, "abstain", "Voted Abstain")}>Abstain</button>
+                                            <button type="button" class="btn btn-danger btn-sm" onClick={() => vote(r.id, "reject", "Voted Reject")}>Reject</button>
+                                        </>
+                                    ) : <span>—</span>}</td>
+                                </tr>
+                            }}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    )
+}

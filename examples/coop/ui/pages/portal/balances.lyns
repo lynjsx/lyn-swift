@@ -1,0 +1,99 @@
+import LynSwift
+
+@Route("/balances")
+func BalanceView() -> LynNode {
+    _ = try viewer()
+    var data = live(loadBalances())
+    var account = state("all")
+    var search = state("")
+    Page.title("Balance View — BayaniCoop")
+
+    let needle = search.lowercased()
+    let rows = data.txns.filter { t in
+        let matches = needle.isEmpty || "\(t.reference) \(t.note) \(t.txnType)".lowercased().contains(needle)
+        return matches && (account == "all" || t.accountType == account)
+    }
+    let sheet = data.sheet
+
+    return (
+        <div>
+            <div class="grid grid-3">
+                <Stat label="Share Capital (CBU)" value={"₱" + formatNumber(data.me.shareCapital, 2)} />
+                <Stat label="Regular Savings" value={"₱" + formatNumber(data.me.regularSavings, 2)} />
+                <Stat label="Time Deposit" value={"₱" + formatNumber(data.me.timeDeposit, 2)} />
+            </div>
+
+            <div class="card" style="margin-top:16px">
+                <div class="card-header">
+                    <h2 class="card-title">Personal Statement &amp; Ledger</h2>
+                    <div class="row-actions">
+                        <select value={account} onChange={(e) => account = e.target.value}>
+                            <option value="all">All Accounts</option>
+                            <option value="share_capital">Share Capital</option>
+                            <option value="regular_savings">Regular Savings</option>
+                            <option value="time_deposit">Time Deposit</option>
+                        </select>
+                        <input placeholder="Search ref/note..." value={search} onInput={(e) => search = e.target.value} />
+                        <a class="btn btn-primary btn-sm" href="/export/ledger.csv" data-reload>⤓ Export CSV</a>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table id="ledger">
+                        <thead><tr><th>Date</th><th>Ref</th><th>Account</th><th>Type</th><th class="num">Amount</th><th class="num">Balance</th><th>Note</th></tr></thead>
+                        <tbody>
+                            {rows.map { t in
+                                <tr key={t.id}>
+                                    <td class="mono">{t.createdAt.prefix(10)}</td><td class="mono">{t.reference}</td><td>{t.accountType}</td><td>{t.txnType}</td>
+                                    <td class="num">₱{formatNumber(t.amount, 2)}</td><td class="num">₱{formatNumber(t.balanceAfter, 2)}</td><td>{t.note}</td>
+                                </tr>
+                            }}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card" style="margin-top:16px">
+                <div class="card-header"><h2 class="card-title">My Loan Obligations</h2></div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Loan #</th><th>Product</th><th class="num">Principal</th><th class="num">Remaining</th><th>Status</th></tr></thead>
+                        <tbody>
+                            {data.loans.map { l in
+                                <tr key={l.id}><td class="mono">{l.loanNumber}</td><td>{l.configName}</td><td class="num">₱{formatNumber(l.principal, 2)}</td><td class="num">₱{formatNumber(l.remainingBalance, 2)}</td><td><StatusBadge status={l.status} /></td></tr>
+                            }}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {sheet != nil ? (
+                <div class="card" style="margin-top:16px">
+                    <div class="card-header"><h2 class="card-title">Cooperative Balance Sheet (Treasury &amp; Governance View)</h2></div>
+                    <div class="grid grid-3">
+                        <div>
+                            <h3>Assets</h3>
+                            <p>Cash on Hand: <strong>₱{formatNumber(sheet?.cashOnHand ?? 0, 2)}</strong></p>
+                            <p>Petty Cash: <strong>₱{formatNumber(sheet?.pettyCashBalance ?? 0, 2)}</strong></p>
+                            <p>Loans Receivable: <strong>₱{formatNumber(sheet?.loansReceivable ?? 0, 2)}</strong></p>
+                            <p>Total Assets: <strong>₱{formatNumber(sheet?.totalAssets ?? 0, 2)}</strong></p>
+                        </div>
+                        <div>
+                            <h3>Member Equity &amp; Liabilities</h3>
+                            <p>Share Capital (CBU): <strong>₱{formatNumber(sheet?.shareCapital ?? 0, 2)}</strong></p>
+                            <p>Regular Savings: <strong>₱{formatNumber(sheet?.regularSavings ?? 0, 2)}</strong></p>
+                            <p>Time Deposits: <strong>₱{formatNumber(sheet?.timeDeposits ?? 0, 2)}</strong></p>
+                            <p>Total Member Equity: <strong>₱{formatNumber(sheet?.totalMemberEquity ?? 0, 2)}</strong></p>
+                        </div>
+                        <div>
+                            <h3>Income &amp; Distributions</h3>
+                            <p>Interest Earned: <strong>₱{formatNumber(sheet?.interestEarned ?? 0, 2)}</strong></p>
+                            <p>Fees Earned: <strong>₱{formatNumber(sheet?.feesEarned ?? 0, 2)}</strong></p>
+                            <p>Store Revenue: <strong>₱{formatNumber(sheet?.storeRevenue ?? 0, 2)}</strong></p>
+                            <p>Dividends Paid: <strong>₱{formatNumber(sheet?.dividendsPaid ?? 0, 2)}</strong></p>
+                        </div>
+                    </div>
+                </div>
+            ) : nil}
+        </div>
+    )
+}

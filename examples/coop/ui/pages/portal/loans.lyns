@@ -1,0 +1,161 @@
+import LynSwift
+
+@Route("/loans")
+func LoansPage() -> LynNode {
+    _ = try viewer()
+    var data = live(loadLoans())
+    var flash = state("")
+    var problem = state("")
+    var tab = state("apply")
+    var configId = state(data.configs.first?.id ?? 0)
+    var principal = state("20000")
+    var term = state("12")
+    var purpose = state("")
+    var first = state(data.peers.first?.id ?? 0)
+    var second = state(data.peers.count > 1 ? data.peers[1].id : 0)
+    var plan: [Installment] = state([])
+    Page.title("Loans & Co-Makers — BayaniCoop")
+
+    // What it costs, while they type
+    let config = data.configs.first { $0.id == configId }
+    let rate = (config?.annualRate ?? 0) / 100
+    let sum = Double(principal) ?? 0
+    let months = max(1, Int(term) ?? 1)
+    let monthly: Double = config?.interestMethod == "flat" || rate == 0
+        ? (sum + sum * rate * Double(months) / 12) / Double(months)
+        : sum * rate / 12 * pow(1 + rate / 12, Double(months)) / (pow(1 + rate / 12, Double(months)) - 1)
+    let fee = sum * (config?.processingFeePct ?? 0) / 100
+    let coMakers = config?.requiredCoMakers ?? 1
+    let waiting = data.requests.filter { $0.status == "pending" }.count
+
+    func done(message: String) {
+        data = try loadLoans()
+        problem = ""
+        flash = message
+    }
+    func failed(message: String) {
+        flash = ""
+        problem = message
+    }
+
+    func apply(e: Event) {
+        e.preventDefault()
+        do {
+            _ = try loansApply(configId, sum, months, purpose, coMakers > 1 ? [first, second] : [first])
+            done("Submitted loan application!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func showPlan() {
+        do { plan = try loansQuote(configId, sum, months).schedule } catch { failed(error.localizedDescription) }
+    }
+
+    func repay(loan: Int, method: String) {
+        do {
+            _ = try loansRepay(loan, method)
+            done(method == "cash" ? "Paid next installment in cash (+15 pts)!" : "Paid next installment from savings (+15 pts)!")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    func answer(request: Int, decision: String) {
+        do {
+            _ = try loansCoMakerDecision(request, decision, decision == "accept" ? "Endorsed" : "Declined")
+            done(decision == "accept" ? "Accepted co-maker endorsement!" : "Declined request")
+        } catch { failed(error.localizedDescription) }
+    }
+
+    return (
+        <div>
+            <Notice flash={flash} problem={problem} />
+            <div class="tabs">
+                <button type="button" class={tab == "apply" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "apply"}>Apply &amp; Loan Calculator</button>
+                <button type="button" class={tab == "mine" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "mine"}>My Loans ({data.loans.count})</button>
+                <button type="button" class={tab == "comakers" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "comakers"}>Co-Maker Requests ({waiting})</button>
+            </div>
+
+            {tab == "apply" ? (
+                <div class="grid grid-2">
+                    <div class="card">
+                        <h2 class="card-title">New Loan Application</h2>
+                        <form class="form-grid" style="margin-top:12px" onSubmit={apply}>
+                            <label class="field full">
+                                <span>Loan Product</span>
+                                <select name="config" value={configId} onChange={(e) => { configId = Int(e.target.value) ?? 0; plan = [] }}>
+                                    {data.configs.map { c in <option key={c.id} value={c.id}>{c.code} — {c.name} ({c.annualRate}% {c.interestMethod})</option> }}
+                                </select>
+                            </label>
+                            <label class="field"><span>Principal (₱)</span><input name="principal" type="number" value={principal} onInput={(e) => { principal = e.target.value; plan = [] }} /></label>
+                            <label class="field"><span>Term (months)</span><input name="term" type="number" value={term} onInput={(e) => { term = e.target.value; plan = [] }} /></label>
+                            <label class="field full"><span>Purpose</span><input name="purpose" value={purpose} placeholder="Home improvement / education" onInput={(e) => purpose = e.target.value} /></label>
+                            <label class="field">
+                                <span>Co-Maker #1</span>
+                                <select value={first} onChange={(e) => first = Int(e.target.value) ?? 0}>{data.peers.map { p in <option key={p.id} value={p.id}>{p.name}</option> }}</select>
+                            </label>
+                            {coMakers > 1 ? (
+                                <label class="field">
+                                    <span>Co-Maker #2</span>
+                                    <select value={second} onChange={(e) => second = Int(e.target.value) ?? 0}>{data.peers.map { p in <option key={p.id} value={p.id}>{p.name}</option> }}</select>
+                                </label>
+                            ) : nil}
+                            <div class="field full"><button type="submit" class="btn btn-primary">Submit Loan Application</button></div>
+                        </form>
+                    </div>
+                    <div class="card">
+                        <h2 class="card-title">Live Amortization Estimate</h2>
+                        <p>Product: <strong>{config?.name ?? ""}</strong></p>
+                        <p>Estimated Monthly Payment: <strong>₱{formatNumber(monthly, 2)}</strong></p>
+                        <p>Processing Fee ({config?.processingFeePct ?? 0}%): <strong>₱{formatNumber(fee, 2)}</strong></p>
+                        <p>Net Proceeds: <strong>₱{formatNumber(max(0, sum - fee), 2)}</strong></p>
+                        <p class="muted">Min Share Capital Required: ₱{formatNumber(sum * (config?.minShareCapitalRatio ?? 0), 2)} · Co-makers needed: {coMakers}</p>
+                        <button type="button" class="btn btn-sm" onClick={showPlan}>Show the schedule</button>
+                        {!plan.isEmpty ? <Schedule rows={plan} /> : nil}
+                    </div>
+                </div>
+            ) : tab == "mine" ? (
+                <div class="card">
+                    <h2 class="card-title">My Loans &amp; Repayment Schedules</h2>
+                    {data.loans.isEmpty ? <div class="empty-state">No loans yet.</div> : nil}
+                    {data.loans.map { l in
+                        <div key={l.id} class="card" style="margin-top:12px">
+                            <div class="card-header">
+                                <div><strong class="mono">{l.loanNumber}</strong> · {l.configName} <StatusBadge status={l.status} /></div>
+                                {l.status == "active" ? (
+                                    <div class="row-actions">
+                                        <button type="button" class="btn btn-primary btn-sm" onClick={() => repay(l.id, "savings")}>Pay Installment (Savings)</button>
+                                        <button type="button" class="btn btn-sm" onClick={() => repay(l.id, "cash")}>Pay (Cash)</button>
+                                    </div>
+                                ) : nil}
+                            </div>
+                            <p>Principal: <strong>₱{formatNumber(l.principal, 2)}</strong> · Monthly: <strong>₱{formatNumber(l.monthlyPayment, 2)}</strong> · Remaining: <strong>₱{formatNumber(l.remainingBalance, 2)}</strong></p>
+                            {!l.schedule.isEmpty ? <Schedule rows={l.schedule} /> : nil}
+                        </div>
+                    }}
+                </div>
+            ) : (
+                <div class="card">
+                    <h2 class="card-title">Co-Maker Requests for You</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Loan</th><th>Borrower</th><th class="num">Guaranteed</th><th>Status</th><th>Actions</th></tr></thead>
+                            <tbody>
+                                {data.requests.map { r in
+                                    <tr key={r.id}>
+                                        <td class="mono">{r.loanNumber}</td><td>{r.borrowerName}</td><td class="num">₱{formatNumber(r.guaranteedAmount, 2)}</td><td><StatusBadge status={r.status} /></td>
+                                        <td class="row-actions">
+                                            {r.status == "pending" ? (
+                                                <>
+                                                    <button type="button" class="btn btn-primary btn-sm" onClick={() => answer(r.id, "accept")}>Accept</button>
+                                                    <button type="button" class="btn btn-danger btn-sm" onClick={() => answer(r.id, "decline")}>Decline</button>
+                                                </>
+                                            ) : <span class="muted">{r.note.isEmpty ? "—" : r.note}</span>}
+                                        </td>
+                                    </tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+        </div>
+    )
+}

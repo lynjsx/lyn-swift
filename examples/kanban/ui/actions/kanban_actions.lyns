@@ -1,16 +1,275 @@
+import Foundation
 import LynSwift
 
-@Service("analytics")
-func load_insights(projectCode: String = "SFL") -> LynValue { return .object([:]) }
-func load_kanban_board(projectCode: String = "SFL") -> LynValue { return .object([:]) }
-func load_sprints_overview(projectCode: String = "SFL") -> LynValue { return .object([:]) }
-func load_team_workload() -> LynValue { return .object([:]) }
-func move_kanban_task(taskId: Int, targetColumnId: Int, beforeTaskId: Int = 0) -> LynValue { return .object([:]) }
-func quick_create_task(projectId: Int, columnId: Int, title: String, sprintId: Int = 0) -> LynValue { return .object([:]) }
-func dispatch_auto_balance(projectId: Int) -> LynValue { return .object([:]) }
-func dispatch_project_export(projectId: Int) -> LynValue { return .object([:]) }
+// What the pages call. A function that an event handler or a live() calls answers over the network, so each one checks who asks.
 
-@Auth("admin_workspace")
-@Permission("users.manage", enforce: false)
-@Admin(group: "Users & Team", type: "form", title: "Create Member")
-func create_admin_member(name: String, email: String, role: String = "member", title: String = "Engineer") -> LynValue { return .object([:]) }
+// MARK: - Accounts
+
+/// The demo's people, for "or instant demo persona". Only pages call it, so it isn't reachable from outside.
+func demo_users() throws -> [User] {
+    return try LynJson.decode(.array(Board.demoUsers().map { .object($0) }))
+}
+
+func current_user() throws -> User? {
+    return try Auth.user().map { try LynJson.decode(.object($0)) }
+}
+
+func switch_user(userId: Int) throws -> Bool {
+    guard try Db.table("users").where("id", userId).first() != nil else { throw RpcError("User not found", status: 404) }
+    startSession(userId)
+    return true
+}
+
+@RateLimit(max: 20, decaySeconds: 60)
+func sign_in_user(email: String, password: String) throws -> Bool {
+    let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try validate(["email": .string(mail), "password": .string(password)], ["email": "required|email", "password": "required|min:4"])
+    let row = try Db.query("SELECT * FROM users WHERE LOWER(email) = LOWER(?)", [.string(mail)]).first
+    guard Auth.verify(password, against: row?["password_hash"]?.stringValue ?? ""), let id = row?["id"]?.intValue else {
+        throw RpcError("Invalid email or password.", status: 401)
+    }
+    startSession(id)
+    return true
+}
+
+func sign_out_user() -> Bool {
+    endSession()
+    Session.put("kanban_signed_out", .bool(true))
+    return true
+}
+
+private func startSession(_ userId: Int) {
+    endSession()
+    Session.put("kanban_uid", .int(Int64(userId)))
+}
+
+private func endSession() {
+    Session.regenerate()
+    for key in [Auth.sessionUserKey, Auth.impersonateKey, "kanban_uid", "kanban_signed_out"] { Session.forget(key) }
+}
+
+// MARK: - Board
+
+func list_projects() throws -> [Project] {
+    guard Auth.user() != nil else { return [] }
+    return try LynJson.decode(.array(Board.listProjects().map { .object($0) }))
+}
+
+@Auth
+func load_kanban_board(_ projectCode: String = "SFL") throws -> BoardData {
+    return try LynJson.decode(.object(Board.loadKanbanBoard(projectCode: projectCode)))
+}
+
+@Auth
+func move_kanban_task(taskId: Int, targetColumnId: Int, beforeTaskId: Int = 0) throws -> MovedTask {
+    let user = try Board.requireUser()
+    return try LynJson.decode(.object(Board.moveTask(taskId: taskId, targetColumnId: targetColumnId, beforeTaskId: beforeTaskId, actorName: user["name"]?.stringValue ?? "Member")))
+}
+
+@Auth
+func quick_create_task(projectId: Int, columnId: Int, title: String, sprintId: Int = 0) throws -> CreatedTask {
+    return try Board.createTask(projectId: projectId, columnId: columnId, title: title, sprintId: sprintId, by: Board.requireUser())
+}
+
+@Auth
+func get_task_detail(_ taskId: Int) throws -> TaskDetail {
+    return try LynJson.decode(.object(Board.getTaskDetail(taskId: taskId)))
+}
+
+@Auth
+func save_task_detail(
+    taskId: Int, title: String, description: String, columnId: Int, sprintId: Int, priority: String, type: String,
+    storyPoints: Int, assigneeId: Int, dueDate: String, labels: String
+) throws -> Bool {
+    let user = try Board.requireUser()
+    let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try validate(
+        ["title": .string(name), "priority": .string(priority), "type": .string(type)],
+        ["title": "required|min:2|max:180", "priority": "in:urgent,high,medium,low", "type": "in:feature,bug,chore,spike"]
+    )
+    let task = try Board.task(taskId)
+    let due = dueDate.trimmingCharacters(in: .whitespaces)
+    try Db.execute(
+        "UPDATE tasks SET title=?, description=?, column_id=?, sprint_id=?, priority=?, type=?, story_points=?, assignee_id=?, due_date=?, labels=?, updated_at=? WHERE id=?",
+        [
+            .string(name), .string(description), .int(Int64(columnId)), sprintId > 0 ? .int(Int64(sprintId)) : .null, .string(priority), .string(type),
+            .int(Int64(max(0, min(40, storyPoints)))), assigneeId > 0 ? .int(Int64(assigneeId)) : .null, due.isEmpty ? .null : .string(due),
+            .string(labels.trimmingCharacters(in: .whitespaces)), .int(unixTime()), .int(Int64(taskId))
+        ]
+    )
+    Board.log(user, "updated_task", task, "Updated \(task["code"]?.stringValue ?? "")")
+    Live.publish(channel: "tasks")
+    return true
+}
+
+@Auth
+func delete_kanban_task(taskId: Int) throws -> Bool {
+    let user = try Board.requireLead()
+    let task = try Board.task(taskId)
+    try Db.transaction(immediate: true) {
+        for sql in ["DELETE FROM task_comments WHERE task_id = ?", "DELETE FROM task_attachments WHERE task_id = ?", "DELETE FROM tasks WHERE id = ?"] {
+            try Db.execute(sql, [.int(Int64(taskId))])
+        }
+    }
+    Board.logActivity(projectId: asInt(task["project_id"], default: 1), taskId: nil, actor: user["name"]?.stringValue ?? "Lead", action: "deleted_task", summary: "Deleted \(task["code"]?.stringValue ?? "")")
+    Live.publish(channel: "tasks")
+    return true
+}
+
+@Auth
+func add_checklist_item(taskId: Int, text: String) throws -> [ChecklistItem] {
+    let user = try Board.requireUser()
+    let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !line.isEmpty else { throw RpcError("Checklist item text is required", status: 422) }
+    let task = try Board.task(taskId)
+    let items = try Board.saveChecklist(taskId, Board.checklist(task) + [ChecklistItem(text: line, done: false)])
+    Board.log(user, "checklist", task, "Added subtask on \(task["code"]?.stringValue ?? "")")
+    return items
+}
+
+@Auth
+func toggle_checklist_item(taskId: Int, index: Int) throws -> [ChecklistItem] {
+    let items = try Board.checklist(Board.task(taskId))
+    return try Board.saveChecklist(taskId, items.enumerated().map { i, item in ChecklistItem(text: item.text, done: i == index ? !item.done : item.done) })
+}
+
+@Auth
+func add_task_comment(taskId: Int, body: String) throws -> [Comment] {
+    let user = try Board.requireUser()
+    let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try validate(["body": .string(text)], ["body": "required|min:1|max:1000"])
+    let task = try Board.task(taskId)
+    _ = try Db.insertGetId("INSERT INTO task_comments (task_id, user_id, body, created_at) VALUES (?, ?, ?, ?)", [.int(Int64(taskId)), user["id"] ?? .null, .string(text), .int(unixTime())])
+    Board.log(user, "commented", task, "Commented on \(task["code"]?.stringValue ?? "")")
+    Live.publish(channel: "task_comments")
+    return try get_task_detail(taskId).comments
+}
+
+@Auth
+func save_board_column(projectId: Int, columnId: Int, name: String, color: String, wipLimit: Int) throws -> Int {
+    let user = try Board.requireLead()
+    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let wip = max(0, min(50, wipLimit))
+    _ = try validate(["name": .string(title)], ["name": "required|min:2|max:40"])
+    var id = columnId
+    if columnId > 0 {
+        try Db.execute("UPDATE columns SET name=?, color=?, wip_limit=? WHERE id=? AND project_id=?", [.string(title), .string(color), .int(Int64(wip)), .int(Int64(columnId)), .int(Int64(projectId))])
+    } else {
+        let last = try Db.query("SELECT COALESCE(MAX(position), 0) AS p FROM columns WHERE project_id = ?", [.int(Int64(projectId))]).first?["p"]
+        let slug = title.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "_", options: .regularExpression)
+        id = try Db.insertGetId(
+            "INSERT INTO columns (project_id, slug, name, color, wip_limit, position, is_done) VALUES (?, ?, ?, ?, ?, ?, 0)",
+            [.int(Int64(projectId)), .string(slug), .string(title), .string(color), .int(Int64(wip)), .int(Int64(asInt(last) + 10))]
+        )
+    }
+    Board.logActivity(
+        projectId: projectId, taskId: nil, actor: user["name"]?.stringValue ?? "Lead", action: columnId > 0 ? "updated_column" : "created_column",
+        summary: columnId > 0 ? "Updated column \(title) (WIP \(wip))" : "Added column \(title)"
+    )
+    Live.publish(channel: "columns")
+    return id
+}
+
+// MARK: - Sprints
+
+@Auth
+func load_sprints_overview(_ projectCode: String = "SFL") throws -> SprintsData {
+    return try LynJson.decode(.object(Board.loadSprintsOverview(projectCode: projectCode)))
+}
+
+@Auth
+func assign_task_sprint(taskId: Int, sprintId: Int) throws -> Bool {
+    let user = try Board.requireUser()
+    let task = try Board.task(taskId)
+    let code = task["code"]?.stringValue ?? ""
+    try Db.execute("UPDATE tasks SET sprint_id = ?, updated_at = ? WHERE id = ?", [sprintId > 0 ? .int(Int64(sprintId)) : .null, .int(unixTime()), .int(Int64(taskId))])
+    Board.log(user, "sprint_move", task, sprintId > 0 ? "Assigned \(code) to sprint #\(sprintId)" : "Moved \(code) to Backlog")
+    Live.publish(channel: "tasks")
+    return true
+}
+
+@Auth
+func create_sprint(projectId: Int, name: String, goal: String, startDate: String, endDate: String) throws -> Int {
+    let user = try Board.requireLead()
+    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try validate(["name": .string(title)], ["name": "required|min:2|max:120"])
+    let id = try Db.insertGetId(
+        "INSERT INTO sprints (project_id, name, goal, start_date, end_date, status) VALUES (?, ?, ?, ?, ?, 'planned')",
+        [.int(Int64(projectId)), .string(title), .string(goal), .string(startDate), .string(endDate)]
+    )
+    Board.logActivity(projectId: projectId, taskId: nil, actor: user["name"]?.stringValue ?? "Lead", action: "created_sprint", summary: "Created sprint \(title)")
+    Live.publish(channel: "sprints")
+    return id
+}
+
+@Auth
+func transition_sprint(sprintId: Int, status: String) throws -> SprintChange {
+    return try Board.transitionSprint(sprintId, to: status, by: Board.requireLead())
+}
+
+// MARK: - Team, jobs and insights
+
+@Auth
+func load_team_workload() throws -> TeamData {
+    return try LynJson.decode(.object(Board.loadTeamWorkload()))
+}
+
+@Auth
+func send_sprint_digest(recipientEmail: String) throws -> SentDigest {
+    let user = try Board.requireLead()
+    let to = recipientEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try validate(["email": .string(to)], ["email": "required|email"])
+    let lines = try load_team_workload().members.map { m in
+        "- \(m.name) (\(m.title)): \(m.open_pts)/\(m.capacity_pts) pts (\(m.utilization_pct)% — \(m.status))"
+    }
+    let text = "SprintFlow Team Workload Digest\n===============================\n" + lines.joined(separator: "\n") + "\n"
+    let mail = try MailMessage().to(to).subject("SprintFlow Workload Digest").html("<pre>\(Html.escape(text))</pre>").text(text)
+    let id = try Mailer.queue(mail, queueName: "mail")
+    _ = try Queue.work(queue: "mail", maxJobs: 5) // so the demo shows it at once; otherwise `lyns queue:work --queue mail`
+    Board.logActivity(projectId: 1, taskId: nil, actor: user["name"]?.stringValue ?? "Lead", action: "sent_digest", summary: "Queued workload digest email to \(to)")
+    return SentDigest(jobId: Int(id), to: to)
+}
+
+@Auth
+@Service("analytics")
+func load_insights(_ projectCode: String = "SFL") throws -> InsightsData {
+    return try LynJson.decode(.object(Board.loadInsights(projectCode: projectCode)))
+}
+
+@Auth
+func dispatch_auto_balance(projectId: Int) throws -> StartedJob {
+    return try Board.start("auto_balance_sprint", projectId, by: Board.requireLead())
+}
+
+@Auth
+func dispatch_project_export(projectId: Int) throws -> StartedJob {
+    return try Board.start("export_project_csv", projectId, by: Board.requireUser())
+}
+
+/// Runs waiting jobs in this request, so that the demo needs no second program. A real app leaves them to `queue:work`.
+@Auth
+func process_kanban_jobs(max: Int = 5) throws -> Int {
+    return try Queue.work(queue: "default", maxJobs: clamp(max, 1, 20))
+}
+
+@Auth
+func job_progress(_ jobId: Int) throws -> JobState {
+    guard owns_job(jobId) else { throw RpcError("Job not found", status: 404) }
+    guard let state = Board.jobState(jobId) else {
+        return JobState(job_id: jobId, status: "queued", progress: 0, message: "Waiting for worker...", error: nil, result: nil)
+    }
+    return try LynJson.decode(state)
+}
+
+func owns_job(_ jobId: Int) -> Bool {
+    return Queue.isOwner(jobId: String(jobId), user: Auth.user())
+}
+
+@Auth
+func trigger_scheduled_tasks() throws -> [String] {
+    _ = try Board.requireLead()
+    return try Schedule.list().map { task in
+        try task.run()
+        return task.name
+    }
+}

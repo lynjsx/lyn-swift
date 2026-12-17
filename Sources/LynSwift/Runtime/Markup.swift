@@ -154,6 +154,17 @@ extension ComponentContext {
         held[id] = value
         return value
     }
+    /// `let first = items.prefix(3)`, `let start = name.prefix(2)`: the browser has them as an array, and a string
+    @discardableResult
+    public func hold<T: Encodable>(_ id: Int, _ kind: String, _ value: ArraySlice<T>) -> ArraySlice<T> {
+        hold(id, kind, Array(value))
+        return value
+    }
+    @discardableResult
+    public func hold(_ id: Int, _ kind: String, _ value: Substring) -> Substring {
+        hold(id, kind, String(value))
+        return value
+    }
     /// Whether a value isn't nil, for a condition (`if let x = value`).
     @discardableResult
     public func some<T>(_ id: Int, _ value: T?) -> T? {

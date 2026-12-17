@@ -149,10 +149,12 @@ public final class LynProject: @unchecked Sendable {
                 symbols.add(scan)
             } catch let e as CompileError { errors.append(e) } catch { errors.append(CompileError(error.localizedDescription, file: path)) }
         }
-        // The types of the project's own Swift: their fields are what the browser gets (what else is there is swiftc's)
+        // The project's own Swift: the fields of its types are what the browser gets, and its functions' results have types (what else is there is swiftc's)
         for path in swiftFiles() {
             guard let text = try? String(contentsOfFile: path, encoding: .utf8), let scan = try? FileScan(Src(text, file: path)) else { continue }
             for t in scan.types where symbols.types[t.name] == nil { symbols.types[t.name] = t }
+            for f in scan.functions where symbols.functions[f.name] == nil && !f.isPrivate { symbols.swiftFunctions[f.name] = f.returns }
+            for (n, t) in scan.globals where symbols.globals[n] == nil { symbols.globals[n] = t }
         }
         symbols.complete = true
         return (symbols, errors)

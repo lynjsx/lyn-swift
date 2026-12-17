@@ -5,11 +5,14 @@ import Foundation
 public final class AppBuilder {
     public let project: LynProject
     public let release: Bool
+    /// Where `swift build` keeps what it made: apps that share one compile the framework once (the tests do)
+    private let scratch: String?
     private let fm = FileManager.default
 
-    public init(project: LynProject, release: Bool = false) {
+    public init(project: LynProject, release: Bool = false, scratch: String? = nil) {
         self.project = project
         self.release = release
+        self.scratch = scratch
     }
 
     public struct Failure: Error, LocalizedError {
@@ -146,7 +149,7 @@ public final class AppBuilder {
     /// Compiles the app; returns its program.
     public func build() throws -> String {
         try write()
-        let scratch = (dir as NSString).appendingPathComponent(".build")
+        let scratch = scratch ?? (dir as NSString).appendingPathComponent(".build")
         var args = ["swift", "build", "--package-path", dir, "--scratch-path", scratch, "--product", "App"]
         if release { args += ["-c", "release"] }
         let (status, output) = try Self.run(args)

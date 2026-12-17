@@ -96,7 +96,7 @@ public enum Auth {
 
     private static let state = Locked(ConfigState())
     /// Who this request's token or calling service says the user is
-    private struct Mine { var propagatedUser: [String: LynValue]?; var activeTokenJti: String?; var activeTokenExp: TimeInterval? }
+    private struct Mine { var inConsole = false; var propagatedUser: [String: LynValue]?; var activeTokenJti: String?; var activeTokenExp: TimeInterval? }
     private static let mine = PerRequest(Mine())
     static func clearRequest() { mine.clear() }
 
@@ -276,9 +276,8 @@ public enum Auth {
         if let prop = mine.current.propagatedUser {
             return prop
         }
-        if let adminAuth = Session.get("_lyn_admin_auth")?.dictionaryValue {
-            return stripPassword(adminAuth)
-        }
+        // Who signed in at the admin console is the user there, and not in the app
+        if mine.current.inConsole, let admin = Session.get(AdminPanel.sessionAuthKey)?.dictionaryValue { return stripPassword(admin) }
         if let sess = Session.get(sessionUserKey)?.dictionaryValue {
             return stripPassword(sess)
         }
@@ -287,6 +286,9 @@ public enum Auth {
         }
         return nil
     }
+
+    /// This request is one to the admin console.
+    static func enterConsole() { mine.current.inConsole = true }
 
     public static func check() -> Bool {
         user() != nil

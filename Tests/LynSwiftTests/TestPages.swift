@@ -6,10 +6,10 @@ enum TestPages {
 
     static var files: [String: String] {
         var out = [
-            "lyn.json": "{ \"pages\": \"ui/pages\", \"bootstrap\": \"app/bootstrap.swift\" }", "app/bootstrap.swift": bootstrap,
+            "lyn.json": "{ \"pages\": \"ui/pages\", \"bootstrap\": \"app/bootstrap.swift\" }", "app/bootstrap.swift": bootstrap, "app/words.swift": "func aWord(_ i: Int) -> String { [\"zero\", \"some\"][i] }\n",
             "ui/guards.lyns": guards, "ui/pages/staff/layout.lyns": "import LynSwift\n\n@Auth\nfunc StaffLayout(children: LynNode) -> LynNode { return (<div class=\"staff\">{children}</div>) }\n",
             "ui/pages/staff/index.lyns": "import LynSwift\n\nfunc Staff() -> LynNode { return (<p>staff only</p>) }\n",
-            "ui/rows.lyns": rows, "ui/pages/home.lyns": home,
+            "ui/rows.lyns": rows, "database/migrations/001_notes.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\n-- down\nDROP TABLE notes;\n", "ui/pages/home.lyns": home,
             "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity
         ]
         for (name, c) in conditions {
@@ -28,10 +28,13 @@ enum TestPages {
     struct Account: Codable { let name: String; let secret: String }
     struct Good: Codable { let name: String; let cost: Double }
 
+    struct Mail: Codable { var sent = false; var tries = 3; var to = ["a"]; var note: String? = nil }
+    func refuse() throws -> String { throw RpcError("Full", status: 409, data: ["left": 2]) }
     func loadSecret() -> String { return ["S3C", "RET"].joined() }
     func admin_wipe() -> String { return loadSecret() }
     func uncalled() -> String { return loadSecret() }
     private func hidden() -> String { return loadSecret() }
+    @Service("numbers")
     func fetched(n: Int) -> Int { return n * 2 }
     @Admin(group: "Shop")
     func wipeShop() -> String { return "wiped" }
@@ -41,6 +44,11 @@ enum TestPages {
         guard at < ids.count else { throw RpcError("No item \\(at)", status: 404) }
         return item(ids[at])
     }
+
+    @Route("POST", "/api/notes")
+    func addNote(text: String) throws -> Int64 { return try Queue.dispatch("note", payload: ["text": .string(text)]) }
+    @Route("GET", "/api/notes")
+    func notes() throws -> [String] { return try Db.table("notes").orderBy("id").get().compactMap { $0["body"]?.stringValue } }
 
     @Route("GET", "/api/health")
     func health() -> [String: Bool] { return ["ok": true] }
@@ -84,6 +92,10 @@ enum TestPages {
     func bootstrap(_ app: LynApp) throws {
         Attributes.registerMiddleware("Team", TeamOnly())
         Live.channel("people") { _, _ in true }
+        Queue.register("note") { payload, _ in
+            try Db.execute("INSERT INTO notes (body) VALUES (?)", [.string(try shout(text: payload["text"]?.stringValue ?? ""))])
+        }
+        Schedule.call("tick", expression: "* * * * *") { _ = try Queue.dispatch("note", payload: ["text": "tick"], queue: "low") }
         app.routes.addEndpoint(EndpointRoute(pattern: "/signin", name: "signin", params: [RpcParamSpec("may", type: .string)]) { request, args in
             Auth.login(["id": "7", "name": "Ann", "permissions": .array([args["may"] ?? ""])], request: request)
             return Response.text("in")
@@ -316,7 +328,20 @@ enum TestPages {
             ("ifexpr", ("let label = if n > 1 { \"many\" } else if n > 0 { \"some\" } else { \"zero\" }\nreturn \(page("{label}"))", three)),
             ("lines", ("let label = \"\"\"\n  \\(n > 0 ? \"so\" : \"ze\")\\\n  \\(n > 0 ? \"me\" : \"ro\")\n  \"\"\"\nreturn \(page("{label}"))", two)),
             ("keypath", ("let all = [item(1), item(2)]\nlet label = all.filter { $0.id <= n }.map(\\.label).joined(separator: \"+\")\nreturn \(page("{label}"))", ["", "#1", "#1+#2"])),
+            ("lets", ("let rows = [2, 1].map { k in\n    let up = n > 0\n    let word = up ? \"so\" : \"ze\"\n    return k == 2 ? word : up ? \"me\" : \"ro\"\n}\nreturn \(page("{rows.joined()}"))", two)),
+            ("letsnode", ("return (<main><button id=\"inc\" onClick={() => n += 1}>inc</button><p id=\"label\">{[1].map { k in\n    let up = n >= k\n    return <b>{up ? \"some\" : \"zero\"}</b>\n}}</p></main>)", two)),
+            ("listen", ("return (<main onMount={() => { let on = { (e: Event) in n = n + 1 }; document.addEventListener(\"click\", on); return { document.removeEventListener(\"click\", on) } }}><button id=\"inc\">inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
             // Locals that change on the way to where they are read
+            ("helpers", ("func add(_ k: Int) {\n _ = fetched(n: 1)\n n += k\n}\nfunc one() {\n add(1)\n}\nreturn (<main><button id=\"inc\" onClick={one}>inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
+            ("slices", ("let word = \"some more\".prefix(4)\nlet all = [\"zero\", \"one\"].prefix(1)\nreturn \(page("{n > 0 ? String(word) : all.joined()}"))", two)),
+            ("ownswift", ("let word = aWord(1)\nvar label = state(aWord(0))\nreturn \(page("{n > 0 ? word : label}"))", two)),
+            ("shallow", ("return \(page("{n > 0 ? \"some\" : \"zero\"}", "{ n += 1; navigate(\"/shallow?n=1\", shallow: true) }"))", two)),
+            ("asks", ("return (<main><button id=\"inc\" onClick={() => { if window.confirm(\"Sure?\") { n += 1 } }}>inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
+            ("asksguard", ("return (<main><button id=\"inc\" onClick={() => { guard confirm(\"Sure?\"), Bool(window.confirm(\"Really?\")) else { return }; n += 1 }}>inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
+            ("asksnot", ("return (<main><button id=\"inc\" onClick={() => { if n > 5 || !window.confirm(\"Sure?\") { return }; n += 1 }}>inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
+            ("untyped", ("var one = state(Mail())\nreturn \(page("{one.sent ? \"some\" : \"zero\"}", "one.sent = one.tries + one.to.count == 4"))", two)),
+            ("caught", ("var said = state(\"zero\")\nreturn (<main><button id=\"inc\" onClick={() => { do { _ = try refuse() } catch { said = \"\\(error.status ?? 0) \\(error.data[\"left\"]?.intValue ?? 0) \\(error.localizedDescription)\" } }}>inc</button><p id=\"label\">{said}</p></main>)", ["zero", "409 2 Full", "409 2 Full"])),
+            ("caughtas", ("var said = state(\"zero\")\nreturn (<main><button id=\"inc\" onClick={() => { do { _ = try refuse() } catch let e as RpcError { said = e.status == 409 ? \"some\" : \"zero\" } catch { said = \"other\" } }}>inc</button><p id=\"label\">{said}</p></main>)", two)),
             ("each", ("var sum = 0\n[3, 4].forEach { sum += $0 }\nreturn \(page("{n > 0 ? \"\\(sum)\" : \"zero\"}"))", ["zero", "7", "7"])),
             ("pop", ("var xs = [\"some\", \"x\"]\nlet last = xs.popLast()\nreturn \(page("{n > 0 && last == \"x\" ? xs.joined() : \"zero\"}"))", two)),
             ("mutfn", ("var word = \"x\"\nfunc set() { word = \"some\" }\nset()\nreturn \(page("{n > 0 ? word : \"zero\"}"))", two)),

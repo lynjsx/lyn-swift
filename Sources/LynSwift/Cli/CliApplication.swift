@@ -30,20 +30,13 @@ public enum CliApplication {
             case "compile": return try cmdCompile(rest)
             case "cache": return try cmdCache(rest)
             case "clear": return try cmdClear(rest)
-            case "migrate": return try cmdMigrate(rest)
-            case "migrate:rollback": return try cmdMigrateRollback(rest)
-            case "migrate:status": return try cmdMigrateStatus(rest)
             case "make": return try cmdMakeComponent(rest)
             case "make:model": return try cmdMakeModel(rest)
             case "make:crud": return try cmdMakeCrud(rest)
             case "make:migration": return try cmdMakeMigration(rest)
-            case "queue:work": return try cmdQueueWork(rest)
-            case "queue:status": return try cmdQueueStatus(rest)
-            case "queue:failed": return try cmdQueueFailed(rest)
-            case "queue:retry": return try cmdQueueRetry(rest)
-            case "schedule:list": return cmdScheduleList()
-            case "schedule:run": return cmdScheduleRun()
-            case "schedule:work": return cmdScheduleWork(rest)
+            case "migrate", "migrate:rollback", "migrate:status": return try AppCommands.migrate(cmd, rest)
+            case "queue:work", "queue:status", "queue:failed", "queue:retry", "schedule:list", "schedule:run", "schedule:work":
+                return try AppCommands.inApp(cmd, rest)
             case "split:plan": return try cmdSplitPlan(rest)
             case "service:keygen": return cmdServiceKeygen(rest)
             case "ui:list": return cmdUiList()
@@ -84,14 +77,16 @@ public enum CliApplication {
           clear [dir]                           Delete compiled .lyn-cache
 
         Database, Queue & Scheduler:
-          migrate [dir]                         Run pending SQL migrations
+          migrate [dir] [--path=database/migrations]  Run pending SQL migrations
           migrate:rollback [dir] [--steps=1]    Rollback last migration batch
           migrate:status [dir]                  Show migration status
-          queue:work [dir] [--queue=default --max-jobs=0]
+          queue:work [dir] [--queue=high,default --max-jobs=N --stop-when-empty]
+                                                Run the app's jobs until you stop it
           queue:status [dir]                    Show queue metrics
           queue:failed [dir]                    List dead-letter failed jobs
           queue:retry <id|all> [dir]            Retry failed job(s)
-          schedule:list | schedule:run | schedule:work
+          schedule:list | schedule:run | schedule:work [dir] [--once]
+                                                The app's tasks: list them, run those that are due, or run them every minute
 
         Generators, UI Kit, Mesh & Tooling:
           make <Name> [dir] [--island]          Create a .lyns component
@@ -327,70 +322,26 @@ public enum CliApplication {
 
     private static func cmdServe(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
-        let host = flagValue("--host", in: args) ?? "127.0.0.1"
-        let port = UInt16(flagValue("--port", in: args) ?? "8080") ?? 8080
-        let enableAdmin = args.contains("--admin")
-        let noHot = args.contains("--no-hot")
-        if let svc = flagValue("--service", in: args) {
-            Env.set("LYN_SERVICE", svc)
-        }
-
         let project = LynProject(rootDir: dir)
         guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
-        let detectedDemo = DemoBootstrap.detect(projectDir: project.rootDir)
-        if detectedDemo == nil {
-            // The project's own app, compiled
-            var rest = ["--host", host, "--port", flagValue("--port", in: args) ?? "8080"]
-            if let s = flagValue("--service", in: args) { rest += ["--service", s] }
-            rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
-            return try AppBuilder(project: project, release: Env.isProduction()).serve(rest)
-        }
-        _ = try project.refresh(force: true)
-
-        let app = LynApp(project: project)
-        if let demo = detectedDemo {
-            print("  Demo:   \(demo.rawValue) (full SQLite-backed showcase runtime enabled)")
-        }
-        if !Env.isProduction() {
-            if !noHot { _ = try app.hot() }
-            _ = try app.enableStudio()
-        }
-        if enableAdmin {
-            _ = try app.enableAdmin(AdminPanelConfig(requireLogin: Env.isProduction()))
-        }
-
-        print("Lyn-Swift serving \(project.rootDir) at http://\(host):\(port)")
-        if app.studio != nil { print("  Studio: http://\(host):\(port)\(Studio.prefix)") }
-        if app.adminPanel != nil { print("  Admin:  http://\(host):\(port)\(AdminPanel.defaultPrefix)") }
-        _ = try app.serve(host: host, port: port, blocking: true)
-        return 0
+        var rest = ["--host", flagValue("--host", in: args) ?? "127.0.0.1", "--port", flagValue("--port", in: args) ?? "8080"]
+        if let s = flagValue("--service", in: args) { rest += ["--service", s] }
+        rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
+        return try AppBuilder(project: project, release: Env.isProduction()).serve(rest)
     }
 
     private static func cmdBuild(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
         let outDir = flagValue("--out", in: args) ?? (dir as NSString).appendingPathComponent("dist")
         let project = LynProject(rootDir: dir)
-        if DemoBootstrap.detect(projectDir: project.rootDir) == nil {
-            print("Building \(project.rootDir) (optimized: this takes a minute or two the first time)")
-            let exe = try AppBuilder(project: project, release: true).build()
-            try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
-            let dest = (outDir as NSString).appendingPathComponent("app")
-            try? FileManager.default.removeItem(atPath: dest)
-            try FileManager.default.copyItem(atPath: exe, toPath: dest)
-            print("Built \(dest). Run it in the project's folder, or with --dir: LYN_ENV=production \(dest) --port 8080")
-            return 0
-        }
-        // A showcase app, whose code is in this CLI: its first page
-        _ = try project.refresh(force: true)
+        guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
+        print("Building \(project.rootDir) (optimized: this takes a minute or two the first time)")
+        let exe = try AppBuilder(project: project, release: true).build()
         try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
-
-        let app = LynApp(project: project)
-        let html = app.handle(Request(method: "GET", uri: "/")).bodyString
-        try html.write(toFile: (outDir as NSString).appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
-        if let lynJs = BrowserRuntime.source(for: "lyn") {
-            try lynJs.write(toFile: (outDir as NSString).appendingPathComponent("lyn.js"), atomically: true, encoding: .utf8)
-        }
-        print("Built static bundle into \(outDir)")
+        let dest = (outDir as NSString).appendingPathComponent("app")
+        try? FileManager.default.removeItem(atPath: dest)
+        try FileManager.default.copyItem(atPath: exe, toPath: dest)
+        print("Built \(dest). Run it in the project's folder, or with --dir: LYN_ENV=production \(dest) --port 8080")
         return 0
     }
 
@@ -422,38 +373,6 @@ public enum CliApplication {
         let project = LynProject(rootDir: targetDir(from: args))
         try project.clear()
         print("Cleared cache at \(project.cacheDir)")
-        return 0
-    }
-
-    private static func cmdMigrate(_ args: [String]) throws -> Int32 {
-        let dir = targetDir(from: args)
-        let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
-        _ = LynProject(rootDir: dir)
-        if !Db.isConnected() { _ = try Db.connect(Env.get("DB_DSN") ?? "sqlite:\((dir as NSString).appendingPathComponent("database/app.sqlite"))") }
-        let ran = try Migrator.migrate(directory: migDir)
-        print("Ran \(ran.count) migration(s): \(ran.joined(separator: ", "))")
-        return 0
-    }
-
-    private static func cmdMigrateRollback(_ args: [String]) throws -> Int32 {
-        let dir = targetDir(from: args)
-        let steps = Int(flagValue("--steps", in: args) ?? "1") ?? 1
-        let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
-        _ = LynProject(rootDir: dir)
-        if !Db.isConnected() { _ = try Db.connect(Env.get("DB_DSN") ?? "sqlite:\((dir as NSString).appendingPathComponent("database/app.sqlite"))") }
-        let rolled = try Migrator.rollback(directory: migDir, steps: steps)
-        print("Rolled back \(rolled.count) migration(s).")
-        return 0
-    }
-
-    private static func cmdMigrateStatus(_ args: [String]) throws -> Int32 {
-        let dir = targetDir(from: args)
-        let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
-        _ = LynProject(rootDir: dir)
-        if !Db.isConnected() { _ = try Db.connect(Env.get("DB_DSN") ?? "sqlite:\((dir as NSString).appendingPathComponent("database/app.sqlite"))") }
-        for st in try Migrator.status(directory: migDir) {
-            print("  [\(st.ran ? "ran" : "pending")] \(st.name)\(st.batch.map { " (batch \($0))" } ?? "")")
-        }
         return 0
     }
 
@@ -515,54 +434,6 @@ public enum CliApplication {
         let dest = (migDir as NSString).appendingPathComponent("\(fmt.string(from: Date()))_\(slug).sql")
         try "-- up\n\n-- down\n".write(toFile: dest, atomically: true, encoding: .utf8)
         print("Created migration \(dest)")
-        return 0
-    }
-
-    private static func cmdQueueWork(_ args: [String]) throws -> Int32 {
-        let queue = flagValue("--queue", in: args) ?? "default"
-        let maxJobs = Int(flagValue("--max-jobs", in: args) ?? "0") ?? 0
-        let n = try Queue.work(queue: queue, maxJobs: maxJobs)
-        print("Processed \(n) job(s) on queue '\(queue)'.")
-        return 0
-    }
-
-    private static func cmdQueueStatus(_ args: [String]) throws -> Int32 {
-        print(LynValue.object(Queue.stats()).toJSONString(pretty: true))
-        return 0
-    }
-
-    private static func cmdQueueFailed(_ args: [String]) throws -> Int32 {
-        print(LynValue.array(Queue.failed().map { .object($0) }).toJSONString(pretty: true))
-        return 0
-    }
-
-    private static func cmdQueueRetry(_ args: [String]) throws -> Int32 {
-        let arg = args.first ?? "all"
-        let id = arg == "all" ? nil : Int64(arg)
-        let n = try Queue.retryFailed(id: id)
-        print("Retried \(n) failed job(s).")
-        return 0
-    }
-
-    private static func cmdScheduleList() -> Int32 {
-        for t in Schedule.list() {
-            print("  \(t.cron.expression)  \(t.name)\(t.withoutOverlappingFlag ? " [no-overlap]" : "")")
-        }
-        return 0
-    }
-
-    private static func cmdScheduleRun() -> Int32 {
-        let results = Schedule.runDue()
-        var failed = false
-        for r in results {
-            print("  [\(r.status)] \(r.name)\(r.error.map { " — \($0)" } ?? "")")
-            if r.status == "failed" { failed = true }
-        }
-        return failed ? 1 : 0
-    }
-
-    private static func cmdScheduleWork(_ args: [String]) -> Int32 {
-        _ = cmdScheduleRun()
         return 0
     }
 
@@ -651,7 +522,7 @@ public enum CliApplication {
     /// Flags that take a value as the next argument (`--port 8080`), which is not a folder or a name.
     private static let valueFlags: Set<String> = [
         "--host", "--port", "--replicas", "--service", "--out", "--format", "--queue", "--max-jobs", "--steps",
-        "--dir", "--name", "--version", "--out-swift", "--out-js", "--status"
+        "--dir", "--name", "--version", "--out-swift", "--out-js", "--status", "--path"
     ]
 
     /// The arguments that are neither flags nor the values of flags.

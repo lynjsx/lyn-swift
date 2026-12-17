@@ -22,14 +22,12 @@ public final class LynApp: @unchecked Sendable {
     public var cspNonce: String?
     /// The file where `lyns serve` says how the last build went (see AppBuilder)
     var buildStatus: String?
-    public var onProjectRefresh: (@Sendable () -> Void)?
 
     public init(project: LynProject? = nil, routes: RouteTable? = nil) {
         self.project = project
         self.routes = routes ?? project?.routes ?? RouteTable()
         if let p = project {
             self.navigation = p.config.navigation
-            _ = try? DemoBootstrap.installIfDetected(on: self, projectDir: p.rootDir)
         }
     }
 
@@ -80,6 +78,8 @@ public final class LynApp: @unchecked Sendable {
             globalMiddlewareNames: middlewares.map(\.middlewareName),
             adminPrefix: adminPanel?.config.prefix
         )
+        // A console that the bootstrap made before links to Studio too
+        if let console = adminPanel, console.config.studioUrl == nil { try enableAdmin(console.config) }
         return self
     }
 
@@ -222,7 +222,6 @@ public final class LynApp: @unchecked Sendable {
         var compileTimingHeader: String?
         if hmr != nil, let project {
             let (count, ms) = try project.refresh()
-            if count > 0 { onProjectRefresh?() }
             compileTimingHeader = String(format: "lyn-compile;dur=%.2f;desc=\"%d file(s)\"", ms, count)
         }
 

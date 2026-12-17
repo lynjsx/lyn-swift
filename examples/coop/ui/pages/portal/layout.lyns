@@ -1,0 +1,69 @@
+import LynSwift
+
+/// The portal around every member's page: the menu, with what waits for an answer, and the member's balances.
+func Portal(children: LynNode) -> LynNode {
+    var me = live(loadShell())
+    let path = Page.path()
+    let pages = [
+        ["/", "Dashboard", "Overview of your balances, active loans, governance alerts, and cooperative activity"],
+        ["/balances", "Balance View", "Member ledger, CSV export, loan obligations, and cooperative balance sheet"],
+        ["/savings", "Savings & CBU", "Deposits, withdrawals, inter-account transfers, and dividend distribution"],
+        ["/loans", "Loans & Co-Makers", "Amortization calculator, loan applications, repayments, and co-maker endorsements"],
+        ["/appliances", "Appliance Loans", "Finance coop appliances with down payment, installment calculator, and release tracking"],
+        ["/store", "Online Store", "Coop Mart member pricing, cart checkout, and staff fulfillment"],
+        ["/raffles", "Raffle Draws", "Member appreciation draws, live spinning drum, and ticket issuance"],
+        ["/approvals", "Approvals Queue", "Pending member signups, staff loan reviews, board endorsements, and petty cash"],
+        ["/employees", "Employees & Config", "Configurable loan products, staff & board roles, store inventory, and audit trail"],
+        ["/board", "Board of Directors", "Governance resolutions, director quorum voting, and high-value loan approvals"],
+        ["/petty-cash", "Petty Cash", "Custodian fund tracking, voucher lifecycle, liquidation, and replenishments"]
+    ]
+    let here = pages.first { $0[0] == path } ?? pages[0]
+    let waiting: [String: Int] = ["/loans": me.coMaker, "/store": me.orders, "/approvals": me.approvals, "/board": me.board]
+    let sections = [["Member Services", "member"], ["Operations & Governance", "office"]]
+
+    return (
+        <div class="layout">
+            <aside class="sidebar">
+                <div class="brand">
+                    <div class="brand-mark">BC</div>
+                    <div><div class="brand-title">BayaniCoop</div><div class="brand-sub">Member &amp; Treasury Portal</div></div>
+                </div>
+                {sections.map { section in
+                    let links = section[1] == "member" ? pages.prefix(7) : pages.suffix(4)
+                    return (
+                        <div key={section[1]}>
+                            <div class="nav-section-label">{section[0]}</div>
+                            <nav class="nav-list">
+                                {links.map { l in
+                                    let count = waiting[l[0]] ?? 0
+                                    return <a key={l[0]} href={l[0]} class={l[0] == path ? "nav-link active" : "nav-link"}><span>{l[1]}</span>{count > 0 ? <span class="nav-pill">{count}</span> : nil}</a>
+                                }}
+                            </nav>
+                        </div>
+                    )
+                }}
+                <div class="sidebar-footer">
+                    <div class="user-chip">
+                        <div class="user-chip-name">{me.name}</div>
+                        <div class="user-chip-role">{me.memberCode} · {me.role}</div>
+                    </div>
+                    <div class="row-actions" style="margin-top:8px">
+                        <a class="btn btn-sm" href="/_lyn/studio" data-reload style="flex:1;text-align:center">Studio</a>
+                        <button type="button" class="btn btn-sm" style="flex:1" onClick={() => navigate(signOut(), reload: true)}>Sign Out</button>
+                    </div>
+                </div>
+            </aside>
+            <div class="main-col">
+                <header class="topbar">
+                    <div><h1>{here[1]}</h1><div class="topbar-sub">{here[2]}</div></div>
+                    <div class="topbar-actions">
+                        <span class="badge badge-primary">CBU: ₱{formatNumber(me.shareCapital, 2)}</span>
+                        <span class="badge badge-success">Savings: ₱{formatNumber(me.regularSavings, 2)}</span>
+                        <span class="badge badge-info">Pts: {me.rewardPoints}</span>
+                    </div>
+                </header>
+                <main class="content">{children}</main>
+            </div>
+        </div>
+    )
+}

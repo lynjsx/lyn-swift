@@ -1,0 +1,51 @@
+import LynSwift
+
+func Login() -> LynNode {
+    Page.title("Sign In — BayaniCoop")
+    let people = demoMembers()
+    var email = state("elena@coop.local")
+    var password = state("coop1234")
+    var problem = state("")
+    var busy = state(false)
+
+    func submit(e: Event) {
+        e.preventDefault()
+        busy = true
+        problem = ""
+        do {
+            navigate(try signIn(email, password), reload: true)
+        } catch {
+            problem = error.localizedDescription
+        }
+        busy = false
+    }
+
+    return (
+        <div class="auth-page">
+            <div class="auth-card">
+                <div class="brand" style="margin-bottom:16px">
+                    <div class="brand-mark">BC</div>
+                    <div>
+                        <div class="brand-title" style="color:var(--text)">BayaniCoop</div>
+                        <div class="brand-sub" style="color:var(--muted)">Multi-Purpose Cooperative Portal</div>
+                    </div>
+                </div>
+                {!problem.isEmpty ? <div class="alert alert-danger">{problem}</div> : nil}
+                <form class="form-grid" onSubmit={submit}>
+                    <label class="field full"><span>Email</span><input type="email" value={email} onInput={(e) => email = e.target.value} required /></label>
+                    <label class="field full"><span>Password</span><input type="password" value={password} onInput={(e) => password = e.target.value} required /></label>
+                    <div class="field full"><button type="submit" class="btn btn-primary" disabled={busy} style="width:100%">{busy ? "Signing in..." : "Sign In"}</button></div>
+                </form>
+                <p class="muted" style="margin:12px 0 8px;font-size:.84rem">Or continue as a demo member (password: coop1234):</p>
+                <div class="demo-grid">
+                    {people.map { p in
+                        <button key={p.email} type="button" class="demo-btn" onClick={() => navigate(try switchDemo(p.email), reload: true)}>
+                            <span class="demo-name">{p.name}</span><span class="demo-role">{p.role}</span>
+                        </button>
+                    }}
+                </div>
+                <p class="muted" style="margin-top:14px;font-size:.85rem">New member? <a href="/signup">Apply for cooperative membership →</a></p>
+            </div>
+        </div>
+    )
+}
