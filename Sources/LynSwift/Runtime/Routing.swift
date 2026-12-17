@@ -340,7 +340,7 @@ public final class RouteTable: @unchecked Sendable {
     }
 
     /// Dispatches page routes with canonical 308 redirects (H-09), 405 checks, layouts `<lyn-slot>`, and `NotFound`.
-    public func handlePage(_ request: Request, hmrPath: String? = nil, rpcPath: String = ServerRegistry.defaultPath) -> Response {
+    public func handlePage(_ request: Request, hmrPath: String? = nil, rpcPath: String = ServerRegistry.defaultPath, runtimePath: String = BrowserRuntime.defaultPath) -> Response {
         let canonical = Self.canonicalPath(request.path)
         // H-09 canonical redirect (never produces //host or /\host)
         if request.path != canonical && !request.path.isEmpty {
@@ -377,7 +377,8 @@ public final class RouteTable: @unchecked Sendable {
                 request: reqWithParams,
                 defaultStatus: 200,
                 hmrPath: hmrPath,
-                rpcPath: rpcPath
+                rpcPath: rpcPath,
+                runtimePath: runtimePath
             )
         }
 
@@ -392,7 +393,8 @@ public final class RouteTable: @unchecked Sendable {
                 request: request,
                 defaultStatus: 404,
                 hmrPath: hmrPath,
-                rpcPath: rpcPath
+                rpcPath: rpcPath,
+                runtimePath: runtimePath
             )
         }
         return Response.text("404 Not Found", status: 404)
@@ -406,7 +408,8 @@ public final class RouteTable: @unchecked Sendable {
         request: Request,
         defaultStatus: Int,
         hmrPath: String?,
-        rpcPath: String
+        rpcPath: String,
+        runtimePath: String
     ) -> Response {
         let navMode = lock.withLock { navigationMode }
         let pagesSnapshot = lock.withLock { pages }
@@ -468,6 +471,7 @@ public final class RouteTable: @unchecked Sendable {
                     hasInteractiveIslands: assets.hasInteractive,
                     hasLiveSubscriptions: assets.hasLive,
                     rpcPath: rpcPath,
+                    runtimePath: runtimePath,
                     navigation: navMode,
                     layouts: layouts,
                     hmrPath: hmrPath
@@ -490,7 +494,8 @@ public final class RouteTable: @unchecked Sendable {
                     request: request,
                     defaultStatus: 404,
                     hmrPath: hmrPath,
-                    rpcPath: rpcPath
+                    rpcPath: rpcPath,
+                    runtimePath: runtimePath
                 )
             }
             return Response.text("404 Not Found", status: 404)

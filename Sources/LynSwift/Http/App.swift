@@ -226,7 +226,8 @@ public final class LynApp: @unchecked Sendable {
         var pageRes = routes.handlePage(
             request,
             hmrPath: hmr != nil ? Hmr.path : nil,
-            rpcPath: rpcPath
+            rpcPath: rpcPath,
+            runtimePath: runtimePath
         )
         if let ct = compileTimingHeader {
             let renderMs = Date().timeIntervalSince(renderStart) * 1000.0
