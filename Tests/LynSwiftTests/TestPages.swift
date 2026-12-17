@@ -316,6 +316,9 @@ enum TestPages {
             ("ifexpr", ("let label = if n > 1 { \"many\" } else if n > 0 { \"some\" } else { \"zero\" }\nreturn \(page("{label}"))", three)),
             ("lines", ("let label = \"\"\"\n  \\(n > 0 ? \"so\" : \"ze\")\\\n  \\(n > 0 ? \"me\" : \"ro\")\n  \"\"\"\nreturn \(page("{label}"))", two)),
             ("keypath", ("let all = [item(1), item(2)]\nlet label = all.filter { $0.id <= n }.map(\\.label).joined(separator: \"+\")\nreturn \(page("{label}"))", ["", "#1", "#1+#2"])),
+            ("lets", ("let rows = [2, 1].map { k in\n    let up = n > 0\n    let word = up ? \"so\" : \"ze\"\n    return k == 2 ? word : up ? \"me\" : \"ro\"\n}\nreturn \(page("{rows.joined()}"))", two)),
+            ("letsnode", ("return (<main><button id=\"inc\" onClick={() => n += 1}>inc</button><p id=\"label\">{[1].map { k in\n    let up = n >= k\n    return <b>{up ? \"some\" : \"zero\"}</b>\n}}</p></main>)", two)),
+            ("listen", ("return (<main onMount={() => { let on = { (e: Event) in n = n + 1 }; document.addEventListener(\"click\", on); return { document.removeEventListener(\"click\", on) } }}><button id=\"inc\">inc</button><p id=\"label\">{n > 0 ? \"some\" : \"zero\"}</p></main>)", two)),
             // Locals that change on the way to where they are read
             ("each", ("var sum = 0\n[3, 4].forEach { sum += $0 }\nreturn \(page("{n > 0 ? \"\\(sum)\" : \"zero\"}"))", ["zero", "7", "7"])),
             ("pop", ("var xs = [\"some\", \"x\"]\nlet last = xs.popLast()\nreturn \(page("{n > 0 && last == \"x\" ? xs.joined() : \"zero\"}"))", two)),

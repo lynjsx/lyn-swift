@@ -806,6 +806,10 @@ struct SwiftParser {
         while toks[k].kind == .ident && toks[k].text != "in" {
             found.append(toks[k].text)
             k += 1
+            if paren && toks[k].text == ":" { // (e: Event)
+                k += 1
+                while k < end && ![",", ")"].contains(toks[k].text) { k += 1 }
+            }
             if toks[k].text == "," { k += 1 } else { break }
         }
         if paren && toks[k].text == ")" { k += 1 }

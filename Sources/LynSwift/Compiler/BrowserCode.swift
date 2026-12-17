@@ -358,6 +358,7 @@ extension ComponentCompiler {
         case .call(let f, let args): return try call(e, f, args, cx)
         case .jsx(let j): return Code(dry > 0 ? "" : try node(j, cx), .node)
         case .assign: throw error("An assignment stands alone", e.r.lowerBound)
+        case .closure(let c) where cx.handler: return try listener(c, cx)
         case .closure: throw error("The browser can only run a closure given to map, filter and the like", e.r.lowerBound)
         case .tuple, .dot, .bad, .unary: throw notTranslated(e, cx)
         }
@@ -592,7 +593,6 @@ extension ComponentCompiler {
             }
             throw error("Write this as a closure: { x in ... }", a.value.r.lowerBound)
         }
-        guard let body = c.single else { throw error("In the browser, a closure here is one expression", a.value.r.lowerBound) }
         var inner = cx
         inner.site.certain = false
         var names: [String] = []
@@ -607,11 +607,30 @@ extension ComponentCompiler {
             }
         }
         if c.params.count > params.count { throw error("This closure takes \(params.count) value\(params.count == 1 ? "" : "s")", a.value.r.lowerBound) }
+        // `let`s, then the value
+        var locals = ""
+        var value: Ex?
+        for (i, s) in c.body.enumerated() {
+            switch s.k {
+            case .local(let names, let type, let e?, _) where names.count == 1 && i < c.body.count - 1:
+                let t = type.map(Type.parse) ?? infer(e, inner.env)
+                let v = isMarkup(e, inner.env) ? Code(dry > 0 ? "" : try child(e, inner), .node) : try part(e, inner)
+                let name = "l_\(names[0])_\(newEpoch())"
+                locals += "const \(name)=\(v.type == .node ? v.js : try converted(v, to: t, e, "'\(names[0])'"));"
+                let local = val(.bound(name), t)
+                bounds[local.id] = (v.path, v.origin)
+                declare(names[0], local, &inner.env)
+            case .ret(let e?) where i == c.body.count - 1: value = e
+            case .expr(let e) where i == c.body.count - 1: value = e
+            default: throw error("In the browser, a closure here is `let`s and a value: write what it decides with `?:`", s.r.lowerBound)
+            }
+        }
+        guard let body = value else { throw error("This closure gives no value", a.value.r.lowerBound) }
         let wantsNode = isMarkup(body, inner.env)
         let r = wantsNode ? Code(dry > 0 ? "" : try child(body, inner), .node) : try part(body, inner)
         let js = r.js.hasPrefix("{") ? "(\(r.js))" : r.js
         if !Self.hasFields(r.type) { use(r, whole: true, inner) }
-        return Code("((\(names.joined(separator: ",")))=>\(js))", r.type).at(r)
+        return Code("((\(names.joined(separator: ",")))=>\(locals.isEmpty ? js : "{\(locals)return \(r.js)}"))", r.type).at(r)
     }
 
     private func call(_ e: Ex, _ f: Ex, _ args: [Arg], _ cx: Cx) throws -> Code {
@@ -637,6 +656,7 @@ extension ComponentCompiler {
             if case .id("Page") = b.k { return try page(e, n, args, cx) }
             if cx.handler, case .id(let g) = root(b).k, cx.env[g] == nil, Self.browserGlobals.contains(g) {
                 let base = try code(b, cx).js
+                // (a closure given to the browser runs when its event does)
                 return Code("\(base).\(n)(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", .unknown)
             }
             return try method(e, b, n, opt, args, cx)
@@ -715,7 +735,15 @@ extension ComponentCompiler {
         case "print" where cx.handler: return Code("console.log(\(try args.map { try code($0.value, cx).js }.joined(separator: ",")))", .void)
         case "navigate":
             guard cx.handler else { throw error("navigate() goes in an event handler. To send a visitor elsewhere while rendering, use Page.redirect()", e.r.lowerBound) }
-            return Code("window.__lyn.navigate(\(try converted(arg(0), to: .string, args[0].value, "navigate()'s argument")))", .void)
+            var options: [String] = []
+            for a in args.dropFirst() {
+                switch a.label {
+                case "replace", "reload", "shallow": options.append("\(a.label!):\(try bool(a.value, cx))")
+                case "title": options.append("title:\(try converted(code(a.value, cx), to: .string, a.value, "the title"))")
+                default: throw error("navigate(url) takes replace:, reload:, shallow: and title:", a.value.r.lowerBound)
+                }
+            }
+            return Code("window.__lyn.navigate(\(try converted(arg(0), to: .string, args[0].value, "navigate()'s argument"))\(options.isEmpty ? "" : ",{\(options.joined(separator: ","))}"))", .void)
         default:
             if dry > 0 { return Code("", symbols.types[n] != nil ? .named(n) : .unknown) }
             if n.first?.isUppercase == true { throw notTranslated(e, cx) }
@@ -887,6 +915,21 @@ extension ComponentCompiler {
             throw error("The type of `\(src[b.r].prefix(40))` isn't known here. Give it one, so the browser computes the same: `var x: [String] = ...`", b.r.lowerBound)
         }
         throw error("The browser can't run `.\(n)()` on \(article(base.type.wrapped)). Compute it in a `let` that reads no state, or in a server function", e.r.lowerBound)
+    }
+
+    /// A closure as a value in a handler: a listener (`document.addEventListener("keydown", onKey)`), or what onMount runs
+    /// when the element goes.
+    private func listener(_ c: Closure, _ outer: Cx) throws -> Code {
+        if dry > 0 { return Code("", .unknown) }
+        var cx = outer
+        cx.epoch = newEpoch()
+        cx.phi = decided(outer.phi)
+        for p in c.params { declare(p, val(.bound("l_\(p)"), .event), &cx.env) }
+        let before = awaits
+        awaits = false
+        defer { awaits = before }
+        let body = try block(c.body, cx, returns: .void)
+        return Code("(\(awaits ? "async" : "")(\(c.params.map { "l_\($0)" }.joined(separator: ",")))=>\(body))", .unknown)
     }
 
     private func predicate(_ c: Code, _ a: Arg) throws -> String {
