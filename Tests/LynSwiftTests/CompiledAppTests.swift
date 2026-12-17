@@ -1,0 +1,258 @@
+import XCTest
+import Foundation
+@testable import LynSwift
+
+/// An app of our own, as `lyns serve` makes it: its Swift compiled, served over HTTP, and clicked through in Node with
+/// the real browser runtime.
+final class CompiledAppTests: XCTestCase {
+    static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
+
+    struct Seen { let label: String?; let title: String; let html: String }
+    struct Page { let uri: String; let source: String; let seen: [Seen]; let errors: [String] }
+
+    /// The app, built once for these tests.
+    final class Running: @unchecked Sendable {
+        let dir: String
+        let origin: String
+        let process: Process
+        init(_ dir: String, _ origin: String, _ p: Process) { self.dir = dir; self.origin = origin; process = p }
+    }
+    nonisolated(unsafe) static var app: Result<Running, Error>?
+
+    static func write(_ files: [String: String]) throws -> String {
+        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-app-\(UUID().uuidString)")
+        for (path, text) in files {
+            let full = (dir as NSString).appendingPathComponent(path)
+            try FileManager.default.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try text.write(toFile: full, atomically: true, encoding: .utf8)
+        }
+        return dir
+    }
+
+    private static func start() throws -> Running {
+        let dir = try write(TestPages.files)
+        let exe = try AppBuilder(project: LynProject(rootDir: dir)).build()
+        // A free port: bound once here, then the app's
+        let probe = HttpServer(host: "127.0.0.1", port: 0, publicDir: nil) { _ in Response.noContent() }
+        try probe.start(blocking: false)
+        let port = probe.boundPort
+        probe.stop()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = ["--dir", dir, "--port", "\(port)"]
+        p.standardOutput = FileHandle.nullDevice
+        p.environment = ProcessInfo.processInfo.environment.merging(["LYN_ENV": "development"]) { $1 }
+        try p.run()
+        let origin = "http://127.0.0.1:\(port)"
+        for _ in 0..<100 {
+            if (try? Data(contentsOf: URL(string: origin + "/api/health")!)) != nil { return Running(dir, origin, p) }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        p.terminate()
+        throw LynFrameworkError("The app didn't start")
+    }
+
+    private func app() throws -> Running {
+        if Self.app == nil {
+            Self.app = Result { try Self.start() }
+            if case .failure(let e) = Self.app { XCTFail(e.localizedDescription) } // (once)
+        }
+        do { return try Self.app!.get() } catch { throw XCTSkip("no app") }
+    }
+
+    override class func tearDown() {
+        if case .success(let r)? = app {
+            r.process.terminate()
+            try? FileManager.default.removeItem(atPath: r.dir)
+        }
+        app = nil
+        super.tearDown()
+    }
+
+    private func request(_ path: String, _ method: String = "GET", _ body: String? = nil, _ headers: [String: String] = [:]) throws -> (status: Int, body: String) {
+        var req = URLRequest(url: URL(string: try app().origin + path)!)
+        req.httpMethod = method
+        req.httpBody = body.map { Data($0.utf8) }
+        if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let out = Locked<(Int, String)>((0, ""))
+        let done = DispatchSemaphore(value: 0)
+        URLSession(configuration: .ephemeral).dataTask(with: req) { d, r, _ in
+            out.current = ((r as? HTTPURLResponse)?.statusCode ?? 0, d.map { String(decoding: $0, as: UTF8.self) } ?? "")
+            done.signal()
+        }.resume()
+        done.wait()
+        return out.current
+    }
+
+    private func rpc(_ fn: String, _ args: String) throws -> (status: Int, body: String) {
+        try request("/_lyn/rpc", "POST", "{\"fn\":\"\(fn)\",\"args\":\(args)}", ["X-Lyn-Rpc": "1"])
+    }
+
+    /// Opens pages and clicks; a step is a selector, or a selector and what to type there.
+    private func drive(_ pages: [(uri: String, steps: [String])]) throws -> [String: Page] {
+        let spec = LynValue.object([
+            ("origin", .string(try app().origin)), ("runtime", .string(Self.repo + "/runtime/dist/lyn.js")),
+            ("pages", .array(pages.map { p in .object([("uri", .string(p.uri)), ("steps", .array(p.steps.map { s in
+                let parts = s.components(separatedBy: "=")
+                return parts.count == 2 ? .array([.string(parts[0]), .string(parts[1])]) : .string(s)
+            }))]) }))
+        ])
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["node", Self.repo + "/test/drive.js"]
+        let (input, output) = (Pipe(), Pipe())
+        p.standardInput = input
+        p.standardOutput = output
+        try p.run()
+        DispatchQueue.global().async {
+            input.fileHandleForWriting.write(spec.toJSONData())
+            try? input.fileHandleForWriting.close()
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+        var out: [String: Page] = [:]
+        for v in try LynValue.parseJSON(data, maxDepth: 64).arrayValue ?? [] {
+            let uri = v["uri"]!.stringValue!
+            out[uri] = Page(
+                uri: uri, source: v["source"]!.stringValue!,
+                seen: v["seen"]!.arrayValue!.map { Seen(label: $0["label"]?.stringValue, title: $0["title"]!.stringValue!, html: $0["html"]!.stringValue!) },
+                errors: v["errors"]!.arrayValue!.compactMap(\.stringValue)
+            )
+        }
+        return out
+    }
+
+    // MARK: The server runs the app's own code
+
+    func testTheServerRunsTheAppsOwnSwift() throws {
+        let pages = try drive([("/own", ["#rpc"])])
+        let p = pages["/own"]!
+        XCTAssertEqual(p.errors, [])
+        XCTAssertTrue(p.source.contains("<h1>mine 42 of 2</h1>"), "a value a component computes")
+        XCTAssertEqual(p.seen.map(\.label), ["", "HEARD HEY"])
+        XCTAssertEqual(try rpc("shout", "[\"straße\"]").body, "{\"ok\":true,\"result\":\"HEARD STRASSE\"}")
+        // Arguments are the types the function takes, and errors are the function's own
+        XCTAssertEqual(try rpc("shout", "[5]").status, 400)
+        XCTAssertEqual(try rpc("pick", "[[1,2],9]").body, "{\"ok\":false,\"error\":\"No item 9\"}")
+        XCTAssertEqual(try rpc("pick", "[[1,2],9]").status, 404)
+        XCTAssertEqual(try rpc("pick", "[[\"a\"]]").status, 400)
+        XCTAssertEqual(try rpc("pick", "[[7,8]]").body, "{\"ok\":true,\"result\":{\"id\":7,\"label\":\"#7\",\"half\":3.5}}")
+    }
+
+    func testOnlyWhatHandlersCallCanBeCalled() throws {
+        for fn in ["loadSecret", "item", "admin_wipe", "nothing"] {
+            let r = try rpc(fn, "[]")
+            XCTAssertEqual(r.status, 404, "\(fn): \(r.body)")
+            XCTAssertFalse(r.body.contains(TestPages.secret))
+        }
+    }
+
+    func testEndpointsTakeTheirParametersTypes() throws {
+        XCTAssertEqual(try request("/api/item/3?times=2").body, "{\"id\":6,\"label\":\"#6\",\"half\":3.0,\"next\":7}")
+        XCTAssertEqual(try request("/api/item/3?times=x").status, 400)
+        XCTAssertEqual(try request("/api/item/x").status, 404)
+    }
+
+    func testRequestsSideBySideKeepToThemselves() throws {
+        // Each page has its own title and script, whatever is rendered next to it
+        let origin = try app().origin
+        let wrong = Locked<[String]>([])
+        DispatchQueue.concurrentPerform(iterations: 120) { i in
+            let path = i % 2 == 0 ? "slowa" : "slowb"
+            let html = (try? String(contentsOf: URL(string: "\(origin)/\(path)")!, encoding: .utf8)) ?? ""
+            let (mine, other) = i % 2 == 0 ? ("SlowA", "SlowB") : ("SlowB", "SlowA")
+            if !html.contains("<title>\(mine)</title>") || !html.contains("register(\"\(mine)\"") || html.contains(other) { wrong.withLock { $0.append(path) } }
+        }
+        XCTAssertEqual(wrong.current, [])
+    }
+
+    func testABuildsErrorsPointAtTheLynsFile() throws {
+        let dir = try Self.write(["lyn.json": "{}", "ui/pages/index.lyns": "import LynSwift\n\n@Route(\"/\")\nfunc Index() -> LynNode {\n    let x: Int = \"no\"\n    return (\n        <main>\n            <p>{x}</p>\n            <p>{missing}</p>\n        </main>\n    )\n}\n"])
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        // The app's own build folder, which has the framework compiled already
+        let cache = (dir as NSString).appendingPathComponent(".lyn-cache/app")
+        try FileManager.default.createDirectory(atPath: cache, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try AppBuilder(project: LynProject(rootDir: dir)).build()) { e in
+            let errors = (e as? AppBuilder.Failure)?.errors ?? []
+            XCTAssertEqual(errors.map(\.line), [5, 9], e.localizedDescription)
+            XCTAssertTrue(errors.allSatisfy { $0.file.hasSuffix("ui/pages/index.lyns") })
+            XCTAssertTrue(errors.last?.message.contains("cannot find 'missing' in scope") ?? false)
+        }
+    }
+
+    // MARK: An `if` follows state
+
+    func testEveryFormOfIfFollowsState() throws {
+        let pages = try drive(TestPages.conditions.map { ("/\($0.key)", ["#inc", "#inc"]) })
+        for (name, c) in TestPages.conditions {
+            let p = pages["/\(name)"]!
+            XCTAssertEqual(p.errors, [], name)
+            XCTAssertEqual(p.seen.map { name == "ttl" || name == "ttlret" ? $0.title : $0.label ?? "nothing" }, c.want, "\(name):\n\(c.body)")
+        }
+    }
+
+    /// The browser's answer for a state is the server's when it renders that state.
+    func testTheBrowserComputesWhatSwiftDoes() throws {
+        let last = 3
+        let pages = try drive([("/parity", Array(repeating: "#inc", count: last))] + (0...last).map { ("/parity?start=\($0)", []) })
+        let clicked = pages["/parity"]!
+        XCTAssertEqual(clicked.errors, [])
+        for n in 0...last {
+            let server = pages["/parity?start=\(n)"]!
+            let browser = clicked.seen[n].label!.components(separatedBy: "; ")
+            let first = server.seen[0].label!.components(separatedBy: "; ")
+            XCTAssertEqual(browser.count, TestPages.expressions.count)
+            for (i, e) in TestPages.expressions.enumerated() { XCTAssertEqual(browser[i], first[i], "\(e) for n = \(n)") }
+        }
+    }
+
+    func testComponentsListsAndFormsInTheBrowser() throws {
+        let p = try drive([("/parts", ["#add", "#draft=bee", "#go", "#x1", "#open", "#count", "#add", "#open"])])["/parts"]!
+        XCTAssertEqual(p.errors, [])
+        func text(_ i: Int, _ id: String) -> String {
+            let html = p.seen[i].html
+            guard let r = html.range(of: "id=\"\(id)\"[^>]*>", options: .regularExpression) else { return "none" }
+            let rest = html[r.upperBound...]
+            let end = rest.range(of: "</section>")?.lowerBound ?? rest.endIndex
+            return rest[..<end].replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+        }
+        XCTAssertEqual(text(0, "list"), "1. ax")
+        XCTAssertEqual(text(1, "total"), "tea 1")
+        XCTAssertEqual(text(3, "list"), "1. ax2. BEEx")
+        XCTAssertEqual(text(4, "list"), "1. ax", "the second one's own button")
+        XCTAssertEqual(text(5, "panel"), "count 2/4b1")
+        XCTAssertEqual(text(6, "panel"), "count 3/6b1", "state of its own")
+        XCTAssertEqual(text(7, "panel"), "count 3/6b2", "kept when its neighbour changes")
+        XCTAssertEqual(text(8, "panel"), "none")
+    }
+
+    // MARK: What a visitor isn't shown
+
+    func testWhatAVisitorIsNotShownIsNotInThePage() throws {
+        let names = TestPages.secrets.map(\.key)
+        let steps = ["#b", "#inc", "#b", "#inc"]
+        let pages = try drive(names.flatMap { [("/\($0)", steps), ("/\($0)?admin=true", steps)] })
+        for (name, c) in TestPages.secrets {
+            let guest = pages["/\(name)"]!
+            let admin = pages["/\(name)?admin=true"]!
+            let code = "\(name):\n\(c)"
+            XCTAssertFalse(guest.source.contains(TestPages.secret), "a guest's page has the secret: " + code)
+            XCTAssertFalse(guest.seen.contains { $0.html.contains(TestPages.secret) || $0.title.contains(TestPages.secret) }, "a guest is shown the secret: " + code)
+            XCTAssertTrue(guest.seen[0].html.contains("data-pe-id"), "no island: " + code)
+            let last = admin.seen.last!
+            XCTAssertTrue(last.html.contains(TestPages.secret) || last.title.contains(TestPages.secret), "an admin never sees it: " + code)
+            let body = admin.seen[0].html.replacingOccurrences(of: "<script[^>]*>.*?</script>", with: "", options: .regularExpression)
+            XCTAssertFalse(body.contains(TestPages.secret), "an admin sees it before the state says so: " + code)
+            XCTAssertEqual(guest.errors + admin.errors, [], code)
+        }
+    }
+
+    /// What the page still gets, as the docs say.
+    func testWholeValuesOfWhatIsShownAreSent() throws {
+        let source = try request("/whole").body
+        XCTAssertTrue(source.contains("\"cost\""), "a list the browser makes rows of is sent whole")
+        XCTAssertTrue(source.contains("a branch's own text"), "the text of every branch is in the page's code")
+    }
+}

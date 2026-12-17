@@ -807,9 +807,8 @@ struct SwiftParser {
         else if (i..<end).contains(where: { toks[$0].text == "in" && toks[$0].kind == .ident && !toks[i..<$0].contains { $0.text == "{" || $0.text == "for" } }) { throw Unknown() }
         let bodyStart = t.range.lowerBound
         if params.isEmpty {
-            let n = (i..<end).compactMap { toks[$0].text.hasPrefix("$") ? Int(toks[$0].text.dropFirst()) : nil }.max()
-            let inMarkup = (i..<end).contains { toks[$0].jsx.map { src[$0.offset..<$0.endOffset].contains("$0") } ?? false }
-            if n != nil || inMarkup { params = (0...(n ?? 0)).map { "$\($0)" } }
+            // (in its strings and markup too)
+            if let n = names(i, end).compactMap({ $0.hasPrefix("$") ? Int($0.dropFirst()) : nil }).max() { params = (0...n).map { "$\($0)" } }
         }
         let outer = noTrailing
         noTrailing = 0

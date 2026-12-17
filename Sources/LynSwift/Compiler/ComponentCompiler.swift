@@ -1101,13 +1101,22 @@ final class ComponentCompiler {
         c.source = notNil ? .some(e) : show ? .show(e) : .ex(e)
         guard dry == 0 else { return c }
         let method = notNil ? "some" : show ? "show" : "hold"
+        // A slice or a Substring, as the Array or the String it is a part of, which JSON has
+        var (before, behind) = ("", "")
+        if method == "hold", case .call(let f, _) = e.bare.k, case .member(_, let m, _) = f.k, ["prefix", "suffix", "dropFirst", "dropLast", "reversed", "split"].contains(m) {
+            switch infer(e, cx.env) {
+            case .string: (before, behind) = ("String(", ")")
+            case .array(let t): (before, behind) = t == .string ? ("(", ").map { String($0) }") : ("Array(", ")")
+            default: break
+            }
+        }
         let kindArg = notNil || show ? "" : "\(swiftLiteral(kind)), "
         if cx.site.certain && !cx.handler {
             let mark = "\(method)\(c.id):\(e.r)"
-            if hoisted.insert(mark).inserted { edits.wraps.append((e.r, "__lyn.\(method)(\(c.id), \(kindArg)", ")", c.id)) }
+            if hoisted.insert(mark).inserted { edits.wraps.append((e.r, "__lyn.\(method)(\(c.id), \(kindArg)\(before)", "\(behind))", c.id)) }
         } else if total {
             if hoisted.insert("\(method)\(c.id)@\(cx.site.anchor)").inserted {
-                edits.hoists.append((cx.site.anchor, "_ = __lyn.\(method)(\(c.id), \(kindArg)\(src[e.r]))", src.line(e.r.lowerBound), c.id))
+                edits.hoists.append((cx.site.anchor, "_ = __lyn.\(method)(\(c.id), \(kindArg)\(before)\(src[e.r])\(behind))", src.line(e.r.lowerBound), c.id))
             }
         } else if c.problem == nil {
             c.problem = error("The server has to know this before state decides whether it comes here, and it can fail or do more than compute a value. Compute it in a `let` above the first `if` or markup that reads state: \(src[e.r].prefix(60))", e.r.lowerBound)

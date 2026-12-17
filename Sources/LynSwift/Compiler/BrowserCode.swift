@@ -179,6 +179,7 @@ extension ComponentCompiler {
             if cx.handler, case .id(let n) = root(b).k, cx.env[n] == nil, Self.browserGlobals.contains(n) { return nil }
         default: break
         }
+        if case .call(let f, _) = e.k, case .member(_, "enumerated", _) = f.k { return nil } // (pairs, for the map after it)
         guard reads(e, cx.env).isStatic, !Reads.names(e).isEmpty || !isTotal(e), !isMarkup(e, cx.env) else { return nil }
         if cx.handler, case .call(let f, _) = e.k {
             // Calls in handlers happen then
@@ -635,7 +636,7 @@ extension ComponentCompiler {
             guard cx.handler else { throw error("navigate() goes in an event handler. To send a visitor elsewhere while rendering, use Page.redirect()", e.r.lowerBound) }
             return Code("window.__lyn.navigate(\(try converted(arg(0), to: .string, args[0].value, "navigate()'s argument")))", .void)
         default:
-            if dry > 0 { return Code("", .unknown) }
+            if dry > 0 { return Code("", symbols.types[n] != nil ? .named(n) : .unknown) }
             if n.first?.isUppercase == true { throw notTranslated(e, cx) }
             if client { throw error("<\(fn.name)> is rendered by the browser where it is in markup that state changes, and it can't call \(n)() there: pass it the value as a prop", e.r.lowerBound) }
             throw error(cx.handler
@@ -1144,6 +1145,7 @@ extension ComponentCompiler {
         switch e.k {
         case .paren(let x): return try child(x, cx)
         case .null: return "null"
+        case .array(let xs) where xs.isEmpty: return "null"
         case .ternary(let c, let a, let b) where client || !reads(e, cx.env).isStatic || Reads.markup(e).any:
             let f = formula(c, cx)
             return "(\(try condition(c, cx))?\(try child(a, after(c, f, cx))):\(try child(b, after(c, bdd.not(f), cx))))"

@@ -1,0 +1,242 @@
+import Foundation
+
+/// The pages of the app that CompiledAppTests builds.
+enum TestPages {
+    static let secret = "S3C" + "RET"
+
+    static var files: [String: String] {
+        var out = [
+            "lyn.json": "{ \"pages\": \"ui/pages\" }",
+            "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity
+        ]
+        for (name, c) in conditions {
+            out["ui/pages/\(name).lyns"] = "import LynSwift\n\n@Route(\"/\(name)\")\nfunc P\(name)() -> LynNode {\n    var n = state(0)\n\(c.body)\n}\n"
+        }
+        for (name, body) in secrets {
+            out["ui/pages/\(name).lyns"] = "import LynSwift\n\n@Route(\"/\(name)\")\nfunc S\(name)(admin: Bool = false) -> LynNode {\n    var n = state(0)\n    let s = loadSecret()\n\(body)\n}\n"
+        }
+        return out
+    }
+
+    static let shared = """
+    import LynSwift
+
+    struct Item: Codable { let id: Int; let label: String; let half: Double; let next: Int? }
+    struct Account: Codable { let name: String; let secret: String }
+    struct Good: Codable { let name: String; let cost: Double }
+
+    func loadSecret() -> String { return ["S3C", "RET"].joined() }
+    func admin_wipe() -> String { return loadSecret() }
+    func shout(text: String) throws -> String { return "HEARD " + text.uppercased() }
+    func item(_ id: Int) -> Item { return Item(id: id, label: "#\\(id)", half: Double(id) / 2, next: id > 5 && id != 7 ? id + 1 : nil) }
+    func pick(ids: [Int], at: Int = 0) throws -> Item {
+        guard at < ids.count else { throw RpcError("No item \\(at)", status: 404) }
+        return item(ids[at])
+    }
+
+    @Route("GET", "/api/health")
+    func health() -> [String: Bool] { return ["ok": true] }
+
+    @Route("GET", "/api/item/{id}")
+    func itemJson(id: Int, times: Int = 1) -> Item { return item(id * times) }
+
+    func Secret(text: String) -> LynNode { return (<p id="sec">{text}</p>) }
+
+    @Route("/slowa")
+    func SlowA() -> LynNode {
+        var n = state(0)
+        Page.title("SlowA")
+        usleep(3000)
+        return (<button onClick={() => n += 1}>{n}</button>)
+    }
+    @Route("/slowb")
+    func SlowB() -> LynNode {
+        var n = state(0)
+        Page.title("SlowB")
+        usleep(3000)
+        return (<button onClick={() => n += 1}>{n}</button>)
+    }
+    @Route("/whole")
+    func Whole() -> LynNode {
+        var n = state(0)
+        let goods = [Good(name: "tea", cost: 1.5)]
+        return (<main><button onClick={() => n += 1}>{n}</button><ul>{goods.map { g in <li>{g.name} {n}</li> }}</ul>{n > 9 ? <b>a branch's own text</b> : nil}</main>)
+    }
+    """
+
+    static let own = """
+    import LynSwift
+
+    @Route("/own")
+    func Own() -> LynNode {
+        let who = "mine \\(6 * 7)"
+        let parts = who.split(separator: " ")
+        var msg = state("")
+        var one: Item? = state(nil)
+        return (
+            <main>
+                <h1>{who} of {parts.count}</h1>
+                <button id="rpc" onClick={() => msg = shout("hey")}>rpc</button>
+                <button onClick={() => one = try pick(ids: [4])}>pick</button>
+                <p id="label">{msg}</p>
+                <p>{one?.label ?? "none"}</p>
+            </main>
+        )
+    }
+    """
+
+    static let parts = """
+    import LynSwift
+
+    func Count(start: Int, label: String = "count") -> LynNode {
+        var n = state(start * 2)
+        let twice = n * 2
+        return (<button id="count" onClick={() => n += 1}>{label} {n}/{twice}</button>)
+    }
+    func Badge(text: String, hot: Bool = false) -> LynNode {
+        return (<span class={hot ? "hot" : "cold"}>{text}</span>)
+    }
+
+    @Route("/parts")
+    func Parts() -> LynNode {
+        var cart: [String: Int] = context("cart", [:])
+        var todo: [String] = state(["a"])
+        var draft = state("")
+        var open = state(false)
+
+        func add() {
+            guard !draft.isEmpty else { return }
+            todo.append(draft.uppercased())
+            draft = ""
+        }
+
+        return (
+            <main>
+                <button id="add" onClick={() => cart["tea"] = (cart["tea"] ?? 0) + 1}>add</button>
+                <section id="total">{cart.keys.sorted().joined(separator: ",")} {sum(cart)}</section>
+                <input id="draft" value={draft} onInput={(e) => draft = e.target.value} />
+                <button id="go" onClick={add}>Add</button>
+                <section id="list"><ol id="todo">{todo.enumerated().map { i, t in <li>{i + 1}. {t}<button id={"x\\(i)"} onClick={() => todo.remove(at: i)}>x</button></li> }}</ol></section>
+                <button id="open" onClick={() => open.toggle()}>{open ? "Hide" : "Show"}</button>
+                {open ? <section id="panel"><Count start={todo.count} /><Badge text={"b\\(cart["tea"] ?? 0)"} /></section> : nil}
+            </main>
+        )
+    }
+    """
+
+    /// Swift that the server and the browser must agree on.
+    static let expressions = [
+        "n / 2", "-7 / (n + 2)", "-7 % (n + 2)", "Double(n) / 4", "Double(n) * 2", "d + 0.1 + 0.2", "d * 1e17", "d / 100000",
+        "\"\\(n)-\\(d)-\\(n > 1)\"", "s.uppercased()", "s.count + n", "emoji.count + n", "s.prefix(n)", "s.dropFirst(n)", "s.suffix(n)",
+        "n > 1 && d < 1 || n == 0", "max(n, 2)", "min(d, 0.5)", "abs(n - 2)", "formatNumber(d * 12345.5, 2)", "formatNumber(n * 1000)",
+        "formatNumber(Double(n) + 0.5)", "String(format: \"%05.1f|%d\", d * 3, n)", "(d * 10).rounded()", "(0.5 - Double(n)).rounded()",
+        "xs.map { $0 * n }.reduce(0, +)", "xs.filter { $0 > n }.count", "xs.sorted { $0 > $1 }.map { \"\\($0)\" }.joined(separator: \",\")",
+        "xs.contains(n)", "xs.first { $0 > n } ?? -1", "xs.firstIndex(of: n) ?? -1", "words.sorted().joined(separator: \" \")",
+        "words.filter { $0 < \"m\" }.count + n", "xs[n]", "Int(\"\\(n)\") ?? -1", "Int(\"x\\(n)\") ?? -1", "Int(d * 10)", "opt ?? \"none\"",
+        "opt?.count ?? -n", "n == 1 ? opt ?? \"a\" : \"b\"", "xs.enumerated().map { i, x in \"\\(i)\\(x + n)\" }.joined()", "words.map { $0.count }.max() ?? 0",
+        "\"a,b,,c\".components(separatedBy: \",\").count + n", "\" x \\(n) \".trimmingCharacters(in: .whitespaces)",
+        "xs.prefix(n).map { \"\\($0)\" }.joined()", "words[n % 3].lowercased().hasPrefix(\"p\")", "clamp(n, 1, 2)", "xs.reversed().map { \"\\($0)\" }.joined()",
+        "d", "(words.first ?? \"\") + \"\\(n)\"", "n.description + d.description", "floor(d) + ceil(d)", "xs.allSatisfy { $0 < 9 + n }",
+        "\"e\\u{301}\" == accent ? n : -1", "xs + [n] == [3, 1, 2, 5, 3]"
+    ]
+
+    static var parity: String {
+        """
+        import LynSwift
+
+        @Route("/parity")
+        func Parity(start: Int = 0) -> LynNode {
+            var n = state(start)
+            let s = "héllo"
+            let emoji = "👨‍👩‍👧x"
+            let accent = "é"
+            let xs = [3, 1, 2, 5]
+            let words = ["pear", "Plum", "fig"]
+            let d = Double(n) / 4
+            let opt: String? = n > 1 ? "some" : nil
+            return (<main><button id="inc" onClick={() => n += 1}>inc</button><p id="label">
+        \(expressions.map { "{\($0)}; " }.joined())
+            </p></main>)
+        }
+        """
+    }
+
+    private static func page(_ label: String, _ handler: String = "n = n + 1") -> String {
+        "(<main><button id=\"inc\" onClick={() => \(handler)}>inc</button><p id=\"n\">{n}</p><p id=\"label\">\(label)</p></main>)"
+    }
+
+    static let conditions: [(key: String, value: (body: String, want: [String]))] = {
+        let two = ["zero", "some", "some"], three = ["zero", "some", "many"], back = ["zero", "some", "zero"]
+        return [
+            ("asg", ("var label = \"zero\"\nif n > 0 { label = \"some\" }\nreturn \(page("{label}"))", two)),
+            ("els", ("let label: String\nif n > 0 { label = \"some\" } else { label = \"zero\" }\nreturn \(page("{label}"))", two)),
+            ("ear", ("if n > 0 { return \(page("some")) }\nreturn \(page("zero"))", two)),
+            ("both", ("if n > 0 {\n return \(page("some"))\n} else {\n return \(page("zero"))\n}", two)),
+            ("mar", ("var label: LynNode = <b>zero</b>\nif n > 0 { label = <b>some</b> }\nreturn \(page("{label}"))", two)),
+            ("ttl", ("if n > 0 { Page.title(\"some\") } else { Page.title(\"zero\") }\nreturn \(page("x"))", two)),
+            ("ttlret", ("Page.title(\"zero\")\nif n > 1 { return \(page("x")) }\nif n > 0 { Page.title(\"some\") }\nreturn \(page("y"))", back)),
+            ("elif", ("var label = \"zero\"\nif n > 1 { label = \"many\" } else if n > 0 { label = \"some\" } else { label = \"zero\" }\nreturn \(page("{label}"))", three)),
+            ("nest", ("var label = \"zero\"\nif n > 0 {\n if n > 1 { label = \"many\" } else { label = \"some\" }\n}\nreturn \(page("{label}"))", three)),
+            ("ret", ("if n > 0 {\n if n > 1 { return \(page("many")) }\n return \(page("some"))\n}\nreturn \(page("zero"))", three)),
+            ("fall", ("var label = \"zero\"\nif n > 0 {\n if n > 1 { return \(page("many")) }\n label = \"some\"\n}\nreturn \(page("{label}"))", three)),
+            ("back", ("var label = \"zero\"\nif n > 0 { label = \"some\" }\nreturn \(page("{label}", "n = 1 - n"))", back)),
+            ("backr", ("if n > 0 { return \(page("some", "n = 1 - n")) }\nreturn \(page("zero", "n = 1 - n"))", back)),
+            ("grd", ("guard n > 0 else { return \(page("zero")) }\nreturn \(page("some"))", two)),
+            ("iflet", ("let word: String? = n > 0 ? \"some\" : nil\nvar label = \"zero\"\nif let w = word { label = w }\nreturn \(page("{label}"))", two)),
+            ("guardlet", ("let word: String? = n > 0 ? \"some\" : nil\nguard let w = word else { return \(page("zero")) }\nreturn \(page("{w}"))", two)),
+            ("plus", ("var label = \"\"\nlabel += n > 0 ? \"so\" : \"ze\"\nlabel += n > 0 ? \"me\" : \"ro\"\nreturn \(page("{label}"))", two)),
+            ("ternary", ("return n > 0 ? <main><button id=\"inc\" onClick={() => n += 1}>inc</button><p id=\"label\">some</p></main> : <main><button id=\"inc\" onClick={() => n += 1}>inc</button><p id=\"label\">zero</p></main>", two)),
+            ("none", ("let shown = <p id=\"label\">some</p>\nreturn (<main><button id=\"inc\" onClick={() => n = 1 - n}>inc</button>{n > 0 ? shown : nil}</main>)", ["nothing", "some", "nothing"])),
+            ("fnc", ("func word(_ k: Int) -> String {\n if k > 1 { return \"many\" }\n return k > 0 ? \"some\" : \"zero\"\n}\nreturn \(page("{word(n)}"))", three)),
+            ("hand", ("var label = \"zero\"\nif n > 0 { label = \"some\" }\nvar seen = state(\"zero\")\nreturn (<main><button id=\"inc\" onClick={() => { n += 1; seen = label }}>inc</button><p id=\"label\">{seen}</p></main>)", two)),
+            ("idx", ("let names = [\"zero\", \"some\", \"many\"]\nlet label = n < names.count ? names[n] : \"lots\"\nreturn \(page("{label}"))", three)),
+            ("append", ("var all = [\"zero\"]\nif n > 0 { all.append(\"some\") }\nreturn \(page("{all.last ?? \"\"}"))", two)),
+            // Props and the server decide which return applies, and each comes alive
+            ("island", ("let vip = [1, 2].count == 2\nif vip { return \(page("{n > 0 ? \"some\" : \"zero\"}")) }\nreturn (<p>no</p>)", two)),
+            ("loop", ("var label = \"\"\nfor part in [\"ze\", \"ro\"] { label += part }\nif n > 0 { label = \"some\" }\nreturn \(page("{label}"))", two)),
+            ("swi", ("var label = \"\"\nswitch 2 + 2 {\ncase 4: label = \"zero\"\ndefault: label = \"other\"\n}\nif n > 0 { label = \"some\" }\nreturn \(page("{label}"))", two)),
+            ("ifcase", ("let m: Int? = 4\nvar label = \"x\"\nif case .some(let k) = m, k == 4 { label = \"zero\" }\nif n > 0 { label = \"some\" }\nreturn \(page("{label}"))", two))
+        ]
+    }()
+
+    static let secrets: [(key: String, value: String)] = {
+        let inc = "<button id=\"inc\" onClick={() => n = n + 1}>inc</button>"
+        func show(_ x: String) -> String { "return (<main>\(inc)<p id=\"sec\">{\(x)}</p></main>)" }
+        func ret(_ x: String) -> String { "return <main>\(inc)<p id=\"sec\">\(x)</p></main>" }
+        let use = "var v = \"no\"\nif show { v = s }\n" + show("v")
+        return [
+            ("tern", show("admin && n > 0 ? s : \"no\"")), ("tern2", show("n > 0 && admin ? s : \"no\"")), ("tern3", show("n > 0 ? (admin ? s : \"no\") : \"no\"")),
+            ("guardret", "if !admin { return <p onClick={() => n += 1}>denied {n}</p> }\nif n > 0 { \(ret("{s}")) }\n\(ret("no"))"),
+            ("mixret", "if admin && n > 0 { \(ret("{s}")) }\n\(ret("no"))"), ("mixret2", "if n > 0 && admin { \(ret("{s}")) }\n\(ret("no"))"),
+            ("twice", "if n > 0 && !admin { \(ret("denied")) } else if n > 0 { \(ret("{s}")) }\n\(ret("no"))"),
+            ("twiceval", "var v = \"no\"\nif n > 0 && !admin { v = \"denied\" } else if n > 0 { v = s }\n" + show("v")),
+            ("twicecmp", "var v = \"no\"\nif n >= 1 && !admin { v = \"denied\" } else if !(n < 1) { v = s }\n" + show("v")),
+            ("label", "var v = \"no\"\nif admin { v = n > 0 ? s : \"no\" }\n" + show("v")),
+            ("later", "if n > 0 { if !admin { \(ret("denied")) } }\nvar v = \"no\"\nif n > 0 { v = s }\n" + show("v")),
+            ("assigned", "var show = false\nif admin { show = n > 0 }\n" + use), ("flagelse", "let show: Bool\nif admin { show = n > 0 } else { show = false }\n" + use),
+            ("flagreset", "var show = n > 0\nif !admin { show = false }\n" + use), ("flagsteps", "var show = n > 0\nshow = show && admin\n" + use),
+            ("flaglocal", "let show = admin && n > 0\n" + use), ("flagtern", "let show = admin ? n > 0 : false\nlet v = show ? s : \"no\"\n" + show("v")),
+            ("flagtwo", "let a = admin && n > 0\nlet show = a\n" + use),
+            ("hidenot", "let hide = !admin || n == 0\nvar v = \"no\"\nif !hide { v = s }\n" + show("v")), ("hideinl", "var v = \"no\"\nif !(!admin || n == 0) { v = s }\n" + show("v")),
+            ("hide", "var hide = false\nif !admin { hide = true } else if n == 0 { hide = true }\nvar v = \"no\"\nif !hide { v = s }\n" + show("v")),
+            ("early", "var show = n > 0\nif !admin { show = false }\nif !show { return <main>\(inc)<i>{n}</i></main> }\nlet v = s\n" + show("v")),
+            ("eqtrue", "let show = admin && n > 0\nvar v = \"no\"\nif show == true { v = s }\n" + show("v")), ("nefalse", "let show = admin && n > 0\nvar v = \"no\"\nif false != show { v = s }\n" + show("v")),
+            ("eqfalse", "let show = admin && n > 0\nif show == false { \(ret("no")) }\n" + show("s")),
+            ("overwrite", "var v = n > 0 ? s : \"no\"\nif !admin { v = \"hidden\" }\n" + show("v")),
+            ("guarded", "guard admin else { \(ret("denied {n}")) }\n" + show("n > 0 ? s : \"no\"")),
+            ("secstate", "var key = state(s)\nif !admin { return <main>\(inc)<p>{n}</p></main> }\n" + show("n > 0 ? key : \"no\"")),
+            ("handler", "var m = state(\"no\")\nreturn (<main>\(inc){admin ? <button id=\"b\" onClick={() => m = s}>b</button> : nil}<p id=\"sec\">{n > 0 ? m : \"no\"}</p></main>)"),
+            ("handif", "var m = state(\"no\")\nreturn (<main><button id=\"inc\" onClick={() => { n += 1; if admin { m = s } }}>inc</button><p id=\"sec\">{m}</p></main>)"),
+            ("handthen", "var m = state(\"no\")\nlet show = admin && n > 5\nreturn (<main><button id=\"inc\" onClick={() => { n = 9; if show { m = s } }}>inc</button><p id=\"sec\">{m}</p></main>)"),
+            ("title", "if n > 0 && admin { Page.title(s) }\n" + show("n")), ("titleret", "if !admin { \(ret("{n}")) }\nif n > 0 { Page.title(\"t \" + s) }\n" + show("n")),
+            ("attr", "return (<main>\(inc)<p id=\"sec\" title={admin && n > 0 ? s : \"no\"}>x</p></main>)"),
+            ("markup", "var box: LynNode = <i>no</i>\nif admin && n > 0 { box = <b>{s}</b> }\nreturn (<main>\(inc)<div id=\"sec\">{box}</div></main>)"),
+            ("child", "return (<main>\(inc){n > 0 && admin ? <Secret text={s} /> : <p id=\"sec\">no</p>}</main>)"),
+            ("optional", "let mine: String? = admin ? s : nil\nvar v = \"no\"\nif n > 0 { if let x = mine { v = x } }\n" + show("v")),
+            ("fieldof", "let u = Account(name: \"bob\", secret: s)\n" + show("n > 0 ? (admin ? u.secret : u.name) : \"no\"")),
+            ("nested", "var v = \"no\"\nif n > 0 {\n if admin {\n  let t = \"<\" + s + \">\"\n  v = t\n }\n}\n" + show("v")),
+            ("helper", "func text(_ ok: Bool) -> String { return ok ? s : \"no\" }\nif !admin { \(ret("{n}")) }\n" + show("text(n > 0)")),
+            ("list", "let rows = admin ? [s] : []\nreturn (<main>\(inc)<ul>{n > 0 ? rows.map { r in <li>{r}</li> } : []}</ul></main>)")
+        ]
+    }()
+}

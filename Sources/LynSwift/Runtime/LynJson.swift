@@ -104,9 +104,6 @@ private struct JsonEncoder: Encoder {
         }
         mutating func encodeNil(forKey key: Key) { add(key).value = .null }
         mutating func encode<T: Encodable>(_ value: T, forKey key: Key) throws { try put(value, add(key), codingPath + [key]) }
-        mutating func encodeIfPresent<T: Encodable>(_ value: T?, forKey key: Key) throws {
-            if let value { try encode(value, forKey: key) } else { encodeNil(forKey: key) }
-        }
         mutating func nestedContainer<K: CodingKey>(keyedBy: K.Type, forKey key: Key) -> KeyedEncodingContainer<K> {
             JsonEncoder(box: add(key), codingPath: codingPath + [key]).container(keyedBy: K.self)
         }

@@ -231,7 +231,13 @@ final class SwiftEmitter {
             for (i, x) in [a, b].enumerated() {
                 if i == 1 { put(" : ") }
                 sync(x.r.lowerBound)
-                if case .null = x.bare.k { put("LynNode.empty") } else {
+                let isEmpty: Bool
+                switch x.bare.k {
+                case .null: isEmpty = true
+                case .array(let items): isEmpty = items.isEmpty
+                default: isEmpty = false
+                }
+                if isEmpty { put("LynNode.empty") } else {
                     put("(\(tryWord)LynNode.of(")
                     try code(x, c, plain)
                     put("))")
