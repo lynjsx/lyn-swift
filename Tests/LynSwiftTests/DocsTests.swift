@@ -42,6 +42,19 @@ final class DocsTests: XCTestCase {
         return out.filter { !$0.files.isEmpty || !$0.fragments.isEmpty }
     }
 
+    /// The guides in the admin console's page, as an app.
+    private static func consoleGuides() throws -> App {
+        var app = App()
+        for m in try read("Sources/LynSwift/Resources/ui/admin.html").matches(of: /docCodeBlock\(`((?:[^`\\]|\\.)+)`\)/) {
+            let code = String(m.1).replacingOccurrences(of: "\\\\", with: "\\")
+            let name = "block\(app.files.count + app.fragments.count)"
+            if code.contains("func bootstrap") { app.files["app/\(name).swift"] = code } else if code.contains(/(^|\n)@/) { app.files["ui/api/\(name).lyns"] = code } else if code.contains("</") { continue } else {
+                app.fragments.append(code.hasPrefix("return ") ? "func result() throws -> LynValue {\n\(code)\n}" : "let app = LynApp()\n" + code)
+            }
+        }
+        return app
+    }
+
     private static func run(_ args: [String]) throws -> (status: Int32, output: String) {
         let (status, output) = try AppBuilder.run(args)
         return (status, output)
@@ -52,8 +65,9 @@ final class DocsTests: XCTestCase {
         let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().path
         let modules = [products, products + "/Modules"].first { FileManager.default.fileExists(atPath: $0 + "/LynSwift.swiftmodule") }
         var js = ""
-        for guide in try Self.guides() {
-            for (i, app) in Self.apps(try Self.read(guide)).enumerated() {
+        let all = try Self.guides().map { ($0, Self.apps(try Self.read($0))) } + [("admin.html", [Self.consoleGuides()])]
+        for (guide, apps) in all {
+            for (i, app) in apps.enumerated() {
                 var files = app.files
                 files["lyn.json"] = files["app/bootstrap.swift"] == nil ? "{}" : "{ \"bootstrap\": \"app/bootstrap.swift\" }"
                 if !app.fragments.isEmpty {
@@ -104,6 +118,15 @@ final class DocsTests: XCTestCase {
                 let full = URL(fileURLWithPath: Self.repo + "/" + file).standardizedFileURL.path
                 guard FileManager.default.fileExists(atPath: full) else { XCTFail("\(guide): there is no file for \(target)"); continue }
                 if parts.count > 1 { XCTAssertTrue(Self.anchors(try String(contentsOfFile: full, encoding: .utf8)).contains(parts[1]), "\(guide): there is no heading for \(target)") }
+            }
+        }
+    }
+
+    func testNoPageSpeaksOfAnotherLanguage() throws {
+        for page in ["admin", "admin_login", "admin_forbidden", "studio"] {
+            let html = try Self.read("Sources/LynSwift/Resources/ui/\(page).html")
+            for word in ["<?php", "$app", "#[", "Admin::", "Db::", "Auth::", "bootstrap.php", "PHPDoc", "PHP ", ".lyn</code>", "->use("] {
+                XCTAssertFalse(html.contains(word), "\(page).html has \(word)")
             }
         }
     }

@@ -617,6 +617,7 @@ public final class AdminPanel: @unchecked Sendable {
                 else if p.name == "file" || it.spec.type == .import && p.name.lowercased().contains("file") { input = "file" }
                 else if !(f?.options.isEmpty ?? true) { input = "select" }
                 else if p.type == .bool { input = "checkbox" }
+                else if p.type == .array || p.type == .object { input = "json" }
                 else if p.type == .int || p.type == .double { input = "number" }
                 else if p.name.lowercased().contains("email") { input = "email" }
                 else if p.name.lowercased().contains("password") { input = "password" }
