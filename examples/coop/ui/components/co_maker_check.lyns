@@ -1,0 +1,28 @@
+import LynSwift
+
+func checkCoMaker(_ amount: Int) -> String {
+    return amount >= 5000 ? "This loan needs a co-maker" : "No co-maker needed"
+}
+
+/// Asks the server with checkCoMaker() and shows the answer: the if follows the state in the browser.
+func CoMakerCheck() -> LynNode {
+    var amount = state(1000)
+    var answer = state("")
+
+    if !answer.isEmpty {
+        return (
+            <div class="card" style="display:block;margin-top:16px;padding:16px">
+                <strong>{answer}</strong>
+                {" "}<button type="button" class="btn btn-sm" onClick={() => answer = ""}>Change</button>
+            </div>
+        )
+    }
+    return (
+        <div class="card" style="display:block;margin-top:16px;padding:16px">
+            <strong>Co-maker check:</strong> {amount} to borrow
+            {" "}<button type="button" class="btn btn-sm" disabled={amount <= 1000} onClick={() => amount = amount - 1000}>Less</button>
+            {" "}<button type="button" class="btn btn-sm" onClick={() => amount = amount + 1000}>More</button>
+            {" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => answer = checkCoMaker(amount)}>Ask the co-op</button>
+        </div>
+    )
+}
