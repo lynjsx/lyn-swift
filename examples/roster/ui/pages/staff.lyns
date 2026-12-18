@@ -222,6 +222,7 @@ func Staff(dept: String = "ALL", q: String = "") -> LynNode {
                     </div>
                 </div>
             ) : nil}
+            <ShiftCheck />
         </div>
     )
 }

@@ -24,6 +24,7 @@ func Products(sort: String = "name", q: String = "") -> LynNode {
                 }}
             </ul>
             {items.isEmpty ? <p>No products match “{q}”.</p> : nil}
+            <DeliveryQuote />
         </section>
     )
 }
