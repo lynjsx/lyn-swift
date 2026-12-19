@@ -326,4 +326,21 @@ final class SecurityHardeningTests: XCTestCase {
         // H-31 Outbound rejects CR/LF header injection
         XCTAssertThrowsError(try Outbound.validateHeaders(["X-Bad": "ok\r\nEvil: 1"]))
     }
+
+    /// On Linux the folder for temporary files is everyone's: what someone else could have put there isn't used.
+    func testATemporaryFolderIsOnlyUsedWhenItIsOurs() throws {
+        let path = FilePermissions.temporary("lyn-test-\(UUID().uuidString)"), link = path + "-link"
+        defer { for p in [path, link] { try? FileManager.default.removeItem(atPath: p) } }
+        try FilePermissions.ensurePrivateDirectory(path)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int, 0o700)
+        XCTAssertTrue(FilePermissions.isOurs(path))
+        XCTAssertTrue(FilePermissions.isOurs("/srv/locks"), "a folder that the app names is the app's business")
+        #if os(Linux)
+        XCTAssertTrue(path.hasSuffix("-\(geteuid())"))
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+        XCTAssertFalse(FilePermissions.isOurs(link), "a link")
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: path)
+        XCTAssertFalse(FilePermissions.isOurs(path), "a folder that others can write to")
+        #endif
+    }
 }
