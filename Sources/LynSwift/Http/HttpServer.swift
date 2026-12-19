@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 /// Concurrent POSIX socket HTTP/1.1 + SSE server for `lyns serve` and standalone Swift apps.
 /// Enforces streaming body size limits (returns 413 before buffering oversized bodies, H-06),
@@ -29,7 +33,7 @@ public final class HttpServer: @unchecked Sendable {
     }
 
     public func start(blocking: Bool = true) throws {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, Sockets.stream, 0)
         guard fd >= 0 else {
             throw LynFrameworkError("Failed to create listening socket (errno \(errno))")
         }
@@ -37,7 +41,9 @@ public final class HttpServer: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_in()
+        #if canImport(Darwin)
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = requestedPort.bigEndian
         let bindHost = (host == "localhost" || host.isEmpty) ? "127.0.0.1" : host
@@ -49,11 +55,11 @@ public final class HttpServer: @unchecked Sendable {
 
         let bindRes = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         guard bindRes == 0 else {
-            Darwin.close(fd)
+            _ = close(fd)
             throw LynFrameworkError("Failed to bind \(bindHost):\(requestedPort) (errno \(errno))")
         }
 
@@ -67,8 +73,8 @@ public final class HttpServer: @unchecked Sendable {
         }
         boundPort = UInt16(bigEndian: boundAddr.sin_port)
 
-        guard Darwin.listen(fd, 128) == 0 else {
-            Darwin.close(fd)
+        guard listen(fd, 128) == 0 else {
+            _ = close(fd)
             throw LynFrameworkError("Failed to listen on \(bindHost):\(boundPort) (errno \(errno))")
         }
 
@@ -77,13 +83,13 @@ public final class HttpServer: @unchecked Sendable {
 
         let acceptLoop: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
-            let queue = DispatchQueue(label: "lyn.http.workers", attributes: .concurrent)
+            let workers = HttpWorkers()
             while self.running.current {
                 var clientAddr = sockaddr_in()
                 var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
                 let clientFd = withUnsafeMutablePointer(to: &clientAddr) { ptr in
                     ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        Darwin.accept(fd, sockPtr, &clientLen)
+                        accept(fd, sockPtr, &clientLen)
                     }
                 }
                 if clientFd < 0 {
@@ -94,7 +100,7 @@ public final class HttpServer: @unchecked Sendable {
                 var addrCopy = clientAddr.sin_addr
                 inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN))
                 let peerIp = String(decoding: ipBuf.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
-                queue.async {
+                workers.run {
                     self.handleClient(fd: clientFd, peerIp: peerIp)
                 }
             }
@@ -115,18 +121,16 @@ public final class HttpServer: @unchecked Sendable {
             return prev
         }
         if fd >= 0 {
-            Darwin.shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
+            _ = shutdown(fd, Int32(SHUT_RDWR))
+            _ = close(fd)
         }
     }
 
     private func handleClient(fd: Int32, peerIp: String) {
         var streams = false
-        defer { if !streams { Darwin.close(fd) } }
+        defer { if !streams { _ = close(fd) } }
         var tv = timeval(tv_sec: 15, tv_usec: 0)
-        // Writing to someone who has gone is an error, not the end of the program (SIGPIPE)
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+        Sockets.noSigpipe(fd)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
@@ -137,7 +141,7 @@ public final class HttpServer: @unchecked Sendable {
         var sepRange: Range<Data.Index>?
 
         while sepRange == nil {
-            let n = Darwin.recv(fd, &buf, buf.count, 0)
+            let n = recv(fd, &buf, buf.count, 0)
             if n <= 0 { return }
             raw.append(contentsOf: buf[0..<n])
             sepRange = raw.range(of: headerSep)
@@ -181,7 +185,7 @@ public final class HttpServer: @unchecked Sendable {
         while body.count < contentLength {
             let remaining = contentLength - body.count
             let toRead = min(buf.count, remaining)
-            let n = Darwin.recv(fd, &buf, toRead, 0)
+            let n = recv(fd, &buf, toRead, 0)
             if n <= 0 { break }
             body.append(contentsOf: buf[0..<n])
             if body.count > effectiveMax {
@@ -207,9 +211,9 @@ public final class HttpServer: @unchecked Sendable {
         guard let stream = res.stream else { return sendResponse(fd: fd, response: res) }
         streams = true
         let head = Self.head(res, length: nil)
-        // (its own thread: the queue has only so many, and this may take minutes)
+        // (its own thread: there are only so many workers, and this may take minutes)
         Thread.detachNewThread {
-            defer { Darwin.close(fd) }
+            defer { _ = close(fd) }
             guard (try? Sockets.write(fd, head)) != nil else { return }
             stream { (try? Sockets.write(fd, Data($0.utf8))) != nil }
         }

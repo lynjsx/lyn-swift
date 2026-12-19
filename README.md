@@ -3,7 +3,8 @@
 Write a web app in Swift: pages, the parts that react in the browser, and server functions, together in `.lyns` files. The server runs your Swift and sends finished HTML. Event handlers, and what depends on state,
 are translated to JavaScript, and a handler that calls a server function makes the HTTP request for you. `lyns build` makes one program of it all.
 
-Lyn Swift needs macOS 14 and Swift 6 (Xcode 16) or newer, and has no package dependencies. It doesn't build on Linux yet. Node.js isn't needed, except for its own tests.
+Lyn Swift runs on macOS 14 or newer and on Linux (tested on Ubuntu 24.04, x86-64). It needs Swift 6 or newer, and has no package dependencies. On Linux it uses the system's OpenSSL 3 and SQLite:
+see [Getting Started](docs/getting-started.md#linux). Node.js isn't needed, except for its own tests.
 
 **Version 0.2.1 is a preview.** Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app online.
 

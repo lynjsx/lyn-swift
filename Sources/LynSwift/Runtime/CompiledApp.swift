@@ -48,14 +48,14 @@ public enum CompiledApp {
             let host = CliApplication.flagValue("--host", in: args) ?? "127.0.0.1"
             let portText = CliApplication.flagValue("--port", in: args) ?? "8080"
             guard let port = UInt16(portText) else { throw LynFrameworkError("Not a port: \(portText)") }
-            setvbuf(stdout, nil, _IOLBF, 0)
+            Terminal.showLinesAtOnce()
             print("Lyn-Swift serving \(root) at http://\(host):\(port)\(production ? " (production)" : "")")
             if app.studio != nil { print("  Studio: http://\(host):\(port)\(Studio.prefix)") }
             if app.adminPanel != nil { print("  Admin:  http://\(host):\(port)\(AdminPanel.defaultPrefix)") }
             try app.serve(host: host, port: port, blocking: true)
             return 0
         } catch {
-            fputs("Error: \(error.localizedDescription)\n", stderr)
+            Terminal.error("Error: \(error.localizedDescription)\n")
             return 1
         }
     }

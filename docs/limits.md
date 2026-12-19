@@ -4,13 +4,13 @@ What version 0.2.1 doesn't do, or does differently than you may expect.
 
 ## Platforms
 
-- macOS 14 or newer only, for developing and for running the app. It doesn't build on Linux or Windows.
-- A build is for the processor it is made on.
+- macOS 14 or newer, and Linux. On Linux it is tested on Ubuntu 24.04 with an x86-64 processor only. Not Windows, and not distributions without glibc, such as Alpine.
+- A build is for the system and the processor it is made on: one made on a Mac doesn't run on a Linux server.
 - Building needs the checkout of Lyn Swift. There is no package or installer.
 
 ## Swift
 
-- The app is one module, with the system's frameworks and Lyn. Other Swift packages can't be added.
+- The app is one module, with the system's frameworks (on Linux: Foundation) and Lyn. Other Swift packages can't be added.
 - `async` functions can't be components or server functions: `'async' functions are not supported in .lyns components/handlers; server RPCs auto-await`. To use an `async` API, wait for it in a `.swift` file, as [below](#waiting-for-async-code).
 - The app is compiled in the Swift 6 language mode: a global `var` is an error, as requests run side by side. Keep shared values in a `Locked`: see [Getting Started](getting-started.md#plain-swift-files).
 - **A trap stops the app for every visitor**, not only the request: `xs[i]` out of range, `value!` on a `nil`, an overflow, `fatalError()`. Swift can't catch these. Check what comes from outside first
@@ -84,7 +84,7 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 ## Jobs and mail
 
 - A web server doesn't do jobs and tasks by itself: run [`queue:work`](queue-and-schedule.md#background-jobs) and [`schedule:work`](queue-and-schedule.md#schedules) beside it.
-- Encrypted connections to mail servers and Redis speak TLS 1.2.
+- Encrypted connections to mail servers and Redis speak TLS 1.2 on macOS, and 1.2 or 1.3 on Linux.
 
 ## Tools
 

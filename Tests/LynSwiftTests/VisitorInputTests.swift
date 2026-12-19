@@ -69,6 +69,29 @@ final class VisitorInputTests: XCTestCase {
         }
     }
 
+    private func connection(_ server: HttpServer) -> Int32 {
+        let fd = socket(AF_INET, Sockets.stream, 0)
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = server.boundPort.bigEndian
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
+        let connected = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        XCTAssertEqual(connected, 0)
+        return fd
+    }
+
+    /// Visitors who connect and say nothing: more than the computer has processors.
+    func testSlowVisitorsDontKeepOthersOut() throws {
+        let server = HttpServer(host: "127.0.0.1", port: 0, publicDir: nil) { _ in Response.text("ok") }
+        try server.start(blocking: false)
+        defer { server.stop() }
+        let slow = (0..<40).map { _ in connection(server) }
+        defer { slow.forEach { _ = close($0) } }
+        let start = Date()
+        XCTAssertEqual(try String(contentsOf: URL(string: "http://127.0.0.1:\(server.boundPort)/")!, encoding: .utf8), "ok")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "before the slow ones' 15 seconds are over")
+    }
+
     /// Someone who asks for a lot and goes away before it arrives.
     func testAVisitorWhoLeavesEarly() throws {
         let server = HttpServer(host: "127.0.0.1", port: 0, publicDir: nil) { r in
@@ -78,13 +101,7 @@ final class VisitorInputTests: XCTestCase {
         try server.start(blocking: false)
         defer { server.stop() }
         for _ in 0..<5 {
-            let fd = socket(AF_INET, SOCK_STREAM, 0)
-            var addr = sockaddr_in()
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = server.boundPort.bigEndian
-            inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
-            let connected = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-            XCTAssertEqual(connected, 0)
+            let fd = connection(server)
             let ask = Array("GET / HTTP/1.1\r\nHost: x\r\n\r\n".utf8)
             _ = send(fd, ask, ask.count, 0)
             usleep(30_000)

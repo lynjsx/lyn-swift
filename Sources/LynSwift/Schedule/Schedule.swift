@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 /// 5-field Vixie Cron Expression parser & evaluator supporting `*`, `*/n`, `a-b`, `a,b`,
 /// aliases (`@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, `@hourly`, `@every_minute`),
@@ -173,10 +177,18 @@ public enum Schedule {
 
     private struct State {
         var tasks: [ScheduledTask] = []
-        var lockDir: String = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-schedule-locks")
+        var lockDir: String = FilePermissions.temporary("lyn-schedule-locks")
     }
 
     private static let state = Locked(State())
+
+    /// What to ask of fcntl for a lock (or none) on all of a file.
+    private static func wholeFile(_ type: Int32) -> flock {
+        var all = flock()
+        all.l_type = Int16(type)
+        all.l_whence = Int16(SEEK_SET)
+        return all
+    }
 
     public static func reset() {
         state.withLock { $0.tasks.removeAll() }
@@ -221,21 +233,21 @@ public enum Schedule {
             if task.withoutOverlappingFlag {
                 try? FilePermissions.ensurePrivateDirectory(lockDir)
                 let lockPath = (lockDir as NSString).appendingPathComponent("\(LynCrypto.sha256Hex(task.name)).lock")
-                let fd = Darwin.open(lockPath, O_CREAT | O_RDWR, 0o600)
+                let fd = FilePermissions.isOurs(lockDir) ? open(lockPath, O_CREAT | O_RDWR, 0o600) : -1
                 guard fd >= 0 else {
                     results.append(RunResult(name: task.name, status: "skipped_lock", error: "Could not open lock file"))
                     continue
                 }
-                var fl = Darwin.flock(l_start: 0, l_len: 0, l_pid: 0, l_type: Int16(F_WRLCK), l_whence: Int16(SEEK_SET))
-                if Darwin.fcntl(fd, F_SETLK, &fl) != 0 {
-                    Darwin.close(fd)
+                var fl = Self.wholeFile(F_WRLCK)
+                if fcntl(fd, F_SETLK, &fl) != 0 {
+                    _ = close(fd)
                     results.append(RunResult(name: task.name, status: "skipped_lock", error: nil))
                     continue
                 }
                 defer {
-                    var unl = Darwin.flock(l_start: 0, l_len: 0, l_pid: 0, l_type: Int16(F_UNLCK), l_whence: Int16(SEEK_SET))
-                    _ = Darwin.fcntl(fd, F_SETLK, &unl)
-                    Darwin.close(fd)
+                    var unl = Self.wholeFile(F_UNLCK)
+                    _ = fcntl(fd, F_SETLK, &unl)
+                    _ = close(fd)
                 }
                 do {
                     try task.run()

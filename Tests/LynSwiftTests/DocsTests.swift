@@ -62,7 +62,13 @@ final class DocsTests: XCTestCase {
 
     func testTheCodeOfTheGuidesCompiles() throws {
         // Where swift build put the framework's module, next to these tests
+        #if os(Linux)
+        let products = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
+        let systemModules = ["CLynOpenSSL", "CLynSQLite", "CLynStdio"].flatMap { ["-Xcc", "-fmodule-map-file=\(Self.repo)/Sources/\($0)/module.modulemap"] }
+        #else
         let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().path
+        let systemModules: [String] = []
+        #endif
         let modules = [products, products + "/Modules"].first { FileManager.default.fileExists(atPath: $0 + "/LynSwift.swiftmodule") }
         var js = ""
         let all = try Self.guides().map { ($0, Self.apps(try Self.read($0))) } + [("admin.html", [Self.consoleGuides()])]
@@ -82,7 +88,7 @@ final class DocsTests: XCTestCase {
                 guard let modules else { continue }
                 let sources = project.cacheDir + "/app/Sources/App"
                 let swift = try FileManager.default.contentsOfDirectory(atPath: sources).map { sources + "/" + $0 }
-                let check = try Self.run(["swiftc", "-typecheck", "-suppress-warnings", "-swift-version", "6", "-I", modules] + swift)
+                let check = try Self.run(["swiftc", "-typecheck", "-suppress-warnings", "-swift-version", "6", "-I", modules] + systemModules + swift)
                 XCTAssertEqual(check.status, 0, "\(guide) (\(i)):\n" + check.output.components(separatedBy: "\n").filter { $0.contains(": error: ") }.joined(separator: "\n"))
             }
         }

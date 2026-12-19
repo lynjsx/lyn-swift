@@ -14,7 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # macOS only: the framework uses Darwin, CryptoKit, CommonCrypto and the system's SQLite3 (see README)
   swift:
     name: swift 6 / macos
     runs-on: macos-latest
@@ -42,6 +41,42 @@ jobs:
       - name: A built app answers
         run: |
           .build/debug/lyns build examples/site
+          (cd examples/site && exec dist/app --port 8745) & app=$!
+          curl --silent --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8745/products | grep -q "Green tea"
+          kill $app
+
+  # The same on Linux, where the cryptography, TLS and SQLite are the system's libraries
+  linux:
+    name: swift 6 / linux
+    runs-on: ubuntu-24.04
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    timeout-minutes: 40
+    steps:
+      # (openssl and curl: the tests' certificate, and the last step)
+      - run: apt-get update -q && apt-get install -qy libssl-dev libsqlite3-dev openssl curl
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - run: swift --version
+
+      - run: swift build
+
+      - name: The example apps pass lyns check
+        run: for app in examples/*/; do .build/debug/lyns check "$app"; done
+
+      - run: swift test
+
+      - name: A built app answers, without Swift's libraries
+        shell: bash
+        run: |
+          .build/debug/lyns build examples/site
+          if ldd examples/site/dist/app | grep -iE "swift|not found"; then exit 1; fi
           (cd examples/site && exec dist/app --port 8745) & app=$!
           curl --silent --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8745/products | grep -q "Green tea"
           kill $app

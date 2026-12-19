@@ -2,6 +2,9 @@ import XCTest
 import Foundation
 @testable import LynSwift
 
+/// (in a class on macOS, `bind` is a method of NSObject)
+private func systemBind(_ fd: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) { _ = bind(fd, address, length) }
+
 final class MailTests: ServerTestCase {
     private func full() throws -> MailMessage {
         try MailMessage().from("shop@example.com", name: "The Shop").to("ann@example.com", name: "Änn").cc("cc@example.com").bcc("bcc@example.com").replyTo("help@example.com")
@@ -69,12 +72,12 @@ final class MailTests: ServerTestCase {
 
     /// A mail server that says these things, one for each thing it is told.
     private func server(_ answers: [String]) throws -> (port: UInt16, heard: Locked<String>) {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, Sockets.stream, 0)
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p in Darwin.bind(fd, p, len); listen(fd, 1); return getsockname(fd, p, &len) } }
+        _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p in systemBind(fd, p, len); listen(fd, 1); return getsockname(fd, p, &len) } }
         let heard = Locked("")
         Thread.detachNewThread {
             let c = accept(fd, nil, nil)

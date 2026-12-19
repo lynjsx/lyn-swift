@@ -272,10 +272,10 @@ final class ServerFixTests: ServerTestCase {
     private func lyns(_ args: String...) throws -> (status: Int32, text: String) {
         // (what the command prints)
         let pipe = Pipe(), out = dup(1), err = dup(2)
-        fflush(stdout)
+        fflush(nil)
         dup2(pipe.fileHandleForWriting.fileDescriptor, 1); dup2(pipe.fileHandleForWriting.fileDescriptor, 2)
         let status = CliApplication.run(args: ["lyns"] + args)
-        fflush(stdout)
+        fflush(nil)
         dup2(out, 1); dup2(err, 2); close(out); close(err)
         try pipe.fileHandleForWriting.close()
         return (status, String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))

@@ -642,24 +642,14 @@ public enum JsxParser {
 
         func decodeHtmlEntities(_ s: String) -> String {
             guard s.contains("&") else { return s }
-            return s
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-                .replacingOccurrences(of: "&quot;", with: "\"")
-                .replacingOccurrences(of: "&#39;", with: "'")
-                .replacingOccurrences(of: "&#039;", with: "'")
-                .replacingOccurrences(of: "&apos;", with: "'")
-                .replacingOccurrences(of: "&nbsp;", with: "\u{00A0}")
-                .replacingOccurrences(of: "&times;", with: "×")
-                .replacingOccurrences(of: "&minus;", with: "−")
-                .replacingOccurrences(of: "&mdash;", with: "—")
-                .replacingOccurrences(of: "&ndash;", with: "–")
-                .replacingOccurrences(of: "&hellip;", with: "…")
-                .replacingOccurrences(of: "&middot;", with: "·")
-                .replacingOccurrences(of: "&copy;", with: "©")
-                .replacingOccurrences(of: "&rarr;", with: "→")
-                .replacingOccurrences(of: "&larr;", with: "←")
+            let entities: [(String, String)] = [
+                ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&#039;", "'"),
+                ("&apos;", "'"), ("&nbsp;", "\u{00A0}"), ("&times;", "×"), ("&minus;", "−"), ("&mdash;", "—"), ("&ndash;", "–"),
+                ("&hellip;", "…"), ("&middot;", "·"), ("&copy;", "©"), ("&rarr;", "→"), ("&larr;", "←")
+            ]
+            var text = s
+            for (name, letter) in entities { text = text.replacingOccurrences(of: name, with: letter) }
+            return text
         }
     }
 }

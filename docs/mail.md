@@ -49,7 +49,7 @@ headers.
 
 ## Where mail goes
 
-Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's folder for temporary files while developing, and is an error in production:
+Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's folder for temporary files while developing (on Linux `/tmp/lyn-swift-mail-1000/mail.log`, with your user's number), and is an error in production:
 `Mailer transport is not configured in production`. Choose in the bootstrap file:
 
 | | |
@@ -63,7 +63,7 @@ Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's f
 
 When a service or a mail server refuses a mail, `Mailer.send` throws its answer: `The mail server localhost refused the address ann@example.com: 550 no such user`.
 
-The mail server's certificate must be for its host name and one this Mac trusts. For a server with a CA of your own, add `caFile: "/etc/mail/ca.pem"`.
+The mail server's certificate must be for its host name and one this computer trusts. For a server with a CA of your own, add `caFile: "/etc/mail/ca.pem"`.
 
 ```swift
 Mailer.useSmtp(host: "smtp.example.com", username: "shop", password: env("SMTP_PASSWORD"))

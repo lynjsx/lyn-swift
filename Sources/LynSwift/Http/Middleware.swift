@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(FoundationNetworking)
+// On Linux URLSession is a module of its own. An app gets it with `import LynSwift`, so the same code compiles on both
+@_exported import FoundationNetworking
+#endif
 
 /// Middleware function signature: onion-style `(Request, next) throws -> Response`.
 public protocol MiddlewareProtocol: Sendable {

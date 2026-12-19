@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import SQLite3
+#else
+import CLynSQLite
+#endif
 
 /// Supported SQL dialects for identifier quoting and DDL/UPSERT generation.
 public enum SqlDialect: String, Sendable {

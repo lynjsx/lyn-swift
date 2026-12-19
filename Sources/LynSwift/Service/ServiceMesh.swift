@@ -24,7 +24,7 @@ public enum ServiceAuth {
         var allowedServices: Set<String>?
         var replayProtectionEnabled: Bool = true
         var customReplayStore: ReplayStore?
-        var replayDir: String = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-service-jti")
+        var replayDir: String = FilePermissions.temporary("lyn-service-jti")
     }
 
     private static let config = Locked(Config())
@@ -227,14 +227,15 @@ public enum ServiceAuth {
 
     private static func recordJtiFile(jti: String, until: TimeInterval, dir: String) -> Bool {
         try? FilePermissions.ensurePrivateDirectory(dir)
+        guard FilePermissions.isOurs(dir) else { return false } // (others could delete what is remembered there)
         let path = (dir as NSString).appendingPathComponent(LynCrypto.sha256Hex(jti))
-        let fd = Darwin.open(path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        let fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
         if fd < 0 {
             return false // already used!
         }
         let data = Data("\(Int64(until))".utf8)
-        data.withUnsafeBytes { p in if let base = p.baseAddress { _ = Darwin.write(fd, base, data.count) } }
-        Darwin.close(fd)
+        data.withUnsafeBytes { p in if let base = p.baseAddress { _ = write(fd, base, data.count) } }
+        _ = close(fd)
         return true
     }
 }

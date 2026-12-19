@@ -1,14 +1,12 @@
 import Foundation
-import CryptoKit
-import CommonCrypto
-import Security
 
-/// Cryptographic primitives for Lyn-Swift (H-15, H-16, H-17, H-18):
-/// - CSPRNG via SecRandomCopyBytes (no PRNG fallback)
+/// Cryptographic primitives for Lyn-Swift (H-15, H-16, H-17, H-18). The system does them, see `SystemCrypto`: CryptoKit,
+/// CommonCrypto and Security on macOS, OpenSSL 3 on Linux. Both give the same bytes.
+/// - CSPRNG (no PRNG fallback)
 /// - Constant-time byte comparison
-/// - SHA-256 & HMAC-SHA256 via CryptoKit
-/// - PBKDF2-HMAC-SHA256 (>= 600,000 iterations) via CommonCrypto
-/// - Ed25519 asymmetric signing/verification via CryptoKit.Curve25519
+/// - SHA-256 & HMAC-SHA256
+/// - PBKDF2-HMAC-SHA256 (>= 600,000 iterations)
+/// - Ed25519 asymmetric signing/verification
 public enum LynCrypto {
     public static let defaultPbkdf2Iterations: UInt32 = 600_000
     public static let minPbkdf2Iterations: UInt32 = 100_000
@@ -18,10 +16,7 @@ public enum LynCrypto {
     public static func randomBytes(_ count: Int) -> Data {
         precondition(count >= 0, "randomBytes count must be non-negative")
         if count == 0 { return Data() }
-        var bytes = [UInt8](repeating: 0, count: count)
-        let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
-        precondition(status == errSecSuccess, "CSPRNG SecRandomCopyBytes failed with status \(status)")
-        return Data(bytes)
+        return SystemCrypto.randomBytes(count)
     }
 
     public static func randomHex(_ byteCount: Int) -> String {
@@ -54,7 +49,7 @@ public enum LynCrypto {
     }
 
     public static func sha256(_ data: Data) -> Data {
-        Data(SHA256.hash(data: data))
+        SystemCrypto.sha256(data)
     }
 
     public static func sha256Hex(_ data: Data) -> String {
@@ -66,9 +61,7 @@ public enum LynCrypto {
     }
 
     public static func hmacSHA256(_ data: Data, key: Data) -> Data {
-        let symKey = SymmetricKey(data: key)
-        let mac = HMAC<SHA256>.authenticationCode(for: data, using: symKey)
-        return Data(mac)
+        SystemCrypto.hmacSHA256(data, key: key)
     }
 
     public static func hmacSHA256Hex(_ string: String, key: String) -> String {
@@ -81,26 +74,7 @@ public enum LynCrypto {
 
     /// PBKDF2-HMAC-SHA256 key derivation with bounded iteration count (H-15).
     public static func pbkdf2SHA256(password: String, salt: Data, iterations: UInt32, keyLength: Int = 32) -> Data {
-        var derived = [UInt8](repeating: 0, count: keyLength)
-        let passBytes = Array(password.utf8)
-        let saltBytes = [UInt8](salt)
-        let status = passBytes.withUnsafeBytes { passPtr in
-            saltBytes.withUnsafeBytes { saltPtr in
-                CCKeyDerivationPBKDF(
-                    CCPBKDFAlgorithm(kCCPBKDF2),
-                    passPtr.baseAddress?.assumingMemoryBound(to: Int8.self),
-                    passBytes.count,
-                    saltPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                    saltBytes.count,
-                    CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-                    iterations,
-                    &derived,
-                    keyLength
-                )
-            }
-        }
-        precondition(status == kCCSuccess, "PBKDF2 derivation failed with status \(status)")
-        return Data(derived)
+        SystemCrypto.pbkdf2SHA256(password: Array(password.utf8), salt: [UInt8](salt), iterations: iterations, keyLength: keyLength)
     }
 
     /// Hashes a password with PBKDF2-HMAC-SHA256 (`pbkdf2_sha256$<iterations>$<b64salt>$<b64hash>`).
@@ -138,28 +112,22 @@ public enum LynCrypto {
     // MARK: - Ed25519 (ServiceAuth asymmetric signing, H-18)
 
     public static func generateEd25519Keypair() -> (privateKeyBase64: String, publicKeyBase64: String) {
-        let priv = Curve25519.Signing.PrivateKey()
-        return (
-            priv.rawRepresentation.base64EncodedString(),
-            priv.publicKey.rawRepresentation.base64EncodedString()
-        )
+        let (privateKey, publicKey) = SystemCrypto.ed25519Keypair()
+        return (privateKey.base64EncodedString(), publicKey.base64EncodedString())
     }
 
     public static func ed25519Sign(_ message: Data, privateKeyBase64: String) throws -> Data {
         guard let raw = Data(base64Encoded: privateKeyBase64) else {
             throw LynFrameworkError("Invalid Ed25519 private key encoding")
         }
-        // Accept both 32-byte raw seed (CryptoKit) and 64-byte libsodium seed||pubkey
+        // Accept both 32-byte raw seed and 64-byte libsodium seed||pubkey
         let seed = raw.count == 64 ? raw.prefix(32) : raw
-        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
-        return try key.signature(for: message)
+        return try SystemCrypto.ed25519Sign(message, privateKey: Data(seed))
     }
 
     public static func ed25519Verify(signature: Data, message: Data, publicKeyBase64: String) -> Bool {
-        guard let raw = Data(base64Encoded: publicKeyBase64),
-              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
-        else { return false }
-        return key.isValidSignature(signature, for: message)
+        guard let raw = Data(base64Encoded: publicKeyBase64) else { return false }
+        return SystemCrypto.ed25519Verify(signature: signature, message: message, publicKey: raw)
     }
 
     // MARK: - Encodings

@@ -63,6 +63,8 @@ jobs:
       - run: RUN_TESTS=1 ./dist/app        # see Testing
 ```
 
+On Linux, use `runs-on: ubuntu-24.04` with `container: swift:6.4-noble`, and install `libssl-dev` and `libsqlite3-dev` first.
+
 ## Database
 
 | Command | Does |
