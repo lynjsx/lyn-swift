@@ -18,7 +18,7 @@ func configureAuth() {
         sessionUserResolver: {
             if let id = Session.get("coop_member_id")?.intValue { return (try? Store.find(id, as: Member.self)).map { account($0) } }
             // In the demo a visitor is the chair of the board, until they sign out
-            if !isDemo || Session.get("coop_signed_out")?.boolValue == true { return nil }
+            if Env.isProduction() || Session.get("coop_signed_out")?.boolValue == true { return nil }
             return (try? Store.find(1, as: Member.self)).map { account($0) }
         }
     )

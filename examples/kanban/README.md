@@ -16,6 +16,7 @@ You start signed in as the workspace's admin. "Switch Role" shows what leads and
 
 With `LYN_ENV=production` it is no demo: nobody is signed in at first, "Switch Role" is gone and `demo1234` opens nothing. Set `APP_KEY` (it signs links to files) and
 `FIRST_PASSWORD`, the password of the six people that a new database starts with and of those you add. `ADMIN_PASSWORD` opens the admin console.
+`DEMO_LOGIN=on` lets visitors use the demo's accounts all the same: for a public demo with nothing real in it.
 
 ## Where things are
 

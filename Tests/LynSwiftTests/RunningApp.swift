@@ -76,6 +76,22 @@ final class RunningApp: @unchecked Sendable {
         try t.get("/_lyn/admin").assertStatus(404)
         try t.get("/_lyn/studio").assertStatus(404)
         try app.visitor().get("/").assertRedirect("/login")
+        try assertPublicDemo(name, signIn: signIn, demo: demo, see: see, reads: reads)
+    }
+
+    /// The same with DEMO_LOGIN=on: the demo's accounts open it, and still nobody is signed in at first and no secret is missing unsaid.
+    private static func assertPublicDemo(_ name: String, signIn: (fn: String, email: String), demo: String, see: String, reads: String) throws {
+        let app = try example(name, [], ["LYN_ENV": "production", "APP_KEY": "a key of its own, long enough", "DEMO_LOGIN": "on", "SESSION_SECURE_COOKIE": "false"])
+        defer { app.stop() }
+        let t = app.visitor()
+        try t.get("/").assertRedirect("/login")
+        try t.rpc(reads).assertStatus(401)
+        try t.get("/login").assertOk().assertSee(demo)
+        try t.rpc(signIn.fn, args: [.string(signIn.email), .string("another")]).assertStatus(401)
+        try t.rpc(signIn.fn, args: [.string(signIn.email), .string(demo)]).assertOk()
+        try t.get("/").assertOk().assertSee(see)
+        try t.get("/_lyn/admin").assertStatus(404)
+        try t.get("/_lyn/studio").assertStatus(404)
     }
 
     /// A visitor with a session of their own.

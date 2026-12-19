@@ -38,7 +38,7 @@ private func configureAuth() {
         sessionUserResolver: {
             if let id = Session.get("roster_uid")?.intValue { return try? Db.table("employees").where("id", id).where("active", 1).first().map { Auth.stripPassword($0) } }
             // In the demo a visitor is the operations manager, until they sign out
-            if !isDemo || Session.get("roster_signed_out")?.boolValue == true { return nil }
+            if Env.isProduction() || Session.get("roster_signed_out")?.boolValue == true { return nil }
             return try? Db.table("employees").where("role", "manager").orderBy("id").first().map { Auth.stripPassword($0) }
         }
     )
