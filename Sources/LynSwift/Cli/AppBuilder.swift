@@ -151,11 +151,16 @@ public final class AppBuilder {
     public func build() throws -> String {
         try write()
         let scratch = scratch ?? (dir as NSString).appendingPathComponent(".build")
-        var args = ["swift", "build", "--package-path", dir, "--scratch-path", scratch, "--product", "App"]
-        if release { args += ["-c", "release"] }
-        let (status, output) = try Self.run(args)
+        var how = ["--package-path", dir, "--scratch-path", scratch]
+        if release {
+            how += ["-c", "release"]
+            #if os(Linux)
+            how.append("--static-swift-stdlib") // (macOS has Swift's libraries, a Linux server doesn't)
+            #endif
+        }
+        let (status, output) = try Self.run(["swift", "build"] + how + ["--product", "App"])
         if status != 0 { throw Failure(errors: Self.errors(output), output: "swift build failed:\n" + output.split(separator: "\n").suffix(40).joined(separator: "\n")) }
-        let (_, bin) = try Self.run(["swift", "build", "--package-path", dir, "--scratch-path", scratch, "--show-bin-path"] + (release ? ["-c", "release"] : []))
+        let (_, bin) = try Self.run(["swift", "build"] + how + ["--show-bin-path"])
         let path = (bin.split(separator: "\n").last.map(String.init) ?? "")
         return (path as NSString).appendingPathComponent("App")
     }
@@ -224,7 +229,7 @@ public final class AppBuilder {
     /// keeps running and its pages show the errors.
     /// replicas: start each `@Service` as a program of its own too (`--split`), this many times; nil starts only the app.
     public func serve(_ args: [String], replicas: Int? = nil) throws -> Int32 {
-        setvbuf(stdout, nil, _IOLBF, 0)
+        Terminal.showLinesAtOnce()
         let production = Env.isProduction()
         var child: Process?
         var services: [(name: String, process: Process)] = []
