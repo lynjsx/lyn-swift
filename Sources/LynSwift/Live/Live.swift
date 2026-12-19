@@ -118,8 +118,12 @@ public final class RedisLiveTransport: LiveTransportProtocol, @unchecked Sendabl
     public let hubUrl: String?
     public let hubSecret: String?
 
-    public init(host: String = "127.0.0.1", port: UInt16 = 6379, password: String? = nil, prefix: String = "lyn:live", hubUrl: String? = nil, hubSecret: String? = nil) {
-        self.client = RedisResp2Client(host: host, port: port, password: password)
+    public convenience init(host: String = "127.0.0.1", port: UInt16 = 6379, password: String? = nil, prefix: String = "lyn:live", hubUrl: String? = nil, hubSecret: String? = nil) {
+        self.init(RedisResp2Client(host: host, port: port, password: password), prefix: prefix, hubUrl: hubUrl, hubSecret: hubSecret)
+    }
+
+    public init(_ client: RedisResp2Client, prefix: String = "lyn:live", hubUrl: String? = nil, hubSecret: String? = nil) {
+        self.client = client
         self.prefix = prefix
         self.hubUrl = hubUrl
         self.hubSecret = hubSecret
@@ -256,6 +260,11 @@ public enum Live {
 
     public static func useRedis(host: String = "127.0.0.1", port: UInt16 = 6379, password: String? = nil, prefix: String = "lyn:live", hubUrl: String? = nil, hubSecret: String? = nil) {
         useTransport(RedisLiveTransport(host: host, port: port, password: password, prefix: prefix, hubUrl: hubUrl, hubSecret: hubSecret))
+    }
+
+    /// `redis://:password@10.0.0.5:6379/0`, or `rediss://...` for an encrypted connection.
+    public static func useRedis(url: String, prefix: String = "lyn:live", caFile: String? = nil) throws {
+        useTransport(RedisLiveTransport(try RedisResp2Client(url: url, caFile: caFile), prefix: prefix))
     }
 
     public static func useMercure(hubUrl: String, publisherKey: String, subscriberKey: String? = nil, topicPrefix: String = "https://lyn.local/live/") {

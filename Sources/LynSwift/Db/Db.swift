@@ -625,13 +625,13 @@ public final class QueryBuilder: @unchecked Sendable {
 
     @discardableResult
     public func limit(_ n: Int) -> QueryBuilder {
-        limitVal = max(0, n)
+        limitVal = Swift.max(0, n)
         return self
     }
 
     @discardableResult
     public func offset(_ n: Int) -> QueryBuilder {
-        offsetVal = max(0, n)
+        offsetVal = Swift.max(0, n)
         return self
     }
 
@@ -645,6 +645,29 @@ public final class QueryBuilder: @unchecked Sendable {
     public func sharedLock() -> QueryBuilder {
         lockClause = "FOR SHARE"
         return self
+    }
+
+    /// Conditions in parentheses: `.where("shop_id", id).where { $0.where("status", "open").orWhere("owner_id", "=", me) }`
+    @discardableResult
+    public func `where`(_ group: (QueryBuilder) -> Void) -> QueryBuilder { addGroup("AND", group) }
+
+    @discardableResult
+    public func orWhere(_ group: (QueryBuilder) -> Void) -> QueryBuilder { addGroup("OR", group) }
+
+    private func addGroup(_ conj: String, _ group: (QueryBuilder) -> Void) -> QueryBuilder {
+        let inner = QueryBuilder(table: tableName, connectionName: connectionName)
+        group(inner)
+        if let problem = inner.failure { return fail(problem.message) }
+        // An empty one would filter nothing, and a delete would take every row
+        guard !inner.wheres.isEmpty else { return fail("where { } has no condition in it") }
+        let sql = inner.wheres.enumerated().map { $0 == 0 ? $1.sql : "\($1.conj) \($1.sql)" }.joined(separator: " ")
+        wheres.append((conj, "(\(sql))", inner.wheres.flatMap { $0.bindings }, nil))
+        return self
+    }
+
+    /// The ids a query is about, when it can't be about other rows.
+    private var rowHints: [String] {
+        wheres.contains { $0.conj == "OR" } ? [] : wheres.compactMap(\.rowIdHint)
     }
 
     private func buildWhereSql() throws -> (String, [LynValue]) {
@@ -688,7 +711,7 @@ public final class QueryBuilder: @unchecked Sendable {
 
     public func get() throws -> [[String: LynValue]] {
         let conn = try Db.connection(connectionName)
-        Live.noteRead(table: tableName, rowIds: wheres.compactMap(\.rowIdHint))
+        Live.noteRead(table: tableName, rowIds: rowHints)
         let (sql, binds) = try compileSelect(dialect: conn.dialect)
         return try conn.query(sql, binds)
     }
@@ -700,20 +723,72 @@ public final class QueryBuilder: @unchecked Sendable {
         return try get().first
     }
 
+    /// The tables and conditions of the query, as `SELECT`s of one value share them.
+    private func fromSql(_ dialect: SqlDialect) throws -> (String, [LynValue]) {
+        var sql = "FROM \(try Db.quoteIdentifier(tableName, dialect: dialect))"
+        for j in joins {
+            sql += " \(j.type) JOIN \(try Db.quoteIdentifier(j.table, dialect: dialect)) ON \(try Db.quoteIdentifier(j.first, dialect: dialect)) \(j.op) \(try Db.quoteIdentifier(j.second, dialect: dialect))"
+        }
+        let (whereSql, binds) = try buildWhereSql()
+        return (sql + whereSql, binds)
+    }
+
+    /// How many rows the query has, without its limit.
     public func count() throws -> Int {
         let conn = try Db.connection(connectionName)
-        let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
-        let (whereSql, binds) = try buildWhereSql()
-        Live.noteRead(table: tableName, rowIds: wheres.compactMap(\.rowIdHint))
-        let rows = try conn.query("SELECT COUNT(*) AS cnt FROM \(qTable)\(whereSql)", binds)
-        return rows.first?["cnt"]?.intValue ?? 0
+        Live.noteRead(table: tableName, rowIds: rowHints)
+        if isDistinct || !groupCols.isEmpty {
+            let saved = (orders, limitVal, offsetVal)
+            (orders, limitVal, offsetVal) = ([], nil, nil)
+            defer { (orders, limitVal, offsetVal) = saved }
+            let (inner, binds) = try compileSelect(dialect: conn.dialect)
+            return try conn.query("SELECT COUNT(*) AS v FROM (\(inner)) AS q", binds).first?["v"]?.intValue ?? 0
+        }
+        let (from, binds) = try fromSql(conn.dialect)
+        return try conn.query("SELECT COUNT(*) AS v \(from)", binds).first?["v"]?.intValue ?? 0
+    }
+
+    private func aggregate(_ function: String, _ column: String) throws -> LynValue {
+        guard groupCols.isEmpty else { throw LynFrameworkError("\(function.lowercased())() gives one value: leave groupBy() out, or use Db.query") }
+        let conn = try Db.connection(connectionName)
+        Live.noteRead(table: tableName, rowIds: rowHints)
+        let (from, binds) = try fromSql(conn.dialect)
+        let value = "\(isDistinct ? "DISTINCT " : "")\(try Db.quoteIdentifier(column, dialect: conn.dialect))"
+        return try conn.query("SELECT \(function)(\(value)) AS v \(from)", binds).first?["v"] ?? .null
+    }
+
+    /// The sum of a column; 0 when there are no rows.
+    public func sum(_ column: String) throws -> Double { try aggregate("SUM", column).doubleValue ?? 0 }
+    /// The average of a column; nil when there are no rows.
+    public func avg(_ column: String) throws -> Double? { try aggregate("AVG", column).doubleValue }
+    public func min(_ column: String) throws -> LynValue? { let v = try aggregate("MIN", column); return v.isNull ? LynValue?.none : v }
+    public func max(_ column: String) throws -> LynValue? { let v = try aggregate("MAX", column); return v.isNull ? LynValue?.none : v }
+
+    /// One column of every row: `db("users").where("active", true).pluck("email")`.
+    public func pluck(_ column: String) throws -> [LynValue] {
+        let saved = selectCols
+        selectCols = [column]
+        defer { selectCols = saved }
+        // (the result's name for the column is the part after the dot)
+        let name = column.split(separator: ".").last.map(String.init) ?? column
+        return try get().map { $0[name] ?? .null }
+    }
+
+    public func exists() throws -> Bool {
+        let saved = (selectCols, orders)
+        (selectCols, orders) = ([], [])
+        defer { (selectCols, orders) = saved }
+        let conn = try Db.connection(connectionName)
+        Live.noteRead(table: tableName, rowIds: rowHints)
+        let (from, binds) = try fromSql(conn.dialect)
+        return try !conn.query("SELECT 1 AS v \(from) LIMIT 1", binds).isEmpty
     }
 
     public func paginate(page: Int = 1, perPage: Int = 20) throws -> [String: LynValue] {
-        let clampedPerPage = max(1, min(1000, perPage))
-        let clampedPage = max(1, min(Int.max / clampedPerPage, page))
+        let clampedPerPage = Swift.max(1, Swift.min(1000, perPage))
+        let clampedPage = Swift.max(1, Swift.min(Int.max / clampedPerPage, page))
         let total = try count()
-        let lastPage = max(1, Int(ceil(Double(total) / Double(clampedPerPage))))
+        let lastPage = Swift.max(1, Int(ceil(Double(total) / Double(clampedPerPage))))
         let items = try limit(clampedPerPage).offset((clampedPage - 1) * clampedPerPage).get()
         return [
             "data": .array(items.map { .object($0) }),
