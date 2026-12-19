@@ -38,12 +38,16 @@ LYN_ENV=production LYN_SPLIT_SERVICES='{"analytics":["http://127.0.0.1:8081/_lyn
 ```
 
 Without `LYN_SPLIT_SERVICES` the app isn't split, and runs these functions itself: so while developing, there is nothing to do. Once it names a service, calls to a service that it doesn't name fail:
-`Service 'analytics' has no configured replica URLs` (502). To try the split on your machine, put `LYN_SPLIT_SERVICES` and `INTERNAL_SERVICE_KEY` in `.env`, and start both:
+`Service 'analytics' has no configured replica URLs` (502).
+
+While developing, one command starts all of them, and starts them again when a file changes:
 
 ```bash
-lyns serve                                                          # the app, on 8080
-.lyn-cache/app/.build/debug/App --service analytics --port 8081     # the service, after the first build
+lyns serve --split                 # the app on 8080, and each service on a free port of 127.0.0.1
+lyns serve --split --replicas 2    # each service twice
 ```
+
+They end with `lyns serve`. The key is made for that run, unless `INTERNAL_SERVICE_KEY` is set.
 
 | Variable | On | Meaning |
 | --- | --- | --- |

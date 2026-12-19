@@ -87,11 +87,11 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
                 let payload = row["payload"]?.stringValue.flatMap { try? LynValue.parseJSON($0) } ?? .null
                 return LiveEvent(id: id, channel: ch, event: ev, payload: payload, createdAt: row["created_at"]?.int64Value ?? 0)
             }
-            return (max(cur, evs.last?.id ?? after), evs)
+            return (evs.count == limit ? evs[limit - 1].id : max(cur, evs.last?.id ?? after), evs) // (the rest comes next time)
         }
         return mem.withLock { st in
-            let evs = st.events.filter { $0.id > after && chSet.contains($0.channel) }.prefix(limit)
-            return (st.seq, Array(evs))
+            let evs = Array(st.events.filter { $0.id > after && chSet.contains($0.channel) }.prefix(limit))
+            return (evs.count == limit ? evs[limit - 1].id : st.seq, evs)
         }
     }
 
@@ -154,7 +154,9 @@ public final class RedisLiveTransport: LiveTransportProtocol, @unchecked Sendabl
             }
         }
         collected.sort { $0.id < $1.id }
-        return (max(currentCursor(), collected.last?.id ?? after), Array(collected.prefix(limit)))
+        // The number is taken before the event is there: one that isn't there yet must not be counted as seen
+        let found = Array(collected.prefix(limit))
+        return (found.last?.id ?? (after > 0 ? after : currentCursor()), found)
     }
 
     public func currentCursor() -> Int64 {
@@ -252,6 +254,7 @@ public enum Live {
 
     public static func reset() {
         state.withLock { $0 = State() }
+        LivePush.shared.allow(0)
     }
 
     public static func useTransport(_ transport: any LiveTransportProtocol) {
@@ -270,6 +273,12 @@ public enum Live {
     public static func useMercure(hubUrl: String, publisherKey: String, subscriberKey: String? = nil, topicPrefix: String = "https://lyn.local/live/") {
         useTransport(MercureLiveTransport(hubUrl: hubUrl, publisherKey: publisherKey, subscriberKey: subscriberKey, topicPrefix: topicPrefix))
     }
+
+    /// Sends events to the pages at once, over a connection that each page keeps open, instead of when they ask next.
+    /// Pages over `maxConnections` ask every few seconds, as without this.
+    ///
+    /// A browser opens 6 connections to a server that speaks HTTP/1.1, for all its tabs: put a proxy with HTTP/2 in front.
+    public static func push(maxConnections: Int = 500) { LivePush.shared.allow(maxConnections) }
 
     /// Registers an authorized channel pattern (`orders`, `orders:{id}`, `job:{id}`) — deny-by-default (H-19).
     public static func channel(_ pattern: String, guard guardFn: @escaping ChannelGuard) {
@@ -322,7 +331,8 @@ public enum Live {
 
     @discardableResult
     public static func publish(channel: String, event: String = "change", payload: LynValue = .object([:])) -> LiveEvent {
-        state.withLock { $0.transport }.publish(channel: channel, event: event, payload: payload)
+        defer { LivePush.shared.wake() }
+        return state.withLock { $0.transport }.publish(channel: channel, event: event, payload: payload)
     }
 
     public static func currentCursor() -> Int64 {
@@ -427,19 +437,26 @@ public enum Live {
         let isSse = request.query["stream"] == "1" || (request.header("accept") ?? "").lowercased().contains("text/event-stream")
 
         if isSse {
-            var sse = "retry: 1500\n"
-            if events.isEmpty {
-                sse += ": cursor \(cursor)\n\n"
-            } else {
-                for ev in events {
-                    sse += "id: \(ev.id)\ndata: \(ev.toLynValue().toJSONString())\n\n"
-                }
+            let first = "retry: 1500\n" + (events.isEmpty ? ": cursor \(cursor)\n\n" : events.map(LivePush.line).joined())
+            var answer = Response.sse(first)
+            guard LivePush.shared.isOn else { return answer }
+            guard LivePush.shared.hasRoom else {
+                return Response.json(["error": .string("Too many live connections")], status: 503, headers: [("Retry-After", "10")])
             }
-            return Response.sse(sse)
+            let after = events.last?.id ?? (since > 0 ? since : cursor)
+            // Signing out ends it; everything else about the user is asked again with the next connection
+            let session = user == nil ? nil : request.cookie(Session.cookieName)
+            answer.stream = { [channels] write in
+                LivePush.shared.serve(after: after, first, write: write, mayGoOn: {
+                    (session.map(Session.sessionExists) ?? true) && channels.allSatisfy { canSubscribe($0, user: user) }
+                }, events: { transport.since(channels: channels, after: $0, limit: 100).events })
+            }
+            return answer
         }
 
         let etag = "W/\"live-\(cursor)\""
-        if hubInfo.hub == nil && events.isEmpty && request.header("if-none-match") == etag {
+        let pushes = hubInfo.hub == nil && hubInfo.hubUrl == nil && LivePush.shared.hasRoom
+        if hubInfo.hub == nil && !pushes && events.isEmpty && request.header("if-none-match") == etag {
             return Response(status: 304, headers: [("ETag", etag), ("Cache-Control", "no-store")])
         }
 
@@ -450,6 +467,10 @@ public enum Live {
         if let h = hubInfo.hub { payload["hub"] = .string(h) }
         if let t = hubInfo.token { payload["token"] = .string(t) }
         if let hu = hubInfo.hubUrl { payload["hubUrl"] = .string(hu) }
+        if pushes {
+            let list = String(decoding: Outbound.form([("channels", channels.joined(separator: ",")), ("since", String(cursor)), ("stream", "1")]), as: UTF8.self)
+            payload["hubUrl"] = .string("\(path)?\(list)")
+        }
 
         return Response.json(.object(payload), status: 200, headers: [
             ("ETag", etag),

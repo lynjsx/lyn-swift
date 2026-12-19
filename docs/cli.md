@@ -24,6 +24,7 @@
 | `--host 0.0.0.0` | `127.0.0.1` | Where to listen. Studio answers this machine only, whatever the host |
 | `--admin` | Off | The [admin console](admin.md) |
 | `--no-hot` | | Build once, watch nothing |
+| `--split` | Off | Start each [service](microservices.md) as a program of its own too. `--replicas 2`: each twice |
 | `--service analytics` | | Run as this [service](microservices.md) |
 
 Options take their value after a space or `=`. If the port is taken: `Failed to bind 127.0.0.1:8080 (errno 48)`.

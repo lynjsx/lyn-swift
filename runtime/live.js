@@ -6,7 +6,7 @@
  *  - Single multiplexed cursor poll per page with ETag / 304 Not Modified
  *  - Adaptive backoff (1.5s -> 3s -> 5s -> 10s when idle) + ±15% jitter to prevent thundering herds
  *  - Cross-tab BroadcastChannel sharing so sibling tabs reuse events without redundant polls
- *  - Automatic upgrade to EventSource (SSE) when an external Push Hub (`Live::useHub`) is configured
+ *  - Automatic upgrade to EventSource (SSE) when the server pushes, itself or through an external Push Hub
  *  - Bundled only on pages that use live() (0 bytes on static/non-live pages)
  */
 __lyn.extend('live', ({ lyn, php, report }) => {
@@ -122,6 +122,8 @@ __lyn.extend('live', ({ lyn, php, report }) => {
         clearTimeout(timer);
         timer = null;
       }
+      let opened = false;
+      es.onopen = () => { opened = true; };
       es.onmessage = (e) => {
         try {
           const ev = php.parseJson(e.data);
@@ -130,8 +132,10 @@ __lyn.extend('live', ({ lyn, php, report }) => {
         } catch (_) {}
       };
       es.onerror = () => {
-        // Hub unreachable or token expired: fall back smoothly to cursor polling
+        // Hub unreachable, token expired or connection at its end: fall back smoothly to cursor polling, which
+        // soon gets the next one
         es.close();
+        if (opened) stepIdx = 0;
         if (eventSource === es) eventSource = null;
         scheduleNext();
       };

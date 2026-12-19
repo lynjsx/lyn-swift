@@ -54,6 +54,9 @@ public struct Response: Sendable {
     public var status: Int
     public var headers: [(String, String)]
     public var body: Data
+    /// What the server sends instead of `body`, on a thread of its own, for as long as this runs. `write` says whether
+    /// the browser is still there. A test gets `body`.
+    var stream: (@Sendable (_ write: (String) -> Bool) -> Void)?
 
     public init(status: Int = 200, headers: [(String, String)] = [], body: Data = Data()) {
         self.status = status

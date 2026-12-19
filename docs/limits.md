@@ -1,6 +1,6 @@
 # Limits
 
-What version 0.1.0 doesn't do, or does differently than you may expect.
+What version 0.2.0 doesn't do, or does differently than you may expect.
 
 ## Platforms
 
@@ -56,7 +56,7 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 
 ## Navigation and reloading
 
-- A change starts the app anew, which ends all sessions: [Hot Reloading](hot-reloading.md#what-a-new-start-loses).
+- A change starts the app anew, and what is in its memory is gone: [Hot Reloading](hot-reloading.md#what-a-new-start-loses).
 
 ## Requests
 
@@ -72,24 +72,19 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 | Integers for the browser | 2^53 |
 | Requests in Studio's profiler | 80 |
 
-- Answers are sent whole: no streams, no WebSockets, no server-sent events that stay open. [Live updates](live.md) ask the server from time to time.
+- Answers are sent whole: no streams of your own and no WebSockets. [Live updates](live.md#at-once) can come over a connection that stays open.
 - HTTP/1.1 without compression, range requests or connections that stay open, and IPv4 only. A web server in front can add most of that.
 - Forms to endpoints need a `Request` parameter: [Endpoints](endpoints.md#the-request).
 
 ## Database
 
 - SQLite only, over one connection that all requests share.
-- No nested conditions, no sums or averages in the query builder, no changing of tables in `Schema`.
-
-## Sessions and cache
-
-- Sessions are in the memory of one process.
-- No Redis store for the cache, but [a short one to copy](cache.md#where-it-is-kept).
+- No changing of tables in `Schema`: write an `ALTER TABLE` in a [migration](database.md#migrations).
 
 ## Jobs and mail
 
 - A web server doesn't do jobs and tasks by itself: run [`queue:work`](queue-and-schedule.md#background-jobs) and [`schedule:work`](queue-and-schedule.md#schedules) beside it.
-- SMTP without encryption: [Mail](mail.md#where-mail-goes).
+- Encrypted connections to mail servers and Redis speak TLS 1.2.
 
 ## Tools
 

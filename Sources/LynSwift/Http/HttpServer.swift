@@ -121,7 +121,8 @@ public final class HttpServer: @unchecked Sendable {
     }
 
     private func handleClient(fd: Int32, peerIp: String) {
-        defer { Darwin.close(fd) }
+        var streams = false
+        defer { if !streams { Darwin.close(fd) } }
         var tv = timeval(tv_sec: 15, tv_usec: 0)
         // Writing to someone who has gone is an error, not the end of the program (SIGPIPE)
         var yes: Int32 = 1
@@ -202,40 +203,37 @@ public final class HttpServer: @unchecked Sendable {
         }
 
         var res = handler(req)
-        if method == "HEAD" { res.body = Data() }
-        sendResponse(fd: fd, response: res)
+        if method == "HEAD" { res.body = Data(); res.stream = nil }
+        guard let stream = res.stream else { return sendResponse(fd: fd, response: res) }
+        streams = true
+        let head = Self.head(res, length: nil)
+        // (its own thread: the queue has only so many, and this may take minutes)
+        Thread.detachNewThread {
+            defer { Darwin.close(fd) }
+            guard (try? Sockets.write(fd, head)) != nil else { return }
+            stream { (try? Sockets.write(fd, Data($0.utf8))) != nil }
+        }
     }
 
-    private func sendResponse(fd: Int32, response: Response) {
+    /// The status and the headers. length: nil when the end of the connection is the end of the answer.
+    private static func head(_ response: Response, length: Int?) -> Data {
         var head = "HTTP/1.1 \(response.status) \(Response.statusPhrase(response.status))\r\n"
-        var hasContentLength = false
+        var hasLength = length == nil
         var hasConnection = false
         for (k, v) in response.headers {
             let lower = k.lowercased()
-            if lower == "content-length" { hasContentLength = true }
+            if lower == "content-length" { if length == nil { continue }; hasLength = true }
             if lower == "connection" { hasConnection = true }
             if lower == "x-powered-by" { continue }
             head += "\(k): \(Response.sanitizeHeaderValue(v))\r\n"
         }
-        if !hasContentLength {
-            head += "Content-Length: \(response.body.count)\r\n"
-        }
-        if !hasConnection {
-            head += "Connection: close\r\n"
-        }
-        head += "\r\n"
+        if !hasLength, let length { head += "Content-Length: \(length)\r\n" }
+        if !hasConnection { head += "Connection: close\r\n" }
+        return Data((head + "\r\n").utf8)
+    }
 
-        var wire = Data(head.utf8)
-        wire.append(response.body)
-        wire.withUnsafeBytes { ptr in
-            guard let base = ptr.baseAddress else { return }
-            var sent = 0
-            while sent < wire.count {
-                let n = Darwin.send(fd, base.advanced(by: sent), wire.count - sent, 0)
-                if n <= 0 { break }
-                sent += n
-            }
-        }
+    private func sendResponse(fd: Int32, response: Response) {
+        try? Sockets.write(fd, Self.head(response, length: response.body.count) + response.body)
     }
 
     /// Hardened static file server (H-10):

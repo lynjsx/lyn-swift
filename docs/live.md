@@ -123,6 +123,23 @@ func FastLive() -> LynNode {
 
 Use it on a page that has a `live()` value.
 
+## At once
+
+```swift
+// app/bootstrap.swift
+import LynSwift
+
+func bootstrap(_ app: LynApp) throws {
+    Live.channel("messages") { user, _ in user != nil }
+    Live.push()
+}
+```
+
+With `Live.push()` each page keeps a connection open, and an event is there when it happens: at once from the same process, after half a second at most from another one. Pages over `maxConnections` (500) ask as before.
+
+The server asks the rules again before each event, and every minute for a new connection; signing out ends it. Put a web server with HTTP/2 in front: over HTTP/1.1 a browser opens only 6 connections to a site, for all its tabs together. That web server must pass
+answers on as they come (nginx does, as Lyn sends `X-Accel-Buffering: no`).
+
 ## Where events are
 
 In the table `_lyn_live_events` of the default database, so every process that uses that file sees them, also a [worker](queue-and-schedule.md). They stay there:
@@ -132,7 +149,7 @@ remove old ones now and then.
 Schedule.call("prune live events") { Live.prune(olderThanSeconds: 3600) }.hourly()
 ```
 
-`Live.useRedis(host:, port:, password:)` keeps them in Redis instead, for servers without a common database. `Live.useMercure(hubUrl:, publisherKey:, subscriberKey:)` sends them to a [Mercure](https://mercure.rocks) hub, which pushes them to the pages at once.
+`Live.useRedis(url: "rediss://:password@redis.example.com:6379")` keeps them in Redis instead, for servers without a common database. `Live.useMercure(hubUrl:, publisherKey:, subscriberKey:)` sends them to a [Mercure](https://mercure.rocks) hub, which pushes them to the pages at once.
 
 Other programs can ask too: `GET /_lyn/live?channels=news&since=0` answers
 
@@ -140,5 +157,4 @@ Other programs can ask too: `GET /_lyn/live?channels=news&since=0` answers
 {"cursor":7,"events":[{"id":7,"channel":"news","event":"change","payload":{"id":3},"createdAt":1781712345}]}
 ```
 
-and with `since=7` only what came after it. With `&stream=1` the answer has the form of server-sent events, but it ends at once: an `EventSource` then
-connects again every 1.5 seconds. Nothing is pushed.
+and with `since=7` only what came after it. With `&stream=1` the answer has the form of server-sent events, for an `EventSource`. It stays open with `Live.push()`, and ends at once without.

@@ -101,8 +101,7 @@ are outside your middleware, so a CORS rule can't open them.
 
 ## What isn't safe yet
 
-- SMTP has no encryption. Use a mail service over HTTPS, or a relay on the same machine: [Mail](mail.md#where-mail-goes).
-- Sessions are in memory, and have a copy of the user's data from when they signed in: a changed column `role` counts after the next sign-in, or after a restart of the app. Roles given in the console count at once.
+- Sessions have a copy of the user's data from when they signed in, also after a restart: a changed column `role` counts after the next sign-in. Roles given in the console count at once.
 - A service of a [split app](microservices.md) still answers requests for its pages and endpoints: keep it off the public network.
 
 ## Reporting a problem
