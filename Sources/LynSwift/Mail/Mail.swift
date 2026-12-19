@@ -266,13 +266,18 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
     public let username: String?
     public let password: String?
     public let encryption: Encryption
+    public let caFile: String?
 
-    public init(host: String, port: UInt16 = 587, username: String? = nil, password: String? = nil, encryption: Encryption = .tls) {
+    /// encryption: `.tls` starts plain and must become encrypted before anything is sent (port 587), `.ssl` is encrypted
+    /// from the first byte (port 465), `.none` is for a relay on this machine. caFile: a PEM file with the CA that
+    /// signed the server's certificate, when this Mac doesn't trust it by itself.
+    public init(host: String, port: UInt16 = 587, username: String? = nil, password: String? = nil, encryption: Encryption = .tls, caFile: String? = nil) {
         self.host = host
         self.port = port
         self.username = username
         self.password = password
         self.encryption = encryption
+        self.caFile = caFile
     }
 
     /// Normalizes CR, LF, CRLF to `\n`, dot-stuffs leading `.` lines to `..`, then joins with `\r\n` (H-28).
@@ -288,12 +293,7 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
     }
 
     public func send(_ message: MailMessage, defaultFrom: MailAddress?) throws {
-        // Enforce H-28: refuse plaintext AUTH on non-loopback or when encryption == .tls/.ssl without TLS
-        if encryption != .none {
-            // Require explicit STARTTLS/TLS transport verification (never silently downgrade)
-            throw LynFrameworkError("SMTP over TLS isn't there yet, and Lyn doesn't send mail unencrypted without being told: use a mail service (Mailer.useResend, usePostmark, useMailgun), or a relay on this machine with encryption: .none")
-        }
-        if username != nil && !Request.isLoopbackIp(host) {
+        if username != nil && encryption == .none && !Request.isLoopbackIp(host) {
             throw LynFrameworkError("SMTP plaintext AUTH is refused for non-loopback host '\(host)' (H-28)")
         }
         let mime = try message.buildMime(defaultFrom: defaultFrom)
@@ -301,32 +301,39 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
         guard let sender = message.from ?? defaultFrom else {
             throw LynFrameworkError("Missing sender address")
         }
-        let fd: Int32
-        do { fd = try Sockets.connect(host, port, timeoutSeconds: 15) } catch { throw LynFrameworkError("SMTP: \(error.localizedDescription)") }
-        defer { Darwin.close(fd) }
-        var buffer = Data()
+        let server = try Connection(host, port, timeoutSeconds: 15, name: "SMTP")
+        if encryption == .ssl { try server.startTls(caFile: caFile) }
         /// The server's answer, of one line or several (`250-...`, then `250 ...`): another code than expected is an error.
-        func answer(_ code: String, to what: String) throws {
+        @discardableResult
+        func answer(_ code: String, to what: String) throws -> [String] {
+            var lines: [String] = []
             while true {
-                while let end = buffer.firstIndex(of: 0x0A) {
-                    let line = String(decoding: buffer[buffer.startIndex..<end], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    buffer = Data(buffer[buffer.index(after: end)...])
-                    if line.dropFirst(3).first == "-" { continue }
-                    guard line.hasPrefix(code) else { throw LynFrameworkError("The mail server \(host) refused \(what): \(line)") }
-                    return
-                }
-                var bytes = [UInt8](repeating: 0, count: 4096)
-                let n = recv(fd, &bytes, bytes.count, 0)
-                guard n > 0, buffer.count < 100_000 else { throw LynFrameworkError("The mail server \(host) didn't answer \(what)") }
-                buffer.append(contentsOf: bytes[0..<n])
+                let line: String
+                do { line = try server.line() } catch { throw LynFrameworkError("The mail server \(host) didn't answer \(what)") }
+                lines.append(line)
+                guard lines.count < 200 else { throw LynFrameworkError("The mail server \(host) sent too much to \(what)") }
+                if line.dropFirst(3).first == "-" { continue }
+                guard line.hasPrefix(code) else { throw LynFrameworkError("The mail server \(host) refused \(what): \(line)") }
+                return lines
             }
         }
-        func say(_ command: String, _ code: String, _ what: String) throws {
-            do { try Sockets.write(fd, Data(command.utf8)) } catch { throw LynFrameworkError("The mail server \(host) closed the connection at \(what)") }
-            try answer(code, to: what)
+        @discardableResult
+        func say(_ command: String, _ code: String, _ what: String) throws -> [String] {
+            do { try server.write(Data(command.utf8)) } catch { throw LynFrameworkError("The mail server \(host) closed the connection at \(what)") }
+            return try answer(code, to: what)
         }
+        let hello = "EHLO \(sender.email.split(separator: "@").last ?? "localhost")\r\n"
         try answer("220", to: "the connection")
-        try say("EHLO \(sender.email.split(separator: "@").last ?? "localhost")\r\n", "250", "EHLO")
+        let offers = try say(hello, "250", "EHLO")
+        if encryption == .tls {
+            // Never on without it: someone between could have taken the offer out of the answer
+            guard offers.contains(where: { $0.dropFirst(4).trimmingCharacters(in: .whitespaces).uppercased() == "STARTTLS" }) else {
+                throw LynFrameworkError("The mail server \(host) doesn't offer encryption (STARTTLS), so nothing was sent: use encryption: .ssl for a port that is encrypted from the start (465)")
+            }
+            try say("STARTTLS\r\n", "220", "STARTTLS")
+            try server.startTls(caFile: caFile)
+            try say(hello, "250", "EHLO")
+        }
         if let username {
             try say("AUTH PLAIN \(Data("\u{0}\(username)\u{0}\(password ?? "")".utf8).base64EncodedString())\r\n", "235", "the sign-in")
         }
@@ -334,7 +341,7 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
         for r in message.to + message.cc + message.bcc { try say("RCPT TO:<\(r.email)>\r\n", "25", "the address \(r.email)") }
         try say("DATA\r\n", "354", "the mail")
         try say(dataPayload, "250", "the mail")
-        try? Sockets.write(fd, Data("QUIT\r\n".utf8))
+        try? server.write(Data("QUIT\r\n".utf8))
     }
 }
 
@@ -450,8 +457,8 @@ public enum Mailer {
         state.withLock { $0.transport = LogMailTransport(logPath: path, summaryOnly: summaryOnly) }
     }
 
-    public static func useSmtp(host: String, port: UInt16 = 587, username: String? = nil, password: String? = nil, encryption: SmtpMailTransport.Encryption = .tls) {
-        state.withLock { $0.transport = SmtpMailTransport(host: host, port: port, username: username, password: password, encryption: encryption) }
+    public static func useSmtp(host: String, port: UInt16 = 587, username: String? = nil, password: String? = nil, encryption: SmtpMailTransport.Encryption = .tls, caFile: String? = nil) {
+        state.withLock { $0.transport = SmtpMailTransport(host: host, port: port, username: username, password: password, encryption: encryption, caFile: caFile) }
     }
 
     public static func useResend(apiKey: String) {

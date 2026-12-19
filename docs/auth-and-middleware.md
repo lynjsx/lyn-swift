@@ -286,11 +286,22 @@ print(theme, notice ?? .null)
 
 | | |
 | --- | --- |
-| Where | In the memory of the process. A restart ends all sessions, also the one after a change while developing, and a second process doesn't know them |
+| Where | In the app's database, table `_lyn_sessions`: they go on after a restart, and other processes know them. The table has a hash of the id that is in the cookie, not the id |
 | How long | 2 hours after the last request. `Session.configure(ttlSeconds: 86_400)` in the bootstrap file makes it a day |
 | The cookie | `lyn_session`, `HttpOnly`, `SameSite=Lax`, and `Secure` in production. So over plain HTTP nobody can sign in there, unless `SESSION_SECURE_COOKIE=false` |
 
-Signing in gives the session a new id. Keep users signed in over restarts, or on several servers, with tokens.
+Signing in gives the session a new id. Choose another place in the bootstrap file:
+
+```swift
+// app/bootstrap.swift
+import LynSwift
+
+func bootstrap(_ app: LynApp) throws {
+    Session.use(RedisSessions(try RedisResp2Client(url: env("REDIS_URL", "redis://127.0.0.1:6379")))) // several servers
+}
+```
+
+`Session.use(MemorySessions())` keeps them in memory, and a restart ends them. When the store can't be reached, the visitor is a guest for that request and keeps the cookie.
 
 ## Tokens
 

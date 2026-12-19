@@ -107,7 +107,5 @@ final class MailTests: ServerTestCase {
         }
         Mailer.useSmtp(host: "127.0.0.1", port: try server(["220 hi"]).port, encryption: .none)
         XCTAssertThrowsError(try Mailer.send(full()), "gone in the middle")
-        Mailer.useSmtp(host: "127.0.0.1")
-        XCTAssertThrowsError(try Mailer.send(full())) { XCTAssertTrue($0.localizedDescription.contains("TLS isn't there yet"), $0.localizedDescription) }
     }
 }

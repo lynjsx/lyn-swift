@@ -49,35 +49,31 @@ func bootstrap(_ app: LynApp) throws {
 | Store | |
 | --- | --- |
 | `MemoryCache()` | The default. No limit on its size |
+| `RedisCache(url:, prefix:)` | Shared by servers. `flush()` removes only the keys with this prefix |
 | `FileCache(directory:)` | Survives a restart. Processes on one machine share it. Files that only this user can read |
 | A class of yours | With `get`, `put`, `forget` and `flush`, as `CacheStoreProtocol` asks |
 
-There is no Redis store, but there is a client for Redis, and a store with it is short:
+### Redis
 
 ```swift
-// app/RedisCache.swift
+// app/bootstrap.swift
 import LynSwift
 
-final class RedisCache: CacheStoreProtocol {
-    let redis = RedisResp2Client(host: env("REDIS_HOST", "127.0.0.1"), password: Env.get("REDIS_PASSWORD"))
-    let prefix = "shop:"
-
-    func get(_ key: String) -> LynValue? {
-        guard let text = try? redis.send(["GET", prefix + key]).stringValue else { return nil }
-        return try? LynValue.parseJSON(text)
-    }
-    func put(_ key: String, _ value: LynValue, ttlSeconds: Int?) {
-        _ = try? redis.send(["SET", prefix + key, value.toJSONString()] + (ttlSeconds.map { ["EX", String($0)] } ?? []))
-    }
-    func forget(_ key: String) { _ = try? redis.send(["DEL", prefix + key]) }
-    func flush() {
-        let keys = (try? redis.send(["KEYS", prefix + "*"]).arrayValue) ?? []
-        for k in keys.compactMap(\.stringValue) { _ = try? redis.send(["DEL", k]) }
-    }
+func bootstrap(_ app: LynApp) throws {
+    Cache.use(try RedisCache(url: env("REDIS_URL", "redis://127.0.0.1:6379"), prefix: "shop:"))
 }
 ```
 
-The client opens a connection for each command, without TLS.
+`redis://:password@10.0.0.5:6379/2` has a password and a database number. `rediss://` is encrypted, and the server's certificate must be one this Mac trusts, or be signed by
+`caFile: "/etc/redis/ca.pem"`. When Redis can't be reached, values are computed again and the error is logged.
+
+For other commands there is the client itself. It keeps one connection, which its callers share:
+
+```swift
+let redis = try RedisResp2Client(url: env("REDIS_URL", "redis://127.0.0.1:6379"))
+let visits = try redis.command(["INCR", "visits"]).intValue ?? 0
+print(visits)
+```
 
 ## Groups of keys
 

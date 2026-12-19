@@ -32,6 +32,8 @@ public enum CompiledApp {
             let app = LynApp(project: project)
             try register(app.routes)
             try bootstrap(app)
+            // In the database, so that a restart (each change, under lyns serve) doesn't sign everyone out
+            if Env.get("LYN_SERVICE") == nil { try Session.useDefault { try DatabaseSessions() } }
             // `app queue:work`: the jobs and the tasks that the bootstrap set up
             if command.hasPrefix("queue:") || command.hasPrefix("schedule:") { return try AppCommands.run(command, Array(args.dropFirst())) }
 

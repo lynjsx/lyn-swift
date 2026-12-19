@@ -55,14 +55,19 @@ Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's f
 | | |
 | --- | --- |
 | `Mailer.useResend(apiKey:)`, `Mailer.usePostmark(apiKey:)`, `Mailer.useMailgun(apiKey:, domain:)` | Over HTTPS |
-| `Mailer.useSmtp(host: "localhost", port: 25, encryption: .none)` | A mail server on this machine or in your network |
+| `Mailer.useSmtp(host: "smtp.example.com", username:, password:)` | A mail server, port 587. It must offer encryption (STARTTLS), or nothing is sent |
+| `Mailer.useSmtp(host:, port: 465, username:, password:, encryption: .ssl)` | One that is encrypted from the start |
+| `Mailer.useSmtp(host: "localhost", port: 25, encryption: .none)` | One on this machine. A user name and password are only sent to this machine |
 | `Mailer.useLog(path: "storage/mail.log")` | A file, for development. `summaryOnly: true` writes one line for each mail |
 | `Mailer.use(transport)` | Your own: a type with `send(_ message: MailMessage, defaultFrom: MailAddress?) throws`, as `MailTransportProtocol` asks. `message.buildMime(defaultFrom:)` gives the mail as text |
 
 When a service or a mail server refuses a mail, `Mailer.send` throws its answer: `The mail server localhost refused the address ann@example.com: 550 no such user`.
 
-**SMTP has no encryption yet.** With the default, `encryption: .tls`, sending fails with `SMTP over TLS isn't there yet, …`. Use a service, or a relay such as Postfix on the same machine, which sends the mail on encrypted. A user name
-and password are only sent to this machine.
+The mail server's certificate must be for its host name and one this Mac trusts. For a server with a CA of your own, add `caFile: "/etc/mail/ca.pem"`.
+
+```swift
+Mailer.useSmtp(host: "smtp.example.com", username: "shop", password: env("SMTP_PASSWORD"))
+```
 
 ## In the background
 

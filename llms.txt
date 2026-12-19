@@ -87,6 +87,8 @@ Handlers and state-dependent code have a part of Swift, with Swift's answers (In
 - Errors: `RpcError(message, status:, data:)`; `validate(data, rules)` throws a 422. Other errors are logged to standard error (`ErrorLog.use { error, place in }`), and visitors see no details.
 - Data: `db("notes").where("id", 5).first()`, `.insert([...])` returns the id, rows are `[String: LynValue]`, `LynJson.decode(.object(row), as: Note.self)` (a Bool column reads as 0 or 1). `Db.transaction { }`, `ModelRepo(ModelSchema(table:, fillable:))`, `Schema.create`. The default database is `DB_DSN` or `sqlite:database/app.sqlite`.
 - Also: `Session`, `Cache.remember`, `Storage.disk()`, `req.files["file"]`, `Mailer.send(MailMessage()...)`, `Csv.parse`, `Csv.line`, `Queue.register`/`Queue.dispatch`/`jobProgress`, `Schedule.call(...).cron(...)`, `Outbound.request`.
+- Stores, in the bootstrap file: `Session.use(RedisSessions(try RedisResp2Client(url:)))` (default: the database), `Cache.use(try RedisCache(url:, prefix:))` (default: memory), `Live.useRedis(url:)`, `Live.push()` sends live events at once. `Mailer.useSmtp(host:, username:, password:)` needs STARTTLS; `encryption: .ssl` for port 465.
+- Query groups: `.where { $0.where("a", 1).orWhere("b", 2) }`; `sum`, `avg`, `min`, `max`, `pluck`, `exists`. `lyns serve --split` runs each `@Service` on its own.
 - Production: `LYN_ENV=production` (or `APP_ENV`; the environment wins over `.env`), `APP_KEY` of 32 bytes or more, and behind a web server `LYN_TRUSTED_PROXIES=127.0.0.1`, or calls over HTTPS are refused.
 
 ## Admin console (`/_lyn/admin`) and Permission Objects

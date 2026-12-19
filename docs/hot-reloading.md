@@ -30,8 +30,8 @@ Errors from the Swift compiler always say column 1.
 
 ## What a new start loses
 
-The program starts anew, so everything in its memory is gone: [sessions](auth-and-middleware.md#sessions), so you are signed out, the memory [cache](cache.md), counters of rate limits, and global
-variables. The bootstrap file runs again. If that gets in the way of your work, sign in with the [admin console](admin.md#signing-in)'s or [Studio](studio.md)'s quick way in.
+The program starts anew, so everything in its memory is gone: the memory [cache](cache.md), counters of rate limits, and global
+variables. The bootstrap file runs again. [Sessions](auth-and-middleware.md#sessions) are in the database, so you stay signed in.
 
 ## When the app stops
 

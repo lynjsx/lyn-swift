@@ -340,6 +340,15 @@ public final class LynProject: @unchecked Sendable {
         state.withLock { $0.compiledToSource[compiledPath] }
     }
 
+    /// The names of the `@Service` functions of each service.
+    func serviceFunctions() -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        for fn in compiledFiles.flatMap(\.functions) {
+            if let service = fn.attributes.service, !service.isEmpty { out[service, default: []].append(fn.name) }
+        }
+        return out
+    }
+
     public var compiledFiles: [CompiledFile] {
         state.withLock { $0.compiledFiles.values.sorted { $0.filePath < $1.filePath } }
     }

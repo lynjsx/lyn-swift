@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-/// A connection to another server (Redis, SMTP): plain TCP, with time limits.
+/// Plain TCP to another server, with time limits: what `Connection` is made on.
 enum Sockets {
     /// The first of the host's addresses that answers.
     static func connect(_ host: String, _ port: UInt16, timeoutSeconds: Int) throws -> Int32 {

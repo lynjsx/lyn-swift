@@ -119,12 +119,12 @@ sudo launchctl kickstart -k system/com.example.shop      # start it again, after
 A second file with `queue:work` as the argument does the [jobs](queue-and-schedule.md#background-jobs), and a third with `schedule:work` runs the [schedule](queue-and-schedule.md#schedules). Copying a new
 version doesn't change programs that run: start these again too.
 
-A new version ends all [sessions](auth-and-middleware.md#sessions), as they are in memory, and requests that are running.
+A new version ends requests that are running. [Sessions](auth-and-middleware.md#sessions) go on.
 
 ## Several processes
 
-One process handles requests side by side on all processor cores. If you start more than one, remember what is in the memory of each: sessions, the memory [cache](cache.md) and rate limits. Send a visitor always
-to the same process, or use [tokens](auth-and-middleware.md#tokens), `FileCache` and `RateLimiter.useDirectory`. Jobs, live events and the database file are shared.
+One process handles requests side by side on all processor cores. If you start more than one, remember what is in the memory of each: the memory [cache](cache.md) and rate limits.
+Use `FileCache` or `RedisCache`, and `RateLimiter.useDirectory`. Sessions, jobs, live events and the database file are shared.
 
 ## How the build works
 

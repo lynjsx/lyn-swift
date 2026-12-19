@@ -92,6 +92,13 @@ let page = try db("notes").orderBy("id").paginate(page: 2, perPage: 15)
 print(rows.count, title, total, page["lastPage"] ?? .null)
 ```
 
+```swift
+let mine = try db("orders").where("shop", 1)
+    .where { $0.where("status", "open").orWhere("total", ">", 100) }
+    .sum("total")
+print(mine)
+```
+
 | Method | Meaning |
 | --- | --- |
 | `select("id", "title")`, `distinct()` | Columns. Without it, all |
@@ -101,7 +108,10 @@ print(rows.count, title, total, page["lastPage"] ?? .null)
 | `whereNull(column)`, `whereNotNull(column)` | |
 | `join(table, a, "=", b)`, `leftJoin(…)` | `join("users", "users.id", "=", "notes.user_id")` |
 | `groupBy(columns)`, `orderBy(column, "DESC")`, `limit(n)`, `offset(n)` | |
-| `get()`, `first()`, `count()` | Read. `count()` doesn't look at joins |
+| `where { $0.where(…).orWhere(…) }`, `orWhere { … }` | A group in brackets |
+| `get()`, `first()`, `count()`, `exists()` | Read |
+| `pluck(column)` | That column of every row |
+| `sum(column)`, `avg(column)`, `min(column)`, `max(column)` | `sum` is 0 without rows, the others `nil` |
 | `paginate(page:, perPage:)` | `data`, `total`, `page`, `perPage`, `lastPage`. At most 1000 a page |
 | `insert(row)` | Returns the new id |
 | `update(row)`, `delete()`, `increment(column, by: 1)`, `decrement(…)` | Return the number of rows. **Without a `where` they change every row** |

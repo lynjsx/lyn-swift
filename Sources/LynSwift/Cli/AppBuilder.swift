@@ -204,6 +204,17 @@ public final class AppBuilder {
         return String(LynCrypto.sha256Hex(out).prefix(16))
     }
 
+    /// Ports of this computer that nobody uses, all different.
+    static func freePorts(_ count: Int) throws -> [UInt16] {
+        let probes = try (0..<count).map { _ in
+            let s = HttpServer(port: 0) { _ in Response.noContent() }
+            try s.start(blocking: false)
+            return s
+        }
+        defer { probes.forEach { $0.stop() } }
+        return probes.map(\.boundPort)
+    }
+
     private func status(_ text: String) {
         try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try? text.write(toFile: statusPath, atomically: true, encoding: .utf8)
@@ -211,16 +222,55 @@ public final class AppBuilder {
 
     /// Builds and runs the app. In development it is built again when a file changes; while that fails, the last build
     /// keeps running and its pages show the errors.
-    public func serve(_ args: [String]) throws -> Int32 {
+    /// replicas: start each `@Service` as a program of its own too (`--split`), this many times; nil starts only the app.
+    public func serve(_ args: [String], replicas: Int? = nil) throws -> Int32 {
         setvbuf(stdout, nil, _IOLBF, 0)
         let production = Env.isProduction()
         var child: Process?
-        var input: Pipe?
+        var services: [(name: String, process: Process)] = []
+        let key = LynCrypto.randomHex(32)
         func stop() {
-            guard let c = child else { return }
-            c.terminate()
-            c.waitUntilExit()
+            for p in services.map(\.process) + [child].compactMap({ $0 }) { p.terminate(); p.waitUntilExit() }
             child = nil
+            services = []
+        }
+        /// Runs the app's program. It ends when this one does: the other end of its stdin is here.
+        func launch(_ exe: String, _ more: [String], _ environment: [String: String]) throws -> Process {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.currentDirectoryURL = URL(fileURLWithPath: project.rootDir)
+            p.arguments = more + ["--dir", project.rootDir, "--supervised"]
+            p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
+            p.standardInput = Pipe()
+            try p.run()
+            return p
+        }
+        /// Starts the services, and waits until they answer. Returns what the app has to know about them.
+        func startServices(_ exe: String, _ replicas: Int) throws -> [String: String] {
+            let names = project.serviceFunctions().keys.sorted()
+            if names.isEmpty { print("[lyns] --split: there is no @Service function, so the app runs alone"); return [:] }
+            // The key is made for this run, unless there is one. It goes by the environment: others can read arguments
+            var environment: [String: String] = [:]
+            if (Env.get("INTERNAL_SERVICE_KEY") ?? "").isEmpty { environment["INTERNAL_SERVICE_KEY"] = key }
+            var urls = OrderedMap()
+            var ports = try Self.freePorts(names.count * replicas)
+            for name in names {
+                var list: [LynValue] = []
+                for _ in 0..<replicas {
+                    let port = ports.removeFirst()
+                    let p = try launch(exe, ["--host", "127.0.0.1", "--port", "\(port)", "--service", name, "--no-hot"], environment)
+                    services.append((name, p))
+                    for _ in 0..<500 where p.isRunning { // (10 seconds)
+                        if let fd = try? Sockets.connect("127.0.0.1", port, timeoutSeconds: 1) { close(fd); break }
+                        Thread.sleep(forTimeInterval: 0.02)
+                    }
+                    guard p.isRunning else { throw LynFrameworkError("[lyns] the service \(name) didn't start") }
+                    list.append(.string("http://127.0.0.1:\(port)\(ServerRegistry.defaultPath)"))
+                }
+                urls[name] = .array(list)
+            }
+            environment["LYN_SPLIT_SERVICES"] = LynValue.object(urls).toJSONString()
+            return environment
         }
         var last = ""
         while true {
@@ -234,15 +284,8 @@ public final class AppBuilder {
                     let exe = try build()
                     stop()
                     status("ok \(now)\n")
-                    let p = Process()
-                    p.executableURL = URL(fileURLWithPath: exe)
-                    p.currentDirectoryURL = URL(fileURLWithPath: project.rootDir)
-                    p.arguments = args + ["--dir", project.rootDir, "--status", statusPath, "--supervised"]
-                    let pipe = Pipe()
-                    p.standardInput = pipe
-                    try p.run()
-                    child = p
-                    input = pipe
+                    let environment = try replicas.map { try startServices(exe, $0) } ?? [:]
+                    child = try launch(exe, args + ["--status", statusPath], environment)
                     print(String(format: "[lyns] built in %.1f s", Date().timeIntervalSince(start)))
                 } catch let e as Failure {
                     print(e.localizedDescription)
@@ -252,16 +295,21 @@ public final class AppBuilder {
                     print(child == nil ? "[lyns] nothing to serve until this is fixed (a change builds it again)" : "[lyns] not built: the last build keeps running, and its pages show this")
                 }
             }
-            _ = input
             if production || args.contains("--no-hot") {
                 guard let c = child else { return 1 }
                 c.waitUntilExit()
-                return c.terminationStatus
+                let code = c.terminationStatus
+                stop()
+                return code
+            }
+            for (i, s) in services.enumerated().reversed() where !s.process.isRunning {
+                print("[lyns] the service \(s.name) stopped (\(s.process.terminationStatus)): it starts again when a file changes")
+                services.remove(at: i)
             }
             if let c = child, !c.isRunning {
                 print("[lyns] the app stopped (\(c.terminationStatus)): it starts again when a file changes")
                 child = nil
-                if c.terminationReason == .exit && c.terminationStatus == 1 { return 1 }
+                if c.terminationReason == .exit && c.terminationStatus == 1 { stop(); return 1 }
             }
             Thread.sleep(forTimeInterval: 0.3)
         }

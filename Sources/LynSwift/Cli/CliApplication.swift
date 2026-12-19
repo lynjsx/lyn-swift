@@ -6,7 +6,7 @@ import Foundation
 /// `make:migration`, `queue:work|status|failed|retry`, `schedule:list|run|work`, `split:plan`,
 /// `service:keygen`, `ui:list|add|export|install`, `lsp`, `hmr`.
 public enum CliApplication {
-    public static let version = "0.1.0"
+    public static let version = "0.2.0"
 
     @discardableResult
     public static func run(args rawArgs: [String]) -> Int32 {
@@ -71,6 +71,7 @@ public enum CliApplication {
           check [dir] [--format=text|github|json] Check all .lyns files for errors
           list [dir] [--json]                   List pages, endpoints, components, RPCs
           serve [dir] [--host --port --admin --service NAME --no-hot]  Build the project's app and run it; rebuild on changes
+          serve [dir] --split [--replicas=1]    The same, with each @Service in a program of its own
           build [dir] [--out=dist]              Build the app as one program, dist/app
           compile <file.lyns> [--out-swift --out-js]
           cache [dir]                           Compile and freeze production cache
@@ -327,7 +328,10 @@ public enum CliApplication {
         var rest = ["--host", flagValue("--host", in: args) ?? "127.0.0.1", "--port", flagValue("--port", in: args) ?? "8080"]
         if let s = flagValue("--service", in: args) { rest += ["--service", s] }
         rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
-        return try AppBuilder(project: project, release: Env.isProduction()).serve(rest)
+        guard args.contains("--split") else { return try AppBuilder(project: project, release: Env.isProduction()).serve(rest) }
+        if rest.contains("--service") { fputs("--split starts all services and the app: leave --service out\n", stderr); return 1 }
+        guard let n = Int(flagValue("--replicas", in: args) ?? "1"), (1...16).contains(n) else { fputs("--replicas is a number from 1 to 16\n", stderr); return 1 }
+        return try AppBuilder(project: project, release: Env.isProduction()).serve(rest, replicas: n)
     }
 
     private static func cmdBuild(_ args: [String]) throws -> Int32 {
@@ -451,14 +455,7 @@ public enum CliApplication {
         let project = LynProject(rootDir: dir)
         _ = try project.refresh(force: true)
 
-        var serviceFns: [String: [String]] = [:]
-        for cf in project.compiledFiles {
-            for fn in cf.functions {
-                if let svc = fn.attributes.service, !svc.isEmpty {
-                    serviceFns[svc, default: []].append(fn.name)
-                }
-            }
-        }
+        let serviceFns = project.serviceFunctions()
         var plan = OrderedMap()
         var nextPort = basePort + 1
         for svc in serviceFns.keys.sorted() {

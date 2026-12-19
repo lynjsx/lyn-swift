@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 
 /// Cache store protocol supporting TTLs and tag invalidation.
 public protocol CacheStoreProtocol: Sendable {
@@ -118,19 +117,39 @@ public final class FileCache: CacheStoreProtocol, @unchecked Sendable {
     }
 }
 
-/// Pure-Swift TCP RESP2 Redis client (used by both `RedisCache` and `RedisLiveTransport`, zero dependencies).
+/// A small Redis (or Valkey) client: `RedisCache`, `RedisSessions` and `RedisLiveTransport` use it. It keeps one
+/// connection open and opens another when that one fails.
 public final class RedisResp2Client: @unchecked Sendable {
     public let host: String
     public let port: UInt16
+    public let username: String?
     public let password: String?
     public let db: Int
+    public let tls: Bool
+    public let caFile: String?
     private let lock = NSRecursiveLock()
+    private var open: Connection?
+    private var lastUse = Date.distantPast
 
-    public init(host: String = "127.0.0.1", port: UInt16 = 6379, password: String? = nil, db: Int = 0) {
+    /// tls: encrypt the connection. caFile: a PEM file with the CA that signed the server's certificate, when this
+    /// Mac doesn't trust it by itself.
+    public init(host: String = "127.0.0.1", port: UInt16 = 6379, password: String? = nil, db: Int = 0, username: String? = nil, tls: Bool = false, caFile: String? = nil) {
         self.host = host
         self.port = port
+        self.username = username
         self.password = password
         self.db = db
+        self.tls = tls
+        self.caFile = caFile
+    }
+
+    /// `redis://[user:password@]host[:port][/database]`, or `rediss://...` for an encrypted connection.
+    public convenience init(url: String, caFile: String? = nil) throws {
+        guard let u = URLComponents(string: url), let scheme = u.scheme?.lowercased(), ["redis", "rediss"].contains(scheme), let host = u.host, !host.isEmpty,
+              let port = UInt16(exactly: u.port ?? 6379), let db = u.path.count > 1 ? Int(u.path.dropFirst()) : 0, db >= 0
+        else { throw LynFrameworkError("Not the address of a Redis: it looks like redis://:password@host:6379/0") } // (without the text: it may have the password)
+        let bare = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        self.init(host: bare, port: port, password: u.password, db: db, username: u.user.flatMap { $0.isEmpty ? nil : $0 }, tls: scheme == "rediss", caFile: caFile)
     }
 
     /// Length-prefixed RESP2 command encoder (immune to CRLF smuggling, H-08).
@@ -148,75 +167,106 @@ public final class RedisResp2Client: @unchecked Sendable {
 
     public func send(_ args: [String], timeoutSeconds: Int = 5) throws -> LynValue {
         lock.lock(); defer { lock.unlock() }
-        let fd = try connectSocket(timeoutSeconds: timeoutSeconds)
-        defer { Darwin.close(fd) }
-
-        if let pass = password, !pass.isEmpty {
-            try writeAll(fd: fd, data: Self.encodeCommand(["AUTH", pass]))
-            _ = try readRespValue(fd: fd)
-        }
-        if db > 0 {
-            try writeAll(fd: fd, data: Self.encodeCommand(["SELECT", String(db)]))
-            _ = try readRespValue(fd: fd)
-        }
-        try writeAll(fd: fd, data: Self.encodeCommand(args))
-        return try readRespValue(fd: fd)
+        // A server closes a connection that is idle for long, and that only shows at the next command
+        if Date().timeIntervalSince(lastUse) > 30 { open = nil }
+        let connection = try open ?? connect(timeoutSeconds)
+        open = nil // until the answer is read to its end: after an error the rest of it could be taken for the next one
+        try connection.write(Self.encodeCommand(args))
+        let answer = try Self.value(connection)
+        open = connection
+        lastUse = Date()
+        if case .failure(let message) = answer { throw LynFrameworkError("Redis error: \(message)") }
+        return Self.plain(answer)
     }
 
-    private func connectSocket(timeoutSeconds: Int) throws -> Int32 {
-        do { return try Sockets.connect(host, port, timeoutSeconds: timeoutSeconds) } catch { throw LynFrameworkError("Redis: \(error.localizedDescription)") }
+    private func connect(_ timeoutSeconds: Int) throws -> Connection {
+        let c = try Connection(host, port, timeoutSeconds: timeoutSeconds, name: "Redis")
+        if tls { try c.startTls(caFile: caFile) }
+        func ask(_ args: [String]) throws {
+            try c.write(Self.encodeCommand(args))
+            if case .failure(let message) = try Self.value(c) { throw LynFrameworkError("Redis error: \(message)") }
+        }
+        if let password, !password.isEmpty { try ask(["AUTH"] + (username.map { [$0] } ?? []) + [password]) }
+        if db > 0 { try ask(["SELECT", String(db)]) }
+        return c
     }
 
-    private func writeAll(fd: Int32, data: Data) throws { try Sockets.write(fd, data) }
+    private indirect enum Answer { case value(LynValue), failure(String), list([Answer]) }
 
-    private func readLine(fd: Int32) throws -> String {
-        var bytes: [UInt8] = []
-        var ch: UInt8 = 0
-        while true {
-            let n = Darwin.recv(fd, &ch, 1, 0)
-            if n <= 0 { throw LynFrameworkError("Redis unexpected EOF") }
-            bytes.append(ch)
-            if bytes.count >= 2 && bytes[bytes.count - 2] == 0x0D && bytes[bytes.count - 1] == 0x0A {
-                return String(decoding: bytes.dropLast(2), as: UTF8.self)
-            }
+    private static func plain(_ a: Answer) -> LynValue {
+        switch a {
+        case .value(let v): return v
+        case .failure: return .null
+        case .list(let items): return .array(items.map(plain))
         }
     }
 
-    private func readExact(fd: Int32, count: Int) throws -> Data {
-        var out = Data()
-        var buf = [UInt8](repeating: 0, count: min(4096, max(1, count)))
-        while out.count < count {
-            let need = min(buf.count, count - out.count)
-            let n = Darwin.recv(fd, &buf, need, 0)
-            if n <= 0 { throw LynFrameworkError("Redis unexpected EOF") }
-            out.append(contentsOf: buf[0..<n])
-        }
-        return out
-    }
-
-    private func readRespValue(fd: Int32) throws -> LynValue {
-        let line = try readLine(fd: fd)
-        guard let prefix = line.first else { return .null }
+    private static func value(_ c: Connection, depth: Int = 0) throws -> Answer {
+        let line = try c.line()
         let rest = String(line.dropFirst())
-        switch prefix {
-        case "+": return .string(rest)
-        case "-": throw LynFrameworkError("Redis error: \(rest)")
-        case ":": return .int(Int64(rest) ?? 0)
+        switch line.first {
+        case "+": return .value(.string(rest))
+        case "-": return .failure(rest)
+        case ":": return .value(.int(Int64(rest) ?? 0))
         case "$":
-            let len = Int(rest) ?? -1
-            if len < 0 { return .null }
-            let payload = try readExact(fd: fd, count: len)
-            _ = try readExact(fd: fd, count: 2) // trailing \r\n
-            return .string(String(decoding: payload, as: UTF8.self))
+            guard let length = Int(rest), length >= 0 else { return .value(.null) }
+            let text = try c.bytes(length)
+            _ = try c.bytes(2) // \r\n
+            return .value(.string(String(decoding: text, as: UTF8.self)))
         case "*":
-            let count = Int(rest) ?? -1
-            if count < 0 { return .null }
-            var items: [LynValue] = []
-            for _ in 0..<count { items.append(try readRespValue(fd: fd)) }
-            return .array(items)
-        default:
-            return .string(line)
+            guard let count = Int(rest), count >= 0 else { return .value(.null) }
+            guard depth < 8 else { throw LynFrameworkError("Redis sent lists that are too deep") }
+            var items: [Answer] = []
+            for _ in 0..<count { items.append(try value(c, depth: depth + 1)) }
+            return .list(items)
+        default: throw LynFrameworkError("Redis sent an answer that isn't one")
         }
+    }
+}
+
+/// Keeps values in Redis (or Valkey), for an app on several servers. Every key starts with `prefix`, and `flush()`
+/// deletes only those. When Redis can't be reached there is nothing in the cache: pages get slower, and the log says why.
+public final class RedisCache: CacheStoreProtocol, @unchecked Sendable {
+    private let redis: RedisResp2Client
+    private let prefix: String
+
+    public init(_ redis: RedisResp2Client, prefix: String) throws {
+        guard !prefix.isEmpty else { throw LynFrameworkError("RedisCache needs a prefix, such as \"shop:\": without one, flush() could delete what others keep there") }
+        self.redis = redis
+        self.prefix = prefix
+    }
+
+    /// `redis://:password@10.0.0.5:6379/0`, or `rediss://...` for an encrypted connection.
+    public convenience init(url: String, prefix: String, caFile: String? = nil) throws {
+        try self.init(RedisResp2Client(url: url, caFile: caFile), prefix: prefix)
+    }
+
+    private func ask(_ args: [String]) -> LynValue? {
+        do { return try redis.command(args) } catch {
+            ErrorLog.report(error, at: "the cache")
+            return nil
+        }
+    }
+
+    public func get(_ key: String) -> LynValue? {
+        ask(["GET", prefix + key])?.stringValue.flatMap { try? LynValue.parseJSON($0) }
+    }
+
+    public func put(_ key: String, _ value: LynValue, ttlSeconds: Int? = nil) {
+        _ = ask(["SET", prefix + key, value.toJSONString()] + (ttlSeconds.map { ["EX", String(max(1, $0))] } ?? []))
+    }
+
+    public func forget(_ key: String) { _ = ask(["DEL", prefix + key]) }
+
+    public func flush() {
+        let pattern = prefix.map { "*?[]\\".contains($0) ? "\\\($0)" : String($0) }.joined() + "*"
+        var cursor = "0"
+        repeat {
+            guard let part = ask(["SCAN", cursor, "MATCH", pattern, "COUNT", "500"])?.arrayValue, part.count == 2, let next = part[0].stringValue else { return }
+            let keys = (part[1].arrayValue ?? []).compactMap(\.stringValue).filter { $0.hasPrefix(prefix) }
+            if !keys.isEmpty { _ = ask(["DEL"] + keys) }
+            cursor = next
+        } while cursor != "0"
     }
 }
 
