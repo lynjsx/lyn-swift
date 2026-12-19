@@ -17,6 +17,7 @@ treasurer or a director, and each may do other things; everybody's password is `
 
 With `LYN_ENV=production` it is no demo: nobody is signed in at first, the switch is gone and `coop1234` opens nothing. `FIRST_PASSWORD` is the password of the
 members that a new database starts with: without it the app doesn't start.
+`DEMO_LOGIN=on` lets visitors use the demo's accounts all the same: for a public demo with nothing real in it.
 
 ## Where things are
 

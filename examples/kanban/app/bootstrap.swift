@@ -34,7 +34,7 @@ private func configureAuth() {
         sessionUserResolver: {
             if let id = Session.get("kanban_uid")?.intValue { return try? Db.table("users").where("id", id).first().map { Auth.stripPassword($0) } }
             // In the demo a visitor is the workspace's admin, until they sign out
-            if !isDemo || Session.get("kanban_signed_out")?.boolValue == true { return nil }
+            if Env.isProduction() || Session.get("kanban_signed_out")?.boolValue == true { return nil }
             return try? Db.table("users").where("role", "admin").orderBy("id").first().map { Auth.stripPassword($0) }
         }
     )
