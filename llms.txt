@@ -1,7 +1,7 @@
 # Lyn Swift (.lyns · v0.2.1)
 
 > Version: v0.2.1 (preview) · Repository: https://github.com/lynjsx/lyn-swift
-> Full-stack web framework for Swift 6.0+ on macOS 14+ (not Linux), without package dependencies. A `.lyns` file is Swift with markup. A top-level function that starts with a capital and returns `LynNode` is a component; others are plain Swift on the server. The server runs your compiled Swift and sends HTML; event handlers, and everything that depends on state, are translated to JavaScript. A handler that calls a top-level function calls it on the server (`POST /_lyn/rpc`), without `await`.
+> Full-stack web framework for Swift 6.0+ on macOS 14+ and Linux (Ubuntu 24.04; `apt install libssl-dev libsqlite3-dev libcurl4-openssl-dev` to build), without package dependencies. A `.lyns` file is Swift with markup. A top-level function that starts with a capital and returns `LynNode` is a component; others are plain Swift on the server. The server runs your compiled Swift and sends HTML; event handlers, and everything that depends on state, are translated to JavaScript. A handler that calls a top-level function calls it on the server (`POST /_lyn/rpc`), without `await`.
 
 ## Commands
 
@@ -10,7 +10,7 @@ export PATH="/path/to/lyn-swift/bin:$PATH"     # clone the repository and run `s
 lyns new my-app && cd my-app                   # --minimal, --api
 lyns check --format=json                       # markup, guards and browser code; exit code 1 on errors. Swift's own type errors only show in a build
 lyns serve --port 8080 --admin                 # builds and runs the app, again on changes; /_lyn/studio, /_lyn/admin
-lyns build                                     # dist/app: one program. Run it with LYN_ENV=production, next to public/ and .env
+lyns build                                     # dist/app: one program, for the system and processor it is built on. Run it with LYN_ENV=production, next to public/ and .env
 lyns compile ui/pages/index.lyns               # the Swift a file becomes
 lyns migrate                                   # database/migrations/*.sql; ./dist/app migrate
 lyns make:crud Post                            # ui/pages/PostManager.lyns: list, search, add, change and delete rows of `posts`

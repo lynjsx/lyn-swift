@@ -64,7 +64,7 @@ func bootstrap(_ app: LynApp) throws {
 }
 ```
 
-`redis://:password@10.0.0.5:6379/2` has a password and a database number. `rediss://` is encrypted, and the server's certificate must be one this Mac trusts, or be signed by
+`redis://:password@10.0.0.5:6379/2` has a password and a database number. `rediss://` is encrypted, and the server's certificate must be one this computer trusts, or be signed by
 `caFile: "/etc/redis/ca.pem"`. When Redis can't be reached, values are computed again and the error is logged.
 
 For other commands there is the client itself. It keeps one connection, which its callers share:

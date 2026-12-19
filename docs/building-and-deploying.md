@@ -8,10 +8,21 @@ lyns build
 # Built /Users/ann/shop/dist/app. Run it in the project's folder, or with --dir: LYN_ENV=production /Users/ann/shop/dist/app --port 8080
 ```
 
-The first build takes about a minute, later ones a few seconds. The program is about 6 MB and needs nothing but macOS 14 or newer: no Swift, no `lyns`, no Node.js. `--out=release` puts it into
+The first build takes about a minute, later ones a few seconds. On a Mac the program is about 6 MB and needs nothing but macOS 14 or newer: no Swift, no `lyns`, no Node.js. `--out=release` puts it into
 another folder.
 
-It runs on Macs with the processor of the one that built it. It doesn't run on Linux: see [Limits](limits.md#platforms).
+It runs on computers with the system and the processor of the one that built it: build on Linux for a Linux server, and on a Mac for a Mac.
+
+### On Linux
+
+The program is about 90 MB there (`strip dist/app` makes it 60), because Swift's own libraries are in it. The server needs no Swift. It needs these of the system's libraries, which Ubuntu 24.04 calls:
+
+```bash
+sudo apt install libssl3t64 libsqlite3-0 libcurl4t64 ca-certificates tzdata
+```
+
+Build it on the version of Linux that the server has, or on an older one. The first build takes two to three minutes and up to 1.5 GB of memory. The packages it needs are in [Getting Started](getting-started.md#linux).
+A running example app uses 30 to 50 MB.
 
 ## What to copy
 
@@ -90,7 +101,31 @@ Without that line the app doesn't know that visitors come over HTTPS. Pages load
 
 ## Keeping it running
 
-Some mistakes in server code [stop the whole program](limits.md#swift), so something has to start it again. macOS does that with launchd. Save this as `/Library/LaunchDaemons/com.example.shop.plist`:
+Some mistakes in server code [stop the whole program](limits.md#swift), so something has to start it again.
+
+Linux does that with systemd. Save this as `/etc/systemd/system/shop.service`:
+
+```ini
+[Unit]
+After=network.target
+
+[Service]
+ExecStart=/srv/shop/app --port 8080
+WorkingDirectory=/srv/shop
+Environment=LYN_ENV=production
+User=shop
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl enable --now shop
+sudo systemctl restart shop      # after copying a new version
+```
+
+macOS does it with launchd. Save this as `/Library/LaunchDaemons/com.example.shop.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -116,7 +151,7 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.example.shop.plist
 sudo launchctl kickstart -k system/com.example.shop      # start it again, after copying a new version
 ```
 
-A second file with `queue:work` as the argument does the [jobs](queue-and-schedule.md#background-jobs), and a third with `schedule:work` runs the [schedule](queue-and-schedule.md#schedules). Copying a new
+On both, a second file with `queue:work` as the argument does the [jobs](queue-and-schedule.md#background-jobs), and a third with `schedule:work` runs the [schedule](queue-and-schedule.md#schedules). Copying a new
 version doesn't change programs that run: start these again too.
 
 A new version ends requests that are running. [Sessions](auth-and-middleware.md#sessions) go on.

@@ -76,7 +76,7 @@ need a signature. Keep services off the public network.
 Each call has a token, valid once and for 60 seconds, made for that service and that exact body. A service refuses others with 401:
 `Missing service authorization token`, `Invalid service token signature`, `Service token replay detected`. `APP_KEY` is never used instead.
 
-Used tokens are remembered in the system's folder for temporary files, so several processes on one machine share them.
+Used tokens are remembered in the system's folder for temporary files, so several processes of one user on one machine share them.
 
 ### A key pair
 

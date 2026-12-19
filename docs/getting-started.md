@@ -5,11 +5,22 @@ returns markup. The server renders it to HTML. The parts that react to state are
 
 ## Requirements
 
-- **macOS 14 or newer.** The framework uses Darwin and CryptoKit, so it doesn't build on Linux.
-- **Swift 6.0 or newer** (Xcode 16 or its command line tools). `lyns` compiles your app with it.
+- **macOS 14 or newer, or Linux.** Lyn Swift is tested on Ubuntu 24.04 with an x86-64 processor.
+- **Swift 6.0 or newer.** On a Mac that is Xcode 16 or its command line tools, on Linux [Swift's own download](https://www.swift.org/install/linux/). `lyns` compiles your app with it.
 - **Node.js** only for [browser tests](testing.md#clicking-through-a-page) and to work on Lyn Swift itself. Apps don't need it.
 
-Lyn Swift has no package dependencies. SQLite comes with macOS.
+Lyn Swift has no package dependencies. SQLite and the cryptography come with macOS.
+
+### Linux
+
+There they are the system's SQLite and OpenSSL 3. Building needs their header files, and those of curl:
+
+```bash
+sudo apt install libssl-dev libsqlite3-dev libcurl4-openssl-dev
+```
+
+Swift's own list of packages (`binutils`, `libstdc++-13-dev` and so on) is on its download page. The `swift:6.4-noble` container has all but `libssl-dev` and `libsqlite3-dev`.
+A server that only runs a built app needs less: see [Building and Deploying](building-and-deploying.md#on-linux).
 
 ## Install
 
