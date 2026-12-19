@@ -17,7 +17,10 @@ final class RunningApp: @unchecked Sendable {
         try? FileManager.default.removeItem(atPath: run)
         try FileManager.default.createDirectory(atPath: run, withIntermediateDirectories: true)
         try FileManager.default.copyItem(atPath: built, toPath: run + "/App")
-        try FileManager.default.createSymbolicLink(atPath: run + "/LynSwift_LynSwift.bundle", withDestinationPath: made + "/LynSwift_LynSwift.bundle")
+        // (older tools on Linux call the folder .resources)
+        for files in ["/LynSwift_LynSwift.bundle", "/LynSwift_LynSwift.resources"] where FileManager.default.fileExists(atPath: made + files) {
+            try FileManager.default.createSymbolicLink(atPath: run + files, withDestinationPath: made + files)
+        }
         return run + "/App"
     }
 

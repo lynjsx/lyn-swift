@@ -51,11 +51,11 @@ public enum CliApplication {
                 print("Lyn-Swift built-in native SSE HMR is active on GET /_lyn/hmr (no external binary required).")
                 return 0
             default:
-                fputs("Unknown command '\(cmd)'. Run `lyns --help` for usage.\n", stderr)
+                Terminal.error("Unknown command '\(cmd)'. Run `lyns --help` for usage.\n")
                 return 1
             }
         } catch {
-            fputs("Error: \(error.localizedDescription)\n", stderr)
+            Terminal.error("Error: \(error.localizedDescription)\n")
             return 1
         }
     }
@@ -267,7 +267,7 @@ public enum CliApplication {
 
     private static func cmdNew(_ args: [String]) throws -> Int32 {
         guard let dir = positionals(args).first else {
-            fputs("Usage: lyns new <dir> [--minimal|--api|--saas]\n", stderr); return 1
+            Terminal.error("Usage: lyns new <dir> [--minimal|--api|--saas]\n"); return 1
         }
         let preset = args.contains("--minimal") ? "minimal" : (args.contains("--api") ? "api" : (args.contains("--saas") ? "saas" : "default"))
         try scaffoldProject(at: dir, preset: preset)
@@ -324,13 +324,13 @@ public enum CliApplication {
     private static func cmdServe(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
         let project = LynProject(rootDir: dir)
-        guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
+        guard FileManager.default.fileExists(atPath: project.rootDir) else { Terminal.error("No such folder: \(dir)\n"); return 1 }
         var rest = ["--host", flagValue("--host", in: args) ?? "127.0.0.1", "--port", flagValue("--port", in: args) ?? "8080"]
         if let s = flagValue("--service", in: args) { rest += ["--service", s] }
         rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
         guard args.contains("--split") else { return try AppBuilder(project: project, release: Env.isProduction()).serve(rest) }
-        if rest.contains("--service") { fputs("--split starts all services and the app: leave --service out\n", stderr); return 1 }
-        guard let n = Int(flagValue("--replicas", in: args) ?? "1"), (1...16).contains(n) else { fputs("--replicas is a number from 1 to 16\n", stderr); return 1 }
+        if rest.contains("--service") { Terminal.error("--split starts all services and the app: leave --service out\n"); return 1 }
+        guard let n = Int(flagValue("--replicas", in: args) ?? "1"), (1...16).contains(n) else { Terminal.error("--replicas is a number from 1 to 16\n"); return 1 }
         return try AppBuilder(project: project, release: Env.isProduction()).serve(rest, replicas: n)
     }
 
@@ -338,7 +338,7 @@ public enum CliApplication {
         let dir = targetDir(from: args)
         let outDir = flagValue("--out", in: args) ?? (dir as NSString).appendingPathComponent("dist")
         let project = LynProject(rootDir: dir)
-        guard FileManager.default.fileExists(atPath: project.rootDir) else { fputs("No such folder: \(dir)\n", stderr); return 1 }
+        guard FileManager.default.fileExists(atPath: project.rootDir) else { Terminal.error("No such folder: \(dir)\n"); return 1 }
         print("Building \(project.rootDir) (optimized: this takes a minute or two the first time)")
         let exe = try AppBuilder(project: project, release: true).build()
         try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
@@ -351,7 +351,7 @@ public enum CliApplication {
 
     private static func cmdCompile(_ args: [String]) throws -> Int32 {
         guard let file = positionals(args).first else {
-            fputs("Usage: lyns compile <file.lyns> [--out-swift=path] [--out-js=path]\n", stderr); return 1
+            Terminal.error("Usage: lyns compile <file.lyns> [--out-swift=path] [--out-js=path]\n"); return 1
         }
         let source = try String(contentsOfFile: file, encoding: .utf8)
         let compiled = try FileCompiler.compile(source: source, filePath: file)
@@ -381,7 +381,7 @@ public enum CliApplication {
     }
 
     private static func cmdMakeComponent(_ args: [String]) throws -> Int32 {
-        guard let name = positionals(args).first else { fputs("Usage: lyns make <ComponentName> [--island]\n", stderr); return 1 }
+        guard let name = positionals(args).first else { Terminal.error("Usage: lyns make <ComponentName> [--island]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let island = args.contains("--island")
         let clean = name.replacingOccurrences(of: ".lyns", with: "")
@@ -395,7 +395,7 @@ public enum CliApplication {
     }
 
     private static func cmdMakeModel(_ args: [String]) throws -> Int32 {
-        guard let name = positionals(args).first else { fputs("Usage: lyns make:model <Name> [dir] [-m]\n", stderr); return 1 }
+        guard let name = positionals(args).first else { Terminal.error("Usage: lyns make:model <Name> [dir] [-m]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let table = name.lowercased() + "s"
         let modelsDir = (dir as NSString).appendingPathComponent("app/Models")
@@ -420,7 +420,7 @@ public enum CliApplication {
     }
 
     private static func cmdMakeCrud(_ args: [String]) throws -> Int32 {
-        guard let model = positionals(args).first else { fputs("Usage: lyns make:crud <Model> [dir] [--fields=title,price:float] [--public] [--force]\n", stderr); return 1 }
+        guard let model = positionals(args).first else { Terminal.error("Usage: lyns make:crud <Model> [dir] [--fields=title,price:float] [--public] [--force]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let project = LynProject(rootDir: dir)
         guard FileManager.default.changeCurrentDirectoryPath(project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
@@ -434,7 +434,7 @@ public enum CliApplication {
     }
 
     private static func cmdMakeMigration(_ args: [String]) throws -> Int32 {
-        guard let rawName = positionals(args).first else { fputs("Usage: lyns make:migration <name> [dir]\n", stderr); return 1 }
+        guard let rawName = positionals(args).first else { Terminal.error("Usage: lyns make:migration <name> [dir]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let migDir = flagValue("--dir", in: args) ?? (dir as NSString).appendingPathComponent("database/migrations")
         try FileManager.default.createDirectory(atPath: migDir, withIntermediateDirectories: true)
@@ -487,7 +487,7 @@ public enum CliApplication {
     }
 
     private static func cmdUiAdd(_ args: [String]) throws -> Int32 {
-        guard let name = positionals(args).first else { fputs("Usage: lyns ui:add <Component> [dir]\n", stderr); return 1 }
+        guard let name = positionals(args).first else { Terminal.error("Usage: lyns ui:add <Component> [dir]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let dest = try UiKit.add(name, toProjectDir: dir, force: args.contains("--force"))
         print("Installed \(name) to \(dest)")
@@ -495,7 +495,7 @@ public enum CliApplication {
     }
 
     private static func cmdUiExport(_ args: [String]) throws -> Int32 {
-        guard let file = positionals(args).first else { fputs("Usage: lyns ui:export <file.lyns>\n", stderr); return 1 }
+        guard let file = positionals(args).first else { Terminal.error("Usage: lyns ui:export <file.lyns>\n"); return 1 }
         let bundle = try UiKit.exportBundle(sourceFile: file, name: flagValue("--name", in: args), version: flagValue("--version", in: args) ?? "1.0.0")
         if let out = flagValue("--out", in: args) {
             let folder = (out as NSString).deletingLastPathComponent
@@ -509,7 +509,7 @@ public enum CliApplication {
     }
 
     private static func cmdUiInstall(_ args: [String]) throws -> Int32 {
-        guard let bundleFile = positionals(args).first else { fputs("Usage: lyns ui:install <bundle.lyn-ui.json>\n", stderr); return 1 }
+        guard let bundleFile = positionals(args).first else { Terminal.error("Usage: lyns ui:install <bundle.lyn-ui.json>\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let json = try String(contentsOfFile: bundleFile, encoding: .utf8)
         let dest = try UiKit.installBundle(jsonString: json, toProjectDir: dir, force: args.contains("--force"))

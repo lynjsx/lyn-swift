@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 /// Hardened HTTP Request with safe URI parsing (H-09), CSRF cross-site checks (H-07),
 /// trusted-proxy client IP extraction (H-12), and bounded multipart parsing (H-06).

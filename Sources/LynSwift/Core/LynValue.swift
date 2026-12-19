@@ -315,9 +315,12 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
         if any is NSNull { return .null }
         if let v = any as? LynValue { return v }
         if let n = any as? NSNumber {
-            if CFGetTypeID(n) == CFBooleanGetTypeID() {
-                return .bool(n.boolValue)
-            }
+            #if canImport(Darwin)
+            let isBool = CFGetTypeID(n) == CFBooleanGetTypeID()
+            #else
+            let isBool = String(cString: n.objCType) == "c" // (there only a Bool is: an Int8 is an "i")
+            #endif
+            if isBool { return .bool(n.boolValue) }
             let d = n.doubleValue
             if d.isFinite && d.rounded() == d && d >= Double(Int64.min) && d < Double(Int64.max) {
                 let objCType = String(cString: n.objCType)

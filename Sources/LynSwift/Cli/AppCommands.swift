@@ -33,7 +33,7 @@ enum AppCommands {
 
     /// A command, inside the app.
     static func run(_ command: String, _ args: [String]) throws -> Int32 {
-        setvbuf(stdout, nil, _IOLBF, 0)
+        Terminal.showLinesAtOnce()
         switch command {
         case "queue:work": return try work(args)
         case "queue:status": print(LynValue.object(Queue.stats()).toJSONString(pretty: true))

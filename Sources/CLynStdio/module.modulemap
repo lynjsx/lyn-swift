@@ -1,0 +1,4 @@
+module CLynStdio [system] {
+    header "shim.h"
+    export *
+}

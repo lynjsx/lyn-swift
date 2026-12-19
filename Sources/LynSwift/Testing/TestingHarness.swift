@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Fluent assertion wrapper over HTTP/RPC `Response` (matches `phpeir` `TestResponse`).
 public struct TestResponse: Sendable {

@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 
 public struct MailAddress: Sendable, Equatable {
     public let email: String
@@ -249,6 +248,7 @@ public final class LogMailTransport: MailTransportProtocol, @unchecked Sendable 
         lock.lock(); defer { lock.unlock() }
         let dir = (logPath as NSString).deletingLastPathComponent
         if !dir.isEmpty { try FilePermissions.ensurePrivateDirectory(dir) }
+        guard FilePermissions.isOurs(dir) else { throw LynFrameworkError("\(dir) belongs to another user: choose a file with Mailer.useLog(path:)") }
         var existing = (try? Data(contentsOf: URL(fileURLWithPath: logPath))) ?? Data()
         existing.append(Data(entry.utf8))
         try FilePermissions.writePrivateFile(existing, to: logPath)
@@ -270,7 +270,7 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
 
     /// encryption: `.tls` starts plain and must become encrypted before anything is sent (port 587), `.ssl` is encrypted
     /// from the first byte (port 465), `.none` is for a relay on this machine. caFile: a PEM file with the CA that
-    /// signed the server's certificate, when this Mac doesn't trust it by itself.
+    /// signed the server's certificate, when this computer doesn't trust it by itself.
     public init(host: String, port: UInt16 = 587, username: String? = nil, password: String? = nil, encryption: Encryption = .tls, caFile: String? = nil) {
         self.host = host
         self.port = port
@@ -483,7 +483,7 @@ public enum Mailer {
         if Env.isProduction() {
             throw LynFrameworkError("Mailer transport is not configured in production")
         }
-        let logFile = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-swift-mail/mail.log")
+        let logFile = FilePermissions.temporary("lyn-swift-mail") + "/mail.log"
         try LogMailTransport(logPath: logFile, summaryOnly: false).send(message, defaultFrom: defFrom)
     }
 

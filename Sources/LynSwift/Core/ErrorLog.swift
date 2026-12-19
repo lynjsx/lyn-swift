@@ -10,7 +10,7 @@ public enum ErrorLog {
     static func report(_ error: any Error, at place: String) {
         if let r = reporter.current { return r(error, place) }
         let text = (error as? any LocalizedError)?.errorDescription ?? "\(error)"
-        fputs("[error] \(place): \(text)\n", stderr)
+        Terminal.error("[error] \(place): \(text)\n")
     }
 
     /// Writes the error down, and gives what an answer may say about it: all of it only while developing.
