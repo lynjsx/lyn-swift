@@ -1,6 +1,6 @@
 # Documentation
 
-The guides for Lyn Swift 0.2.0. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and [Pages](pages.md), and keep [Limits](limits.md) at hand: this is a preview.
+The guides for Lyn Swift 0.2.1. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and [Pages](pages.md), and keep [Limits](limits.md) at hand: this is a preview.
 
 ## Start
 
