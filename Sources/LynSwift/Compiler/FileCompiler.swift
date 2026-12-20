@@ -69,42 +69,6 @@ public struct CompiledFile: @unchecked Sendable {
     public let sourceHash: String
 }
 
-// MARK: - Source Map v3 Generator (with server-function redaction like phpeir SourceMap)
-
-public enum SourceMapGenerator {
-    public static func generate(
-        sourceFile: String,
-        originalSource: String,
-        generatedJs: String,
-        components: [CompiledFunction]
-    ) -> String {
-        // Only components are the browser's: server functions, constants and types stay out of its developer tools
-        let source = originalSource.replacingOccurrences(of: "\r\n", with: "\n")
-        var lines = source.components(separatedBy: "\n")
-        var shown = Set<Int>()
-        for f in components {
-            let first = f.sourceLine
-            shown.formUnion(first...(first + f.bodySource.components(separatedBy: "\n").count))
-        }
-        for i in lines.indices where !shown.contains(i + 1) { lines[i] = "" }
-        let redacted = lines.joined(separator: "\n")
-        let mapObj = OrderedMap([
-            ("version", .int(3)),
-            ("file", .string(((sourceFile as NSString).lastPathComponent) + ".js")),
-            ("sources", .array([.string("lyn:///\(sourceFile)")])),
-            ("sourcesContent", .array([.string(redacted)])),
-            ("names", .array([])),
-            ("mappings", .string("AAAA"))
-        ])
-        return LynValue.object(mapObj).toJSONString()
-    }
-
-    public static func inlineComment(sourceFile: String, sourceMapJson: String) -> String {
-        let b64 = Data(sourceMapJson.utf8).base64EncodedString()
-        return "\n//# sourceURL=lyn:///\(sourceFile)\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,\(b64)"
-    }
-}
-
 // MARK: - .lyns File Compiler
 
 public enum FileCompiler {
@@ -161,10 +125,12 @@ public enum FileCompiler {
         let components = functions.filter(\.isComponent)
         let servers = functions.filter { !$0.isComponent }
         let js = components.map(\.minifiedJs).filter { !$0.isEmpty }.joined(separator: "\n")
-        let map = SourceMapGenerator.generate(sourceFile: filePath, originalSource: source, generatedJs: js, components: components)
-        let debug = js.isEmpty ? "" : js + SourceMapGenerator.inlineComment(sourceFile: filePath, sourceMapJson: map)
+        let marked = parts.compactMap { $0.component?.markedCode() }.filter { !$0.isEmpty }.joined(separator: "\n")
+        var shown: [String: SourceMap.Shown] = [filePath: .init(src: src, ranges: [])]
+        for c in parts.compactMap(\.component) { for (file, x) in c.shownSources { shown[file, default: .init(src: x.src, ranges: [])].ranges += x.ranges } }
+        let (debug, map) = SourceMap.script(marked, name: "all", file: filePath, shown: shown) { $0 }
         return CompiledFile(
-            source: src, filePath: filePath, moduleName: moduleName, swiftCode: swift, jsCode: js, debugJsCode: debug, sourceMapJson: map,
+            source: src, filePath: filePath, moduleName: moduleName, swiftCode: swift, jsCode: js, debugJsCode: js.isEmpty ? "" : debug, sourceMapJson: map,
             functions: functions, components: components, serverFunctions: servers,
             discoveredPermissions: functions.flatMap { f in f.discoveredPermissions.map { ($0.key, $0.kind, filePath, $0.line) } },
             sourceHash: LynCrypto.sha256Hex(source)
@@ -210,7 +176,7 @@ public enum FileCompiler {
             name: f.name, isComponent: f.isComponent, params: f.rpcParams, returnType: f.returnText, route: d.route, attributes: d.attributes,
             adminSpec: d.admin, isInteractive: c?.isInteractive ?? false, hasLive: !lives.isEmpty, stateDecls: states, contextDecls: contexts,
             liveDecls: lives, callDecls: c?.calls ?? [], derivedDecls: [], calledServerFunctions: (c?.called ?? []).sorted(),
-            discoveredPermissions: permissions(f, d), minifiedJs: c?.registerCode() ?? "", debugJs: c?.registerCode() ?? "",
+            discoveredPermissions: permissions(f, d), minifiedJs: c?.registerCode() ?? "", debugJs: c?.debugCode { $0 } ?? "",
             sourceLine: f.line, bodySource: f.src[f.body], component: c, decl: f, directives: d
         )
     }
@@ -245,12 +211,13 @@ public enum FileCompiler {
         return out
     }
 
-    /// The function that registers what a file has. exposed: the functions the project's browser code calls.
-    static func registration(_ path: String, _ functions: [CompiledFunction], exposed: Set<String>, js: (CompiledFunction) -> String = { $0.minifiedJs }) -> String {
+    /// The function that registers what a file has. exposed: the functions the project's browser code calls. debugJs: a
+    /// component's code with its source map, for development.
+    static func registration(_ path: String, _ functions: [CompiledFunction], exposed: Set<String>, debugJs: (ComponentCompiler) -> String? = { _ in nil }) -> String {
         var out = "\nfunc \(registerName(path))(_ routes: RouteTable) {\n"
         for f in functions {
             if let c = f.component {
-                out += Registration.component(f.decl, c, f.directives, js: js(f))
+                out += Registration.component(f.decl, c, f.directives, js: f.minifiedJs, debugJs: debugJs(c))
                 continue
             }
             if let r = f.route { out += Registration.endpoint(f.decl, r, f.directives) }
@@ -270,7 +237,15 @@ public enum FileCompiler {
 
 extension ComponentCompiler {
     /// The component as the browser's runtime takes it, or nothing when it has no part in the browser.
-    func registerCode() -> String {
+    func registerCode() -> String { SourceMap.strip(markedCode()) }
+
+    /// The same with a source map. path: how a file is called in it.
+    func debugCode(_ path: (String) -> String) -> String? {
+        let code = markedCode()
+        return code.isEmpty ? nil : SourceMap.script(code, name: fn.name, file: src.file, shown: shownSources, path: path).code
+    }
+
+    func markedCode() -> String {
         guard isInteractive else { return "" }
         var parts: [String] = []
         if !events.isEmpty { parts.append("events:[\(events.map { "{el:\($0.el),event:\(js($0.event)),fn:\($0.js)}" }.joined(separator: ","))]") }

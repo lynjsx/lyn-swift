@@ -198,6 +198,8 @@ final class ComponentCompiler {
     var textJs: [(Int, String)] = []
     var attrJs: [(el: Int, name: String, js: String)] = []
     var blockJs: [(Int, String)] = []
+    /// The parts of the source files that the browser's code was made of, by file
+    var shownSources: [String: SourceMap.Shown] = [:]
     var pageJs: [(kind: String, js: String)] = []
     var usesPath = false
     var called: Set<String> = []
@@ -1408,9 +1410,11 @@ final class ComponentCompiler {
         return try go(t)
     }
 
-    func define(_ code: String) -> String {
+    /// at: the place in the source that the code computes, for the source map.
+    func define(_ code: String, at: Int? = nil) -> String {
         let n = "$\(definitions.count)"
-        definitions.append((n, "(s,p)=>\(code.hasPrefix("{") ? "(\(code))" : code)"))
+        let value = code.hasPrefix("{") ? "(\(code))" : code
+        definitions.append((n, "(s,p)=>\(at.map { mark($0) + value + SourceMap.line } ?? value)"))
         return n
     }
 

@@ -473,6 +473,7 @@ public final class RouteTable: @unchecked Sendable {
                     headTags: pageState.headTags,
                     bodyHtml: html,
                     componentScript: assets.script,
+                    componentScripts: assets.parts,
                     hasInteractiveIslands: assets.hasInteractive,
                     hasLiveSubscriptions: assets.hasLive,
                     rpcPath: rpcPath,

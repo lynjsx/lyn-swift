@@ -109,11 +109,14 @@ extension ComponentCompiler {
         let key = "\(v.id):\(cx.phi):\(cx.epoch)"
         if let n = valNames[v.id], done.contains(key) { return n }
         let body: String
+        var place: Int?
         switch v.k {
         case .ex(let e, let env, let site):
+            place = e.r.lowerBound
             let c = Cx(env: env, phi: cx.phi, site: site, handler: false, epoch: cx.epoch)
             body = v.type == .node || isMarkup(e, env) ? try child(e, c) : try converted(kept(e, c, v), to: v.type, e, "this local")
         case .cond(let t, let a, let b):
+            if case .ex(let e) = t.part { place = e.r.lowerBound }
             let tcx = Cx(env: t.env, phi: cx.phi, site: t.site, handler: false, epoch: cx.epoch)
             let f = formula(t.part, tcx)
             var ca = cx, cb = cx
@@ -124,7 +127,7 @@ extension ComponentCompiler {
         }
         done.insert(key)
         if let n = valNames[v.id] { return n }
-        let n = define(body)
+        let n = define(body, at: place)
         browserVals[v.id] = v
         valNames[v.id] = n
         return n
@@ -982,6 +985,7 @@ extension ComponentCompiler {
         for p in f.params { declare(p.name, val(.bound("l_\(p.name)"), p.type), &inner.env) }
         let outer = awaits
         awaits = false
+        show(f.range)
         let body = try block(f.body, inner, returns: f.returns)
         let isAsync = awaits
         awaits = outer
@@ -996,6 +1000,7 @@ extension ComponentCompiler {
     // MARK: Event handlers
 
     func handler(_ h: Handler, _ outer: Cx) throws -> String {
+        show(h.r)
         // The markup was there when the event came, whatever state says now
         var cx = outer
         cx.handler = true
@@ -1015,12 +1020,12 @@ extension ComponentCompiler {
             if let v = cx.env[n], case .function(let f) = v.k {
                 guard f.params.count <= 1 else { throw error("\(n)() as a handler takes one parameter, the event", e.r.lowerBound) }
                 let isAsync = try functionCode(LocalFunction(name: f.name, params: f.params.map { ($0.name, .event) }, returns: f.returns, body: f.body, range: f.range, names: f.names), cx, e)
-                return "\(isAsync ? "async" : "")(s,p,e)=>{\(isAsync ? "await " : "")f_\(n)(s,p\(f.params.isEmpty ? "" : ",e"));}"
+                return "\(isAsync ? "async" : "")(s,p,e)=>{\(SourceMap.line)\(isAsync ? "await " : "")f_\(n)(s,p\(f.params.isEmpty ? "" : ",e"));\(SourceMap.line)}"
             }
             if let v = cx.env[n], case .runner(let i) = v.k { return "(s,p,e)=>{s.__call(\(i));}" }
             if let d = symbols.functions[n], !d.isComponent {
                 let c = try server(d, [], e, cx)
-                return "async(s,p,e)=>{\(c.js);}"
+                return "async(s,p,e)=>{\(mark(e.r.lowerBound))\(c.js);\(SourceMap.line)}"
             }
             throw error("'\(n)' isn't a function: write onClick={() => ...}", e.r.lowerBound)
         }
@@ -1028,16 +1033,24 @@ extension ComponentCompiler {
         return "\(awaits ? "async" : "")(s,p,e)=>\(body)"
     }
 
+    /// What comes next in the code is from here in the source.
+    func mark(_ at: Int) -> String {
+        if shownSources[src.file] == nil { shownSources[src.file] = .init(src: src, ranges: []) }
+        return SourceMap.mark(src, at)
+    }
+    private func show(_ r: Range<Int>) { shownSources[src.file, default: .init(src: src, ranges: [])].ranges.append(r) }
+
     /// The statements of a handler, as `{ ... }`.
     private func block(_ stmts: [Stmt], _ outer: Cx, returns: Type, last: Bool = false) throws -> String {
         var cx = outer
         var out = ""
         // A single expression is a function's value
         if stmts.count == 1, case .expr(let e) = stmts[0].k, returns != .void {
-            return "{return \(try converted(code(e, cx), to: returns, e, "what it returns"));}"
+            return "{\(mark(e.r.lowerBound))return \(try converted(code(e, cx), to: returns, e, "what it returns"));\(SourceMap.line)}"
         }
         for s in stmts {
             if cx.handler { cx.epoch = waits(s, cx) ? -1 : newEpoch() }
+            out += mark(s.r.lowerBound)
             switch s.k {
             case .local(let names, let type, let value, _):
                 guard names.count == 1 else { throw error("In a handler, a local is one name", s.r.lowerBound) }
@@ -1096,7 +1109,7 @@ extension ComponentCompiler {
             case .other: throw notTranslated(Ex(.null, s.r), cx)
             }
         }
-        return "{\(out)}"
+        return "{\(out)\(SourceMap.line)}"
     }
 
     /// Whether a statement may wait for the server in the middle.
@@ -1425,6 +1438,7 @@ extension ComponentCompiler {
             clientUses = c.clientUses
             clientUses[d.name] = Set(c.uses.keys)
             called.formUnion(c.called)
+            for (file, s) in c.shownSources { shownSources[file, default: .init(src: s.src, ranges: [])].ranges += s.ranges }
             usesPath = usesPath || c.usesPath
         } catch let e as CompileError {
             throw CompileError("\(e.message) (the browser renders <\(d.name)> because it is in markup that state changes, at \((src.file as NSString).lastPathComponent):\(src.line(j.r.lowerBound)))", file: e.file, line: e.line, column: e.column, offset: e.offset)

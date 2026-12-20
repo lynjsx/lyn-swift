@@ -440,7 +440,7 @@ public final class LynProject: @unchecked Sendable {
                         try FileCompiler.renderCompiledComponent(comp, props: props, ctx: ctx)
                     },
                     minifiedJs: comp.minifiedJs,
-                    debugJs: cf.debugJsCode.isEmpty ? nil : cf.debugJsCode,
+                    debugJs: comp.component?.debugCode(relativePath),
                     isInteractive: comp.isInteractive,
                     permissions: comp.attributes.permissions,
                     propNames: comp.params.map(\.name),

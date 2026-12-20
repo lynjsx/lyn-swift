@@ -153,6 +153,8 @@ public enum PageRenderer {
         public var headTags: [String]
         public var bodyHtml: String
         public var componentScript: String
+        /// The same in parts that each get a script of their own (in development)
+        public var componentScripts: [String]
         public var hasInteractiveIslands: Bool
         public var hasLiveSubscriptions: Bool
         public var rpcPath: String
@@ -168,6 +170,7 @@ public enum PageRenderer {
             headTags: [String] = [],
             bodyHtml: String,
             componentScript: String = "",
+            componentScripts: [String] = [],
             hasInteractiveIslands: Bool = false,
             hasLiveSubscriptions: Bool = false,
             rpcPath: String = ServerRegistry.defaultPath,
@@ -182,6 +185,7 @@ public enum PageRenderer {
             self.headTags = headTags
             self.bodyHtml = bodyHtml
             self.componentScript = componentScript
+            self.componentScripts = componentScripts
             self.hasInteractiveIslands = hasInteractiveIslands
             self.hasLiveSubscriptions = hasLiveSubscriptions
             self.rpcPath = rpcPath
@@ -235,8 +239,8 @@ public enum PageRenderer {
         }
         if opts.hasInteractiveIslands && !opts.componentScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let prelude = BrowserRuntime.inlinePrelude(for: opts.componentScript, forceLive: opts.hasLiveSubscriptions)
-            let fullJs = prelude.isEmpty ? opts.componentScript : "\(prelude)\n\(opts.componentScript)"
-            scripts += "\n<script data-lyn-components\(nonceAttr)>\(Html.safeInlineScript(fullJs))</script>"
+            let parts = opts.componentScripts.isEmpty ? [prelude.isEmpty ? opts.componentScript : "\(prelude)\n\(opts.componentScript)"] : (prelude.isEmpty ? [] : [prelude]) + opts.componentScripts
+            for js in parts { scripts += "\n<script data-lyn-components\(nonceAttr)>\(Html.safeInlineScript(js))</script>" }
         }
 
         return """

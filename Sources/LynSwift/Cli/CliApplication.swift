@@ -70,9 +70,10 @@ public enum CliApplication {
           new <dir> [--minimal|--api|--saas]    Scaffold a new Lyn-Swift project
           check [dir] [--format=text|github|json] Check all .lyns files for errors
           list [dir] [--json]                   List pages, endpoints, components, RPCs
-          serve [dir] [--host --port --admin --service NAME --no-hot]  Build the project's app and run it; rebuild on changes
+          serve [dir] [--host --port --admin --service NAME --no-hot --reuse]  Build the project's app and run it; rebuild on changes
           serve [dir] --split [--replicas=1]    The same, with each @Service in a program of its own
           build [dir] [--out=dist]              Build the app as one program, dist/app
+          build [dir] --debug                   Build it for a debugger, in .lyn-cache
           compile <file.lyns> [--out-swift --out-js]
           cache [dir]                           Compile and freeze production cache
           clear [dir]                           Delete compiled .lyn-cache
@@ -155,6 +156,14 @@ public enum CliApplication {
         .card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
         button{background:#0284c7;color:#fff;border:0;padding:8px 14px;border-radius:8px;cursor:pointer;font-weight:600}
         """.write(toFile: (root as NSString).appendingPathComponent("public/app.css"), atomically: true, encoding: .utf8)
+
+        // To run and debug the app in VS Code. (A project's own files stay)
+        for (name, text) in VSCodeFiles.all {
+            let path = (root as NSString).appendingPathComponent(".vscode/\(name)")
+            if fm.fileExists(atPath: path) { continue }
+            try fm.createDirectory(atPath: (root as NSString).appendingPathComponent(".vscode"), withIntermediateDirectories: true)
+            try text.write(toFile: path, atomically: true, encoding: .utf8)
+        }
 
         if preset == "api" {
             // H-04: health endpoint never exposes runtime versions
@@ -321,6 +330,24 @@ public enum CliApplication {
         return 0
     }
 
+    private static func local(_ host: String) -> String { host == "0.0.0.0" || host.isEmpty || host == "localhost" ? "127.0.0.1" : host }
+
+    /// Whether the server there is the `lyns serve` of this project.
+    private static func servesProject(_ host: String, _ port: UInt16, _ dir: String) -> Bool {
+        guard let fd = try? Sockets.connect(host, port, timeoutSeconds: 3) else { return false }
+        defer { _ = Sockets.close(fd) }
+        guard (try? Sockets.write(fd, Data("GET \(Hmr.path) HTTP/1.1\r\nHost: \(host):\(port)\r\nConnection: close\r\n\r\n".utf8))) != nil else { return false }
+        var said = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while said.count < 16384, said.range(of: Data("\r\n\r\n".utf8)) == nil {
+            let n = read(fd, &buffer, buffer.count)
+            if n <= 0 { break }
+            said.append(contentsOf: buffer[..<n])
+        }
+        let want = "\(Hmr.projectHeader): \(Hmr.projectId(dir))".lowercased()
+        return String(decoding: said, as: UTF8.self).components(separatedBy: "\r\n\r\n")[0].components(separatedBy: "\r\n").contains { $0.lowercased() == want }
+    }
+
     private static func cmdServe(_ args: [String]) throws -> Int32 {
         let dir = targetDir(from: args)
         let project = LynProject(rootDir: dir)
@@ -328,6 +355,15 @@ public enum CliApplication {
         var rest = ["--host", flagValue("--host", in: args) ?? "127.0.0.1", "--port", flagValue("--port", in: args) ?? "8080"]
         if let s = flagValue("--service", in: args) { rest += ["--service", s] }
         rest += args.filter { $0 == "--admin" || $0 == "--no-hot" }
+        // Before the build, which takes a while. (A server on all addresses leaves 127.0.0.1 free to bind on some systems)
+        if let port = UInt16(rest[3]), port != 0, let fd = try? Sockets.connect(local(rest[1]), port, timeoutSeconds: 2) {
+            _ = Sockets.close(fd)
+            if args.contains("--reuse") && servesProject(local(rest[1]), port, project.rootDir) {
+                print("Lyn-Swift already running at http://\(rest[1]):\(port)")
+                return 0
+            }
+            throw HttpServer.taken(rest[1], port)
+        }
         guard args.contains("--split") else { return try AppBuilder(project: project, release: Env.isProduction()).serve(rest) }
         if rest.contains("--service") { Terminal.error("--split starts all services and the app: leave --service out\n"); return 1 }
         guard let n = Int(flagValue("--replicas", in: args) ?? "1"), (1...16).contains(n) else { Terminal.error("--replicas is a number from 1 to 16\n"); return 1 }
@@ -339,6 +375,11 @@ public enum CliApplication {
         let outDir = flagValue("--out", in: args) ?? (dir as NSString).appendingPathComponent("dist")
         let project = LynProject(rootDir: dir)
         guard FileManager.default.fileExists(atPath: project.rootDir) else { Terminal.error("No such folder: \(dir)\n"); return 1 }
+        if args.contains("--debug") {
+            let exe = try AppBuilder(project: project).build()
+            print("Built \(exe) for a debugger. Run it in the project's folder, with --port 8090")
+            return 0
+        }
         print("Building \(project.rootDir) (optimized: this takes a minute or two the first time)")
         let exe = try AppBuilder(project: project, release: true).build()
         try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)

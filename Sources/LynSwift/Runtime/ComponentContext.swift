@@ -423,14 +423,15 @@ public enum ComponentRegistry {
         return wrapped
     }
 
-    public static func collectRenderedAssets() -> (script: String, hasInteractive: Bool, hasLive: Bool) {
+    /// parts: in development, the script of each component, which has a source map of its own.
+    public static func collectRenderedAssets() -> (script: String, parts: [String], hasInteractive: Bool, hasLive: Bool) {
         let debugMode = isDebug()
         return session.withLock { st in
-            var fullScript = st.usedScripts.joined(separator: "\n")
+            var scripts = st.usedScripts
             if debugMode && st.hadInteractive {
-                fullScript += "\nwindow.__lyn&&(window.__lyn.islands=()=>Array.from(document.querySelectorAll('[data-pe-id]')).map(el=>({id:el.getAttribute('data-pe-id'),component:el.getAttribute('data-pe-comp'),element:el})));"
+                scripts.append("window.__lyn&&(window.__lyn.islands=()=>Array.from(document.querySelectorAll('[data-pe-id]')).map(el=>({id:el.getAttribute('data-pe-id'),component:el.getAttribute('data-pe-comp'),element:el})));")
             }
-            return (fullScript, st.hadInteractive, st.hadLive)
+            return (scripts.joined(separator: "\n"), debugMode ? scripts : [], st.hadInteractive, st.hadLive)
         }
     }
 }

@@ -303,6 +303,14 @@ public enum ErrorPage {
 
 public final class Hmr: @unchecked Sendable {
     public static let path = "/_lyn/hmr"
+    /// Says whose server this is, for `lyns serve --reuse`
+    static let projectHeader = "X-Lyn-Project"
+    /// A project's folder, as a number that doesn't say where it is
+    static func projectId(_ dir: String) -> String {
+        let real = realpath(dir, nil)
+        defer { free(real) }
+        return String(LynCrypto.sha256Hex("lyn:" + (real.map { String(cString: $0) } ?? dir)).prefix(16))
+    }
     public let project: LynProject
 
     private let buildStatus: String?
@@ -356,13 +364,14 @@ public final class Hmr: @unchecked Sendable {
 
     public func response(for request: Request) -> Response {
         let fp = fingerprint()
+        let project = Self.projectId(self.project.rootDir)
         let accept = (request.header("accept") ?? "").lowercased()
         let payload = LynValue.object([("code", .string(fp.code)), ("css", .string(fp.css))]).toJSONString()
         if accept.contains("text/event-stream") || request.query["stream"] == "1" {
-            return Response.sse("retry: 1000\ndata: \(payload)\n\n")
+            return Response.sse("retry: 1000\ndata: \(payload)\n\n").withHeader(Self.projectHeader, project)
         }
         return Response.json(["code": .string(fp.code), "css": .string(fp.css)], status: 200, headers: [
-            ("Cache-Control", "no-store")
+            ("Cache-Control", "no-store"), (Self.projectHeader, project)
         ])
     }
 }

@@ -47,7 +47,7 @@ The guides for Lyn Swift 0.3.0. New here? Read [Getting Started](getting-started
 | --- | --- |
 | [Hot Reloading](hot-reloading.md) | What `lyns serve` picks up |
 | [Lyn Studio](studio.md) | Routes, database and requests while developing |
-| [Editors](editors.md) | Colors and errors in VS Code, Neovim, Helix |
+| [Editors](editors.md) | Colors and errors in VS Code, Neovim, Helix, and debugging in VS Code |
 | [Testing](testing.md) | `AppTester`, and clicking through pages |
 | [Building and Deploying](building-and-deploying.md) | One program, what to copy, production mode |
 | [Limits](limits.md) | What it doesn't do |

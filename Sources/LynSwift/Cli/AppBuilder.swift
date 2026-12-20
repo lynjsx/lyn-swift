@@ -58,9 +58,7 @@ public final class AppBuilder {
         for f in compiled {
             let marker = "\nfunc \(FileCompiler.registerName(f.filePath))("
             let body = f.swiftCode.range(of: marker).map { String(f.swiftCode[..<$0.lowerBound]) } ?? f.swiftCode
-            files[name(f.filePath, ".lyns")] = body + FileCompiler.registration(f.filePath, f.functions, exposed: exposed) { fn in
-                hot && !fn.minifiedJs.isEmpty ? fn.minifiedJs + SourceMapGenerator.inlineComment(sourceFile: "\(project.relativePath(f.filePath))#\(fn.name)", sourceMapJson: f.sourceMapJson) : fn.minifiedJs
-            }
+            files[name(f.filePath, ".lyns")] = body + FileCompiler.registration(f.filePath, f.functions, exposed: exposed) { hot ? $0.debugCode(project.relativePath) : nil }
         }
         for path in project.swiftFiles() {
             guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { throw LynFrameworkError("Can't read \(path)") }
