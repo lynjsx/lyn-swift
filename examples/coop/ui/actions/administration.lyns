@@ -3,7 +3,9 @@ import LynSwift
 
 // MARK: - Employees and what can be configured
 
-/// Salaries are for staff and directors.
+/// Salaries are for staff and directors, and so is the audit trail (F-3): a plain
+/// member may browse the roster read-only, but monthly salaries and the audit log
+/// are withheld from non-staff.
 @Auth
 func loadEmployees() throws -> EmployeesData {
     let me = try activeMember()
@@ -15,7 +17,7 @@ func loadEmployees() throws -> EmployeesData {
                 boardRole: m.boardRole, salary: me.isStaff ? m.monthlySalary : nil
             )
         },
-        products: Store.all(), audit: Array(Store.all(AuditEntry.self).prefix(25))
+        products: Store.all(), audit: me.isStaff ? Array(Store.all(AuditEntry.self).prefix(25)) : []
     )
 }
 

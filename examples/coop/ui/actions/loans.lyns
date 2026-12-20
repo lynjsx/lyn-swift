@@ -37,6 +37,11 @@ func loansRepay(loanId: Int, method: String) throws -> Bool {
         let me = try activeMember()
         var loan: Loan = try Store.find(loanId)
         guard loan.memberId == me.id || me.isStaff else { throw RpcError("Loan not found", status: 404) }
+        // A "cash" repayment records physical cash handed to the cooperative, so
+        // only staff may post it; otherwise a borrower could clear their own loan
+        // for free (the "cash" path moves no money from the borrower). Paying from
+        // one's own savings stays self-service.
+        guard method != "cash" || me.isStaff else { throw RpcError("Cash repayment is recorded by cooperative staff.", status: 403) }
         guard loan.status == "active", let next = loan.schedule.firstIndex(where: { !$0.paid }) else { throw RpcError("Loan is not active.", status: 422) }
         let due = loan.schedule[next]
         var borrower: Member = try Store.find(loan.memberId)
