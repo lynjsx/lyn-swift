@@ -167,7 +167,8 @@ func TodoList() -> LynNode {
   [Swift in the Browser](browser-stdlib.md) for what it can use.
 - Arrays, dictionaries and fields can be changed in place (`items.append(x)`, `cart["tea"] = 2`, `items[i].done = true`).
 - A struct can't be created in a handler (`Todo(id: 1, …)` is server code). Let a server function return it, like `newTodo` above.
-- State changes in handlers only: `'n' is state: change it in an event handler, not while the component renders`.
+- Handlers change state. A `state()` variable that the body of the component changes is a derived value too, and handlers can't change it: see
+  [Conditions](#conditions-if).
 
 ## Conditions: `if`
 
@@ -209,6 +210,22 @@ func Inbox() -> LynNode {
 
 `else if`, nested `if`s, `guard`, `if let`, `if` as a value, `?:`, `+=`, `append`, and markup in a local
 (`var panel: LynNode = <p>...</p>`) work. `Page.title()`, `Page.head()` and `Page.redirect()` follow the same paths.
+
+A value that the body chooses may be declared with `state()`, to show who reads the code that it changes on the page:
+
+```swift
+// ui/pages/level.lyns
+func Level() -> LynNode {
+    var count = state(0)
+    var level = state("low")
+    if count > 2 { level = "high" } else { level = "low" }
+    return (<button onClick={() => count += 1}>{count}: {level}</button>)
+}
+```
+
+`level` follows `count`. It works like `var level = "low"`: if nothing it reads is state, the server computes it once. Change a variable in
+one place, in the body or in handlers: the body would overwrite what a handler gave it, so both together are an error. Let handlers change
+one variable, and compute a second one from it. Variables of `context()`, `live()` and `call()` change in handlers only.
 
 ### Branches for some visitors only
 
@@ -263,6 +280,8 @@ Each of these is an error at its line, when the browser needs the value:
 | Code | Error |
 | --- | --- |
 | `for x in xs { label += x }` where the loop reads state (also in a `switch` or `do`, or by a method that changes it) | ``'label' is changed inside `for` here…``. Give it its value with `=`, `map` or `reduce` |
+| `n = 1` in the body, and `n += 1` in a handler | `state variable 'n' is computed in the component body and also changed in an event handler. Change it in one place: …` |
+| `theme = "dark"` in the body, where `theme` is `context()`, `live()` or `call()` | `'theme' is state: change it in an event handler, not while the component renders` |
 | `if open { x = load() }` | ``load() runs on the server, and this is computed again in the browser when state changes. Call it in a `let` that reads no state, above what depends on state, or in an event handler`` |
 | `let x = load()` after a `return` that depends on state | The same. Move it above that `if` |
 | A `return` inside a loop or a `switch`, in a component with state | ``This component has state, and a `return` inside `switch` can't be followed in the browser. Choose what to return with if/else or `?:` `` |

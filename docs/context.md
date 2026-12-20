@@ -1,6 +1,6 @@
 # Shared Context
 
-`context(key, first)` is state that several components of a page share. It is used like `state()`:
+`context(key, first)` is state that several components of a page share. It is used like `state()`, but only handlers can change it:
 
 ```swift
 // ui/components/shop.lyns

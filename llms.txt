@@ -44,6 +44,7 @@ func Index() -> LynNode {                               // the page is the compo
 
     var label = "Nothing yet"
     if count > 0 { label = "\(count) items" }           // `if`, `guard`, `if let` and `?:` follow state
+                                                        // (`var label = state("Nothing yet")` does the same here)
 
     return (
         <main>
@@ -61,6 +62,7 @@ func Index() -> LynNode {                               // the page is the compo
 
 ## Rules
 
+- A `state()` variable changes in handlers, or else the component's body computes it (`var level = state("low"); if count > 2 { level = "high" }`: computed again when `count` changes). Both for one variable is an error. `context()`, `live()` and `call()` variables change in handlers only.
 - Components take values, not event handlers. `children: LynNode` is what stands between the tags. Share state with `var x = context("key", first)`.
 - `var rows = live(try listRows())` shows a function's rows and follows the tables it reads, if the bootstrap file opens the channel: `Live.channel("rows") { user, _ in user != nil }`. `let (data, status, error, loading, run, progress) = call(search(q: q), lazy: true)`, or a URL with `method:`, `body:`, `headers:`; `data` is a `LynValue`.
 - A server function can't be called where state decides (`if open { x = load() }`): call it in a `let` above the first condition on state, or in a handler. A local that browser code reads can't be changed in a loop, `switch` or `do`.

@@ -368,6 +368,14 @@ enum TestPages {
             ("mutfn", ("var word = \"x\"\nfunc set() { word = \"some\" }\nset()\nreturn \(page("{n > 0 ? word : \"zero\"}"))", two)),
             ("field", ("var d: [String: [String]] = [\"a\": []]\nd[\"a\"]?.append(\"some\")\nreturn \(page("{n > 0 ? d[\"a\"]?.joined() ?? \"\" : \"zero\"}"))", two)),
             ("chain", ("let one = item(3)\nvar label = \"zero\"\nif one.id == 4 { label = \"x\" } else if n > 0 && one.label == \"#3\" { label = \"some\" }\nreturn \(page("{label}"))", two)),
+            // state() variables that the body computes
+            ("comp", ("var label = state(\"none\")\nif n > 0 { label = \"some\" } else { label = \"zero\" }\nreturn \(page("{label}"))", two)),
+            ("compinit", ("var label = state(n == 0 ? \"zero\" : \"many\")\nif n == 1 { label = \"some\" }\nreturn \(page("{label}"))", three)),
+            ("compfix", ("var label = state(\"no\")\nlabel = \"so\"\nlabel += \"me\"\nreturn \(page("{n >= 0 ? label : \"\"}"))", ["some", "some", "some"])),
+            ("compchain", ("var twice: Int = state(0)\nvar label = state(\"zero\")\ntwice = n * 2\nif twice > 2 { label = \"many\" } else if twice > 0 { label = \"some\" }\nreturn \(page("{label}"))", three)),
+            ("complist", ("var all: [String] = state([\"zero\"])\nif n > 0 { all.append(\"some\") }\nreturn \(page("{all.last ?? \"\"}"))", two)),
+            ("compfn", ("var word = state(\"x\")\nfunc set() { word = \"some\" }\nset()\nreturn \(page("{n > 0 ? word : \"zero\"}"))", two)),
+            ("comphand", ("var label = state(\"zero\")\nif n > 0 { label = \"some\" }\nvar seen = state(\"zero\")\nreturn (<main><button id=\"inc\" onClick={() => { n += 1; seen = label }}>inc</button><p id=\"label\">{seen}</p></main>)", two)),
             // Props and the server decide which return applies, and each comes alive
             ("island", ("let vip = [1, 2].count == 2\nif vip { return \(page("{n > 0 ? \"some\" : \"zero\"}")) }\nreturn (<p>no</p>)", two)),
             ("loop", ("var label = \"\"\nfor part in [\"ze\", \"ro\"] { label += part }\nif n > 0 { label = \"some\" }\nreturn \(page("{label}"))", two)),
@@ -400,6 +408,8 @@ enum TestPages {
             ("eqtrue", "let show = admin && n > 0\nvar v = \"no\"\nif show == true { v = s }\n" + show("v")), ("nefalse", "let show = admin && n > 0\nvar v = \"no\"\nif false != show { v = s }\n" + show("v")),
             ("eqfalse", "let show = admin && n > 0\nif show == false { \(ret("no")) }\n" + show("s")),
             ("overwrite", "var v = n > 0 ? s : \"no\"\nif !admin { v = \"hidden\" }\n" + show("v")),
+            ("computed", "var v = state(\"no\")\nif admin && n > 0 { v = s }\n" + show("v")), ("computedover", "var v = state(n > 0 ? s : \"no\")\nif !admin { v = \"hidden\" }\n" + show("v")),
+            ("computedflag", "var show = state(n > 0)\nif !admin { show = false }\n" + use),
             ("guarded", "guard admin else { \(ret("denied {n}")) }\n" + show("n > 0 ? s : \"no\"")),
             ("secstate", "var key = state(s)\nif !admin { return <main>\(inc)<p>{n}</p></main> }\n" + show("n > 0 ? key : \"no\"")),
             ("handler", "var m = state(\"no\")\nreturn (<main>\(inc){admin ? <button id=\"b\" onClick={() => m = s}>b</button> : nil}<p id=\"sec\">{n > 0 ? m : \"no\"}</p></main>)"),
