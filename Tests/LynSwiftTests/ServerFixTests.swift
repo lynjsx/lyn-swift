@@ -35,6 +35,53 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(Env.masked().first { $0.key == "LYN_TEST_BOTH" }?.value, "started with")
     }
 
+    func testStudioHidesTheMiddleOfSecretsAndRevealsThemOnlyToItsOwnPage() throws {
+        // By character, not byte; short values hidden whole
+        XCTAssertEqual(Env.maskMiddle("sk_live_0123456789abcdef3f9a"), "sk_l••••••••3f9a")
+        XCTAssertEqual(Env.maskMiddle("abcdefxyyz"), "ab••••••••yz")
+        XCTAssertEqual(Env.maskMiddle("short"), "••••••••")
+        XCTAssertEqual(Env.maskMiddle("ééabcdefüü"), "éé••••••••üü")
+        XCTAssertEqual(Env.maskMiddle("ééééééé"), "••••••••", "7 characters, 14 bytes: hidden whole")
+
+        let secret = "sk_live_0123456789abcdef3f9a"
+        let dir = try folder([".env": "APP_NAME=Lyn Swift\nSTRIPE_SECRET=\(secret)\nEMPTY_TOKEN=\n"])
+        Env.load(dir + "/.env")
+        setenv("LYN_TEST_PROCESS_TOKEN", "from-the-process-1234", 1)
+        defer { unsetenv("LYN_TEST_PROCESS_TOKEN") }
+        let rows = Dictionary(uniqueKeysWithValues: Env.partlyMasked().map { ($0.key, ($0.value, $0.masked)) })
+        XCTAssertEqual(rows["STRIPE_SECRET"]?.0, "sk_l••••••••3f9a")
+        XCTAssertEqual(rows["STRIPE_SECRET"]?.1, true)
+        XCTAssertEqual(rows["APP_NAME"]?.0, "Lyn Swift")
+        XCTAssertEqual(rows["APP_NAME"]?.1, false)
+        XCTAssertEqual(rows["EMPTY_TOKEN"]?.0, "(empty)")
+        XCTAssertEqual(Env.masked().first { $0.key == "STRIPE_SECRET" }?.value, "••••••••", "the old API is unchanged")
+
+        let app = LynApp(routes: RouteTable())
+        _ = try app.enableStudio()
+        let tester = AppTester(app)
+        let overview = tester.get("/_lyn/studio/api/overview")
+        try overview.assertOk()
+        XCTAssertFalse(overview.body.contains(secret), "the overview never carries a secret's full value")
+        XCTAssertTrue(overview.body.contains("sk_l••••••••3f9a"))
+
+        let studio = ["X-Lyn-Studio": "1"]
+        let reveal = tester.postJson("/_lyn/studio/api/env/reveal", ["key": .string("STRIPE_SECRET")], headers: studio)
+        try reveal.assertOk()
+        XCTAssertEqual(try reveal.json()["value"]?.stringValue, secret)
+        XCTAssertEqual(tester.get("/_lyn/studio/api/env/reveal", headers: studio).status, 405)
+        XCTAssertEqual(tester.postJson("/_lyn/studio/api/env/reveal", ["key": .string("STRIPE_SECRET")]).status, 403)
+        var crossSite = studio
+        crossSite["Sec-Fetch-Site"] = "cross-site"
+        XCTAssertEqual(tester.postJson("/_lyn/studio/api/env/reveal", ["key": .string("STRIPE_SECRET")], headers: crossSite).status, 403)
+        var foreign = studio
+        foreign["Origin"] = "https://evil.example"
+        XCTAssertEqual(tester.postJson("/_lyn/studio/api/env/reveal", ["key": .string("STRIPE_SECRET")], headers: foreign).status, 403)
+        // Only values loaded from .env, not the process environment
+        XCTAssertEqual(tester.postJson("/_lyn/studio/api/env/reveal", ["key": .string("LYN_TEST_PROCESS_TOKEN")], headers: studio).status, 404)
+        XCTAssertEqual(tester.postJson("/_lyn/studio/api/env/reveal", ["key": .string("PATH")], headers: studio).status, 404)
+        XCTAssertEqual(tester.postJson("/_lyn/studio/api/env/reveal", ["key": .string("")], headers: studio).status, 404)
+    }
+
     func testNewLeavesAnAppThatIsThereAlone() throws {
         let dir = try folder([".env": "APP_KEY=mine\n", "ui/pages/index.lyns": "mine"])
         XCTAssertThrowsError(try CliApplication.scaffoldProject(at: dir)) { e in
