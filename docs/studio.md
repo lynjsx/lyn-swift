@@ -6,6 +6,7 @@ Studio is a page about your app, for you while you build it. `lyns serve` puts i
 | --- | --- |
 | Overview | How many components, pages, endpoints and functions there are, recent errors, and the values from `.env` with secrets hidden |
 | Routes & RPC | Pages, endpoints and server functions with their parameters and guards. Try a function under RPC Playground |
+| Components | The [component graph](#the-component-graph): props, what renders what, layouts, and who reads or writes each context |
 | Auth & Middleware | Every route with its guards. Sign in as another user |
 | Database | The tables and their rows, a box for SQL, the migrations, and the jobs: what waits, how far each is, and what failed |
 | UI & Generator | The [UI components](ui-components.md), and the generator for a page over a table |
@@ -13,6 +14,27 @@ Studio is a page about your app, for you while you build it. `lyns serve` puts i
 | Diagnostics | What `lyns check` finds |
 
 For your app's own administration, which works in production too, see the [admin console](admin.md).
+
+## The component graph
+
+The Components tab draws every component of the project as a box: pages (with their route), layouts and components, in columns from
+the pages to what they render.
+
+- **Renders**: an arrow from a component to each component it uses, labelled with the props it passes (`title, count, children`). Tags
+  inside `{...}` count too, such as `{rows.map { r in <Row row={r} /> }}`. A layout's dashed arrow points to the pages it wraps.
+- **Contexts**: shared browser state (`var cart: [String] = context("cart", [])`) and request values on the server
+  (`try Context.get("me")`) as round boxes. An orange arrow goes from each component that writes a context (a handler or other code
+  changes the variable: `cart.append(sku)`, `open = true`; or `Context.set`/`define`/`forget`, in the bootstrap file too), a dotted one to
+  each component that only reads it.
+- Click a box for its details: the props with their types and defaults, what it renders and with which props, who renders it (and a
+  required prop they leave out), the layouts around it, and its contexts. Clicking a context lists who writes and who reads it.
+- The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing renders, and what
+  `lyns check` finds wrong in the files, are listed when nothing is selected. A file that can't be read is left out; one that doesn't
+  compile is still drawn, with its routes and its contexts as written.
+
+The graph is what the compiler reads: the functions with a capital first letter, their parameters as written (a prop is required unless
+it has a default or an optional type), the pages and layouts the app's routes have, and the `context()` declarations the compiler found.
+A component's id is its name, since the project's files share their names.
 
 ## Things to do with it
 
@@ -33,12 +55,18 @@ The same as JSON, for scripts of your own. Each is a `GET` of `/_lyn/studio/api/
 | | |
 | --- | --- |
 | `overview`, `routes`, `middlewares`, `services`, `diagnostics` | About the app |
+| `graph` | The component graph |
 | `db/tables`, `db/rows?table=notes&page=1`, `migrations`, `queue` | About the database |
 | `profiler` | The requests, the newest first |
 
 ```bash
 curl -s 'http://127.0.0.1:8080/_lyn/studio/api/db/rows?table=users'
 ```
+
+`graph` answers `{components: [{id, name, file, line, kind, route, layouts, props: [{name, type, required, default}], renders: [{component,
+tag, props, line}], contexts: [{id, key, kind, access, variable}]}], contexts: [{id, key, kind, default, readers, writers}], problems: [{file,
+line, message}]}`. `kind` is `page`, `layout` or `component`; a context's `kind` is `client` for `context()` and `server` for `Context`.
+Every Lyn port answers it in this shape and draws it with the same view.
 
 ## Who can open it
 
