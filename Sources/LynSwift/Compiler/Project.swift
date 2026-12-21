@@ -209,7 +209,7 @@ public final class LynProject: @unchecked Sendable {
         return errors + checkTogether(files)
     }
 
-    private func compile(_ path: String, _ symbols: Symbols) throws -> CompiledFile {
+    func compile(_ path: String, _ symbols: Symbols) throws -> CompiledFile {
         try FileCompiler.compile(source: String(contentsOfFile: path, encoding: .utf8), filePath: path, moduleName: moduleName(for: path), symbols: symbols)
     }
 
@@ -486,7 +486,7 @@ public final class LynProject: @unchecked Sendable {
         }
     }
 
-    private func moduleName(for absPath: String) -> String {
+    func moduleName(for absPath: String) -> String {
         for (folder, mod) in config.sources {
             let base = (config.rootDir as NSString).appendingPathComponent(folder)
             if absPath.hasPrefix(base) { return mod }
