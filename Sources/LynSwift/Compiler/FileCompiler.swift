@@ -171,6 +171,17 @@ public enum FileCompiler {
         )
     }
 
+    /// What a file declares, without compiling its code: its functions with their routes and attributes, for tools
+    /// (Studio's component graph) that still want the routes of a file that doesn't compile.
+    static func outline(_ scan: FileScan, filePath: String, moduleName: String) -> CompiledFile {
+        let functions = scan.functions.compactMap { f in (try? Directives(f)).map { compiled(f, nil, $0) } }
+        return CompiledFile(
+            source: scan.src, filePath: filePath, moduleName: moduleName, swiftCode: "", jsCode: "", debugJsCode: "", sourceMapJson: "",
+            functions: functions, components: functions.filter(\.isComponent), serverFunctions: functions.filter { !$0.isComponent },
+            discoveredPermissions: [], sourceHash: ""
+        )
+    }
+
     private static func noAsync(_ f: FuncDecl) throws {
         func look(_ r: Range<Int>) throws {
             for t in try Lexer.tokens(f.src, r) {

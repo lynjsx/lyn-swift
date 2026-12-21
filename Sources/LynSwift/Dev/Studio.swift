@@ -2,7 +2,7 @@ import Foundation
 
 /// Lyn Studio (`/_lyn/studio`): dev-only management dashboard with full H-01 hardening
 /// (production block, raw peer loopback, Host DNS-rebinding check, Sec-Fetch-Site/Origin CSRF check,
-/// X-Lyn-Studio header for mutations), exact `phpeir` charcoal+indigo Dark/Light SPA UI, 7 tabs, and all APIs.
+/// X-Lyn-Studio header for mutations), exact `phpeir` charcoal+indigo Dark/Light SPA UI, 8 tabs, and all APIs.
 public final class Studio: @unchecked Sendable {
     public static let prefix = "/_lyn/studio"
     public static let headerName = "X-Lyn-Studio"
@@ -134,6 +134,7 @@ public final class Studio: @unchecked Sendable {
         switch action {
         case "overview": return studioResponse(apiOverview())
         case "routes": return studioResponse(apiRoutes())
+        case "graph": return studioResponse(apiGraph())
         case "services": return studioResponse(apiServices())
         case "middlewares": return studioResponse(apiMiddlewares())
         case "impersonation": return studioResponse(apiImpersonation())
@@ -291,6 +292,12 @@ public final class Studio: @unchecked Sendable {
             "serverFunctions": .array(rpcs),
             "rpcs": .array(rpcs)
         ])
+    }
+
+    /// Components, props, what renders what, and the contexts each component reads or writes.
+    private func apiGraph() -> Response {
+        guard let project else { return Response.json(["error": .string("Studio has no project to read: start the app with `lyns serve`")], status: 400) }
+        return Response.json(project.graph())
     }
 
     private func apiServices() -> Response {
@@ -671,7 +678,10 @@ public final class Studio: @unchecked Sendable {
 
     private func renderDashboardHtml() -> String {
         if let html = Self.loadUiResource("studio") {
-            return html
+            // The component graph view is one file shared by every Lyn port
+            let graph = LynResources.text("ui/studio-graph.js") ?? ""
+            guard let end = html.range(of: "</body>", options: .backwards) else { return html }
+            return html.replacingCharacters(in: end, with: "<script>\n" + graph + "</script>\n</body>")
         }
         return "<!doctype html><html><body><h1>Lyn Studio</h1><p>UI resource missing.</p></body></html>"
     }
