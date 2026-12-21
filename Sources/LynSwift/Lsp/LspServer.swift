@@ -4,7 +4,7 @@ import Foundation
 /// Supports full document sync, live compile diagnostics, completions, hover, go-to-definition, and document symbols.
 public final class LspServer: @unchecked Sendable {
     public static let serverName = "lyn-swift-lsp"
-    public static let serverVersion = "0.3.0"
+    public static let serverVersion = "0.4.0"
 
     private var project: LynProject?
     private var openDocs: [String: String] = [:] // uri -> text
