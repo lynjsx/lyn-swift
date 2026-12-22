@@ -322,7 +322,7 @@ public final class LspServer: @unchecked Sendable {
             ("params", .object([("uri", .string(uri)), ("diagnostics", .array(diags))]))
         ]))
         guard hostChecks, diags.isEmpty, let send = sendNotification else { return }
-        let current = { [turns] in turns.withLock { $0[uri] == turn } }
+        let current: @Sendable () -> Bool = { [turns] in turns.withLock { $0[uri] == turn } }
         let project = projectOf(Self.uriToPath(uri) ?? uri)
         checks.asyncAfter(deadline: .now() + Self.quiet) { [self] in
             guard current() else { return }
