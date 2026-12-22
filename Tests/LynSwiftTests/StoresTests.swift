@@ -136,19 +136,20 @@ final class StoresTests: ServerTestCase {
     func testSessionsInTheDatabaseOutliveARestart() throws {
         let dir = try folder()
         try Db.connect("sqlite:\(dir)/app.sqlite")
-        try Session.useDefault { try DatabaseSessions() }
+        Session.useDefault(DatabaseSessions(whenUsed: "default"))
         let id = Session.start(from: Request())
         Session.put("theme", "dark")
         // Another process
         Db.reset(); Session.reset()
         try Db.connect("sqlite:\(dir)/app.sqlite")
-        try Session.useDefault { try DatabaseSessions() }
+        Session.useDefault(DatabaseSessions(whenUsed: "default"))
         XCTAssertEqual(Session.start(from: Request(headers: ["cookie": "lyn_session=\(id)"])), id)
         XCTAssertEqual(Session.get("theme"), "dark")
         XCTAssertFalse(try Db.query("SELECT * FROM _lyn_sessions").description.contains(id))
         // The bootstrap file's choice stays
         Session.use(MemorySessions())
-        try Session.useDefault { XCTFail("not asked for"); return MemorySessions() }
+        Session.useDefault(DatabaseSessions(whenUsed: "none"))
+        XCTAssertNil(Session.get("theme"))
     }
 
     private final class Broken: SessionStore {

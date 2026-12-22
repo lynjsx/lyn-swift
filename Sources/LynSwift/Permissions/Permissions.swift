@@ -26,13 +26,40 @@ public struct PermissionSpec: Sendable, Equatable {
     }
 }
 
+/// Where a permission key comes from: markup, a check or an attribute in a function, `Permissions.define`, or the console.
+public struct PermissionSource: Sendable, Equatable {
+    public var kind: String
+    public var tag: String
+    public var file: String?
+    public var line: Int?
+
+    public init(kind: String, tag: String, file: String? = nil, line: Int? = nil) {
+        self.kind = kind
+        self.tag = tag
+        self.file = file
+        self.line = line
+    }
+
+    static func found(_ kind: String, _ file: String, _ line: Int) -> PermissionSource {
+        let tag = ["jsx_tag": "<tag permission>", "jsx_component": "<Component permission>", "component_attr": "@Permission", "function_attr": "@Permission"][kind] ?? "isAllowed()"
+        return PermissionSource(kind: kind, tag: tag, file: file, line: line)
+    }
+
+    var json: LynValue {
+        var out = OrderedMap([("kind", .string(kind)), ("tag", .string(tag))])
+        if let file { out["file"] = .string(file) }
+        if let line { out["line"] = .int(Int64(line)) }
+        return .object(out)
+    }
+}
+
 public struct PermissionObjectRecord: Sendable, Equatable {
     public var key: String
     public var label: String
     public var category: String
     public var description: String
     public var isCustom: Bool
-    public var sources: [String]
+    public var sources: [PermissionSource]
 }
 
 public struct RoleRecord: Sendable, Equatable {
@@ -210,36 +237,60 @@ public enum Permissions {
     // MARK: - Permission Object Definition & Discovery
 
     public static func define(_ key: String, label: String = "", category: String = "General", description: String = "", isCustom: Bool = false) {
-        let norm = normalizeKey(key)
-        guard !norm.isEmpty else { return }
-        let rec = PermissionObjectRecord(
-            key: norm,
-            label: label.isEmpty ? humanizeKey(norm) : label,
-            category: category.isEmpty ? inferCategory(norm) : category,
-            description: description,
-            isCustom: isCustom,
-            sources: ["defined"]
-        )
-        store.withLock { st in
-            st.definedObjects[norm] = rec
-            st.active = true
-        }
-        if Db.isConnected() {
-            try? ensureTables()
-            let now = ISO8601DateFormatter().string(from: Date())
-            _ = try? Db.execute(
-                "INSERT INTO lyn_permission_objects (perm_key, label, category, description, is_custom, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(perm_key) DO UPDATE SET label=excluded.label, category=excluded.category, description=excluded.description, updated_at=excluded.updated_at",
-                [.string(norm), .string(rec.label), .string(rec.category), .string(rec.description), .int(isCustom ? 1 : 0), .string(now), .string(now)]
-            )
-        }
+        let rec = record(key, label, category, description, isCustom)
+        guard !rec.key.isEmpty else { return }
+        remember(rec)
+        if Db.isConnected() { try? write(rec) }
     }
 
-    public static func deleteCustomPermission(_ key: String) {
+    /// Keeps a permission that the console's user made: `define`, but it says when the database can't be written.
+    static func save(_ key: String, label: String, category: String, description: String) throws -> PermissionObjectRecord {
+        guard isValidCustomKey(key) else {
+            throw RpcError("Invalid permission key '\(key.prefix(200))'. Use lowercase letters, numbers, dots, colons, underscores, or hyphens (e.g. 'tasks.delete').", status: 422)
+        }
+        let rec = record(key, label, category, description, true)
+        if Db.isConnected() { try write(rec) }
+        remember(rec)
+        return rec
+    }
+
+    private static func record(_ key: String, _ label: String, _ category: String, _ description: String, _ isCustom: Bool) -> PermissionObjectRecord {
+        let key = normalizeKey(key)
+        return PermissionObjectRecord(
+            key: key, label: label.isEmpty ? humanizeKey(key) : label, category: category.isEmpty ? inferCategory(key) : category,
+            description: description, isCustom: isCustom, sources: [source(isCustom)]
+        )
+    }
+    private static func source(_ isCustom: Bool) -> PermissionSource {
+        isCustom ? PermissionSource(kind: "custom", tag: "Admin Custom") : PermissionSource(kind: "defined", tag: "Permissions.define()")
+    }
+    private static func remember(_ rec: PermissionObjectRecord) {
+        store.withLock { st in
+            st.definedObjects[rec.key] = rec
+            st.active = true
+        }
+    }
+    private static func write(_ rec: PermissionObjectRecord) throws {
+        try ensureTables()
+        try Db.execute(
+            "INSERT INTO lyn_permission_objects (perm_key, label, category, description, is_custom, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(perm_key) DO UPDATE SET label=excluded.label, category=excluded.category, description=excluded.description, updated_at=excluded.updated_at",
+            [.string(rec.key), .string(rec.label), .string(rec.category), .string(rec.description), .int(rec.isCustom ? 1 : 0), now, now]
+        )
+    }
+
+    /// Deletes a permission that was defined, and takes it away from every role that has it. False when there was none.
+    @discardableResult
+    public static func deleteCustomPermission(_ key: String) throws -> Bool {
         let norm = normalizeKey(key)
-        _ = store.withLock { $0.definedObjects.removeValue(forKey: norm) }
-        if Db.isConnected() {
-            try? ensureTables()
-            _ = try? Db.execute("DELETE FROM lyn_permission_objects WHERE perm_key = ?", [.string(norm)])
+        let known = store.withLock { st in
+            for id in st.roles.keys { st.roles[id]?.permissions.removeAll { $0 == norm } }
+            return st.definedObjects.removeValue(forKey: norm) != nil
+        }
+        guard Db.isConnected() else { return known }
+        try ensureTables()
+        return try Db.transaction {
+            try Db.execute("DELETE FROM lyn_role_permissions WHERE permission_key = ?", [.string(norm)])
+            return try Db.execute("DELETE FROM lyn_permission_objects WHERE perm_key = ?", [.string(norm)]) > 0 || known
         }
     }
 
@@ -256,7 +307,7 @@ public enum Permissions {
                     isCustom: false,
                     sources: []
                 )
-                let loc = "\(project.relativePath(p.file)):\(p.line) (\(p.kind))"
+                let loc = PermissionSource.found(p.kind, project.relativePath(p.file), p.line)
                 if !rec.sources.contains(loc) { rec.sources.append(loc) }
                 found[single] = rec
             }
@@ -310,9 +361,10 @@ public enum Permissions {
                         existing.category = cat.isEmpty ? existing.category : cat
                         existing.description = desc.isEmpty ? existing.description : desc
                         existing.isCustom = custom
+                        if !existing.sources.contains(source(custom)) { existing.sources.append(source(custom)) }
                         merged[k] = existing
                     } else {
-                        merged[k] = PermissionObjectRecord(key: k, label: label, category: cat, description: desc, isCustom: custom, sources: ["custom"])
+                        merged[k] = PermissionObjectRecord(key: k, label: label, category: cat, description: desc, isCustom: custom, sources: [source(custom)])
                     }
                 }
             }
@@ -322,100 +374,106 @@ public enum Permissions {
 
     // MARK: - Roles & User Groups CRUD
 
+    private static func normalized(_ keys: [String]) -> [String] { Array(Set(keys.flatMap(splitKeys))).sorted() }
+    private static var now: LynValue { .string(ISO8601DateFormatter().string(from: Date())) }
+
+    /// Makes a role, or changes the one with this name: a bootstrap file can say at each start which roles there are.
     @discardableResult
     public static func createRole(name: String, slug: String? = nil, description: String = "", permissions: [String] = [], isSystem: Bool = false) throws -> RoleRecord {
-        let cleanSlug = slugify(slug ?? name)
-        let normPerms = Array(Set(permissions.map(normalizeKey).filter { !$0.isEmpty })).sorted()
+        try createRole(name: name, slug: slug, description: description, permissions: permissions, isSystem: isSystem, replace: true)
+    }
+
+    static func createRole(name: String, slug: String?, description: String, permissions: [String], isSystem: Bool, replace: Bool) throws -> RoleRecord {
+        let slug = slugify(slug.flatMap { $0.isEmpty ? nil : $0 } ?? name)
+        let perms = normalized(permissions)
+        func taken() -> RpcError { RpcError("There is a role '\(slug)' already", status: 422) }
         if Db.isConnected() {
             try ensureTables()
-            let now = ISO8601DateFormatter().string(from: Date())
-            if let existing = try Db.query("SELECT id FROM lyn_roles WHERE slug = ?", [.string(cleanSlug)]).first,
-               let eid = existing["id"]?.intValue {
-                try Db.execute("UPDATE lyn_roles SET name = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(description), .string(now), .int(Int64(eid))])
-                try setRolePermissions(roleId: eid, permissions: normPerms)
-                return RoleRecord(id: eid, slug: cleanSlug, name: name, description: description, isSystem: isSystem, permissions: normPerms)
+            return try Db.transaction {
+                let id: Int
+                if let there = try Db.query("SELECT id FROM lyn_roles WHERE slug = ?", [.string(slug)]).first?["id"]?.intValue {
+                    guard replace else { throw taken() }
+                    id = there
+                    try Db.execute("UPDATE lyn_roles SET name = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(description), now, .int(Int64(id))])
+                } else {
+                    id = try Db.insertGetId(
+                        "INSERT INTO lyn_roles (slug, name, description, is_system, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        [.string(slug), .string(name), .string(description), .int(isSystem ? 1 : 0), now, now]
+                    )
+                }
+                try setRolePermissions(roleId: id, permissions: perms)
+                return RoleRecord(id: id, slug: slug, name: name, description: description, isSystem: isSystem, permissions: perms)
             }
-            let id = try Db.insertGetId(
-                "INSERT INTO lyn_roles (slug, name, description, is_system, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                [.string(cleanSlug), .string(name), .string(description), .int(isSystem ? 1 : 0), .string(now), .string(now)]
-            )
-            try setRolePermissions(roleId: id, permissions: normPerms)
-            return RoleRecord(id: id, slug: cleanSlug, name: name, description: description, isSystem: isSystem, permissions: normPerms)
         }
-        return store.withLock { st in
+        return try store.withLock { st in
             st.active = true
-            if let existing = st.roles.values.first(where: { $0.slug == cleanSlug }) {
-                let updated = RoleRecord(id: existing.id, slug: cleanSlug, name: name, description: description, isSystem: existing.isSystem, permissions: normPerms)
-                st.roles[existing.id] = updated
-                return updated
-            }
-            let id = st.nextRoleId
-            st.nextRoleId += 1
-            let rec = RoleRecord(id: id, slug: cleanSlug, name: name, description: description, isSystem: isSystem, permissions: normPerms)
-            st.roles[id] = rec
-            return rec
+            let there = st.roles.values.first { $0.slug == slug }
+            if there != nil && !replace { throw taken() }
+            let id = there?.id ?? st.nextRoleId
+            if there == nil { st.nextRoleId += 1 }
+            let role = RoleRecord(id: id, slug: slug, name: name, description: description, isSystem: there?.isSystem ?? isSystem, permissions: perms)
+            st.roles[id] = role
+            return role
         }
     }
 
     @discardableResult
     public static func updateRole(id: Int, name: String, description: String = "", permissions: [String] = [], slug: String? = nil) throws -> RoleRecord {
-        let normPerms = Array(Set(permissions.map(normalizeKey).filter { !$0.isEmpty })).sorted()
-        let cleanSlug = slug.map(slugify)
+        let perms = normalized(permissions)
+        let slug = slug.flatMap { $0.isEmpty ? nil : slugify($0) }
+        func update(_ roles: [RoleRecord]) throws -> RoleRecord {
+            guard let old = roles.first(where: { $0.id == id }) else { throw RpcError("There is no role \(id)", status: 404) }
+            if let slug, roles.contains(where: { $0.slug == slug && $0.id != id }) { throw RpcError("Another role is called '\(slug)'", status: 422) }
+            return RoleRecord(id: id, slug: slug ?? old.slug, name: name, description: description, isSystem: old.isSystem, permissions: perms)
+        }
         if Db.isConnected() {
             try ensureTables()
-            let now = ISO8601DateFormatter().string(from: Date())
-            if let s = cleanSlug, !s.isEmpty {
-                try Db.execute("UPDATE lyn_roles SET name = ?, slug = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(s), .string(description), .string(now), .int(Int64(id))])
-            } else {
-                try Db.execute("UPDATE lyn_roles SET name = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(description), .string(now), .int(Int64(id))])
+            return try Db.transaction {
+                let role = try update(allRoles())
+                try Db.execute("UPDATE lyn_roles SET name = ?, slug = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(role.slug), .string(description), now, .int(Int64(id))])
+                try setRolePermissions(roleId: id, permissions: perms)
+                return role
             }
-            try setRolePermissions(roleId: id, permissions: normPerms)
-            if let found = allRoles().first(where: { $0.id == id }) { return found }
-            return RoleRecord(id: id, slug: cleanSlug ?? slugify(name), name: name, description: description, isSystem: false, permissions: normPerms)
         }
-        return store.withLock { st in
-            let existing = st.roles[id]
-            let rec = RoleRecord(id: id, slug: (cleanSlug?.isEmpty == false ? cleanSlug! : existing?.slug ?? slugify(name)), name: name, description: description, isSystem: existing?.isSystem ?? false, permissions: normPerms)
-            st.roles[id] = rec
-            return rec
+        return try store.withLock { st in
+            let role = try update(Array(st.roles.values))
+            st.roles[id] = role
+            return role
         }
     }
 
     public static func setRolePermissions(roleId: Int, permissions: [String]) throws {
-        let norm = Array(Set(permissions.map(normalizeKey).filter { !$0.isEmpty })).sorted()
+        let perms = normalized(permissions)
         if Db.isConnected() {
             try ensureTables()
-            try Db.execute("DELETE FROM lyn_role_permissions WHERE role_id = ?", [.int(Int64(roleId))])
-            for p in norm {
-                try Db.execute("INSERT OR IGNORE INTO lyn_role_permissions (role_id, permission_key) VALUES (?, ?)", [.int(Int64(roleId)), .string(p)])
+            try Db.transaction {
+                try Db.execute("DELETE FROM lyn_role_permissions WHERE role_id = ?", [.int(Int64(roleId))])
+                for p in perms { try Db.execute("INSERT OR IGNORE INTO lyn_role_permissions (role_id, permission_key) VALUES (?, ?)", [.int(Int64(roleId)), .string(p)]) }
             }
             return
         }
-        store.withLock { st in
-            if var r = st.roles[roleId] {
-                r.permissions = norm
-                st.roles[roleId] = r
-            }
-        }
+        store.withLock { $0.roles[roleId]?.permissions = perms }
     }
 
-    public static func deleteRole(id: Int) throws {
+    /// False when there was no such role.
+    @discardableResult
+    public static func deleteRole(id: Int) throws -> Bool {
         if Db.isConnected() {
             try ensureTables()
-            try Db.execute("DELETE FROM lyn_role_permissions WHERE role_id = ?", [.int(Int64(id))])
-            try Db.execute("DELETE FROM lyn_group_roles WHERE role_id = ?", [.int(Int64(id))])
-            try Db.execute("DELETE FROM lyn_user_roles WHERE role_id = ?", [.int(Int64(id))])
-            try Db.execute("DELETE FROM lyn_roles WHERE id = ?", [.int(Int64(id))])
-            return
+            return try Db.transaction {
+                for table in ["lyn_role_permissions", "lyn_group_roles", "lyn_user_roles"] { try Db.execute("DELETE FROM \(table) WHERE role_id = ?", [.int(Int64(id))]) }
+                return try Db.execute("DELETE FROM lyn_roles WHERE id = ?", [.int(Int64(id))]) > 0
+            }
         }
-        store.withLock { st in
-            st.roles.removeValue(forKey: id)
+        return store.withLock { st in
+            let was = st.roles.removeValue(forKey: id)
             for gid in st.groups.keys {
                 st.groups[gid]?.roleIds.removeAll { $0 == id }
             }
             for uid in st.userRoles.keys {
                 st.userRoles[uid]?.remove(id)
             }
+            return was != nil
         }
     }
 
@@ -445,79 +503,91 @@ public enum Permissions {
         return store.withLock { $0.roles.values.sorted { $0.id < $1.id } }
     }
 
+    /// Makes a group, or changes the one with this name, as `createRole` does.
     @discardableResult
     public static func createUserGroup(name: String, slug: String? = nil, description: String = "", roleIds: [Int] = [], memberIds: [String] = []) throws -> UserGroupRecord {
-        let cleanSlug = slugify(slug ?? name)
+        try createUserGroup(name: name, slug: slug, description: description, roleIds: roleIds, memberIds: memberIds, replace: true)
+    }
+
+    static func createUserGroup(name: String, slug: String?, description: String, roleIds: [Int], memberIds: [String], replace: Bool) throws -> UserGroupRecord {
+        let slug = slugify(slug.flatMap { $0.isEmpty ? nil : $0 } ?? name)
+        func group(_ id: Int) -> UserGroupRecord {
+            UserGroupRecord(id: id, slug: slug, name: name, description: description, roleIds: Array(Set(roleIds)).sorted(), memberIds: Array(Set(memberIds)).sorted())
+        }
+        func taken() -> RpcError { RpcError("There is a group '\(slug)' already", status: 422) }
         if Db.isConnected() {
             try ensureTables()
-            let now = ISO8601DateFormatter().string(from: Date())
-            let gid: Int
-            if let existing = try Db.query("SELECT id FROM lyn_user_groups WHERE slug = ?", [.string(cleanSlug)]).first,
-               let eid = existing["id"]?.intValue {
-                gid = eid
-                try Db.execute("UPDATE lyn_user_groups SET name = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(description), .string(now), .int(Int64(gid))])
-            } else {
-                gid = try Db.insertGetId(
-                    "INSERT INTO lyn_user_groups (slug, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    [.string(cleanSlug), .string(name), .string(description), .string(now), .string(now)]
-                )
+            return try Db.transaction {
+                try check(roleIds, among: allRoles().map(\.id))
+                let id: Int
+                if let there = try Db.query("SELECT id FROM lyn_user_groups WHERE slug = ?", [.string(slug)]).first?["id"]?.intValue {
+                    guard replace else { throw taken() }
+                    id = there
+                    try Db.execute("UPDATE lyn_user_groups SET name = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(description), now, .int(Int64(id))])
+                } else {
+                    id = try Db.insertGetId(
+                        "INSERT INTO lyn_user_groups (slug, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                        [.string(slug), .string(name), .string(description), now, now]
+                    )
+                }
+                try link(group(id))
+                return group(id)
             }
-            try Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", [.int(Int64(gid))])
-            for rid in Set(roleIds) {
-                try Db.execute("INSERT OR IGNORE INTO lyn_group_roles (group_id, role_id) VALUES (?, ?)", [.int(Int64(gid)), .int(Int64(rid))])
-            }
-            try Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ?", [.int(Int64(gid))])
-            for uid in Set(memberIds) {
-                try Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", [.int(Int64(gid)), .string(uid)])
-            }
-            return UserGroupRecord(id: gid, slug: cleanSlug, name: name, description: description, roleIds: Array(Set(roleIds)).sorted(), memberIds: Array(Set(memberIds)).sorted())
         }
-        return store.withLock { st in
+        return try store.withLock { st in
+            try check(roleIds, among: st.roles.keys)
             st.active = true
-            let id = st.groups.values.first(where: { $0.slug == cleanSlug })?.id ?? {
-                let n = st.nextGroupId; st.nextGroupId += 1; return n
-            }()
-            let rec = UserGroupRecord(id: id, slug: cleanSlug, name: name, description: description, roleIds: Array(Set(roleIds)).sorted(), memberIds: Array(Set(memberIds)).sorted())
-            st.groups[id] = rec
-            return rec
+            let there = st.groups.values.first { $0.slug == slug }
+            if there != nil && !replace { throw taken() }
+            let id = there?.id ?? st.nextGroupId
+            if there == nil { st.nextGroupId += 1 }
+            st.groups[id] = group(id)
+            return group(id)
         }
+    }
+
+    private static func check(_ roleIds: [Int], among roles: some Sequence<Int>) throws {
+        if let unknown = Set(roleIds).subtracting(roles).min() { throw RpcError("There is no role \(unknown)", status: 422) }
+    }
+
+    /// Writes which roles and members a group has.
+    private static func link(_ g: UserGroupRecord) throws {
+        let id = LynValue.int(Int64(g.id))
+        try Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", [id])
+        for role in g.roleIds { try Db.execute("INSERT OR IGNORE INTO lyn_group_roles (group_id, role_id) VALUES (?, ?)", [id, .int(Int64(role))]) }
+        try Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ?", [id])
+        for user in g.memberIds { try Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", [id, .string(user)]) }
     }
 
     @discardableResult
     public static func updateUserGroup(id: Int, name: String, description: String = "", roleIds: [Int] = [], memberIds: [String] = [], slug: String? = nil) throws -> UserGroupRecord {
-        let cleanSlug = slug.map(slugify)
-        let uniqRoles = Array(Set(roleIds)).sorted()
-        let uniqMembers = Array(Set(memberIds)).sorted()
+        let slug = slug.flatMap { $0.isEmpty ? nil : slugify($0) }
+        func update(_ groups: [UserGroupRecord], _ roles: some Sequence<Int>) throws -> UserGroupRecord {
+            guard let old = groups.first(where: { $0.id == id }) else { throw RpcError("There is no group \(id)", status: 404) }
+            if let slug, groups.contains(where: { $0.slug == slug && $0.id != id }) { throw RpcError("Another group is called '\(slug)'", status: 422) }
+            try check(roleIds, among: roles)
+            return UserGroupRecord(id: id, slug: slug ?? old.slug, name: name, description: description, roleIds: Array(Set(roleIds)).sorted(), memberIds: Array(Set(memberIds)).sorted())
+        }
         if Db.isConnected() {
             try ensureTables()
-            let now = ISO8601DateFormatter().string(from: Date())
-            if let s = cleanSlug, !s.isEmpty {
-                try Db.execute("UPDATE lyn_user_groups SET name = ?, slug = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(s), .string(description), .string(now), .int(Int64(id))])
-            } else {
-                try Db.execute("UPDATE lyn_user_groups SET name = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(description), .string(now), .int(Int64(id))])
+            return try Db.transaction {
+                let group = try update(allGroups(), allRoles().map(\.id))
+                try Db.execute("UPDATE lyn_user_groups SET name = ?, slug = ?, description = ?, updated_at = ? WHERE id = ?", [.string(name), .string(group.slug), .string(description), now, .int(Int64(id))])
+                try link(group)
+                return group
             }
-            try Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", [.int(Int64(id))])
-            for rid in uniqRoles {
-                try Db.execute("INSERT OR IGNORE INTO lyn_group_roles (group_id, role_id) VALUES (?, ?)", [.int(Int64(id)), .int(Int64(rid))])
-            }
-            try Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ?", [.int(Int64(id))])
-            for uid in uniqMembers {
-                try Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", [.int(Int64(id)), .string(uid)])
-            }
-            if let found = allGroups().first(where: { $0.id == id }) { return found }
-            return UserGroupRecord(id: id, slug: cleanSlug ?? slugify(name), name: name, description: description, roleIds: uniqRoles, memberIds: uniqMembers)
         }
-        return store.withLock { st in
-            let existing = st.groups[id]
-            let rec = UserGroupRecord(id: id, slug: (cleanSlug?.isEmpty == false ? cleanSlug! : existing?.slug ?? slugify(name)), name: name, description: description, roleIds: uniqRoles, memberIds: uniqMembers)
-            st.groups[id] = rec
-            return rec
+        return try store.withLock { st in
+            let group = try update(Array(st.groups.values), st.roles.keys)
+            st.groups[id] = group
+            return group
         }
     }
 
     public static func assignRoleToGroup(groupId: Int, roleId: Int) throws {
+        guard allGroups().contains(where: { $0.id == groupId }) else { throw RpcError("There is no group \(groupId)", status: 422) }
+        try check([roleId], among: allRoles().map(\.id))
         if Db.isConnected() {
-            try ensureTables()
             try Db.execute("INSERT OR IGNORE INTO lyn_group_roles (group_id, role_id) VALUES (?, ?)", [.int(Int64(groupId)), .int(Int64(roleId))])
             return
         }
@@ -530,8 +600,8 @@ public enum Permissions {
     }
 
     public static func addUserToGroup(groupId: Int, userId: String) throws {
+        guard allGroups().contains(where: { $0.id == groupId }) else { throw RpcError("There is no group \(groupId)", status: 422) }
         if Db.isConnected() {
-            try ensureTables()
             try Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", [.int(Int64(groupId)), .string(userId)])
             return
         }
@@ -544,8 +614,8 @@ public enum Permissions {
     }
 
     public static func assignRoleToUser(userId: String, roleId: Int) throws {
+        try check([roleId], among: allRoles().map(\.id))
         if Db.isConnected() {
-            try ensureTables()
             try Db.execute("INSERT OR IGNORE INTO lyn_user_roles (user_id, role_id) VALUES (?, ?)", [.string(userId), .int(Int64(roleId))])
             return
         }
@@ -555,15 +625,17 @@ public enum Permissions {
         }
     }
 
-    public static func deleteUserGroup(id: Int) throws {
+    /// False when there was no such group.
+    @discardableResult
+    public static func deleteUserGroup(id: Int) throws -> Bool {
         if Db.isConnected() {
             try ensureTables()
-            try Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", [.int(Int64(id))])
-            try Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ?", [.int(Int64(id))])
-            try Db.execute("DELETE FROM lyn_user_groups WHERE id = ?", [.int(Int64(id))])
-            return
+            return try Db.transaction {
+                for table in ["lyn_group_roles", "lyn_user_group_members"] { try Db.execute("DELETE FROM \(table) WHERE group_id = ?", [.int(Int64(id))]) }
+                return try Db.execute("DELETE FROM lyn_user_groups WHERE id = ?", [.int(Int64(id))]) > 0
+            }
         }
-        _ = store.withLock { $0.groups.removeValue(forKey: id) }
+        return store.withLock { $0.groups.removeValue(forKey: id) != nil }
     }
 
     public static func allGroups() -> [UserGroupRecord] {
@@ -673,59 +745,40 @@ public enum Permissions {
         allowed(expression, user: user)
     }
 
-    /// Effective Access Inspector payload for `/_lyn/admin/api/rbac/inspect`.
+    /// What a user may do, and which roles and groups give it: `{user, groups, roles, permissions}`, and `check` with a
+    /// `testExpr`. An account in the database, or one that only its id is known of.
     public static func inspectUser(userId: String, testExpr: String? = nil) -> LynValue {
-        let resolvedUser = Auth.resolveUser(byId: userId) ?? ["id": .string(userId)]
+        inspect(Auth.resolveUser(byId: userId) ?? ["id": .string(userId)], userId, testExpr)
+    }
+
+    static func inspect(_ user: [String: LynValue], _ userId: String, _ expression: String?) -> LynValue {
         let groups = allGroups().filter { $0.memberIds.contains(userId) }
         let roles = allRoles()
-        let roleById = Dictionary(uniqueKeysWithValues: roles.map { ($0.id, $0) })
+        var sources: [Int: [String]] = [:]
+        for g in groups { for id in g.roleIds { sources[id, default: []].append("group: \(g.name)") } }
+        let direct = Db.isConnected()
+            ? ((try? Db.query("SELECT role_id FROM lyn_user_roles WHERE user_id = ?", [.string(userId)])) ?? []).compactMap { $0["role_id"]?.intValue }
+            : Array(store.withLock { $0.userRoles[userId] ?? [] })
+        for id in direct { sources[id, default: []].append("direct assignment") }
+        let own = normalizeKey(user["role"]?.coercedString ?? "")
+        if !own.isEmpty { for r in roles where normalizeKey(r.slug) == own { sources[r.id, default: []].append("user.role (\(own))") } }
 
-        var roleSources: [(role: RoleRecord, source: String)] = []
-        for g in groups {
-            for rid in g.roleIds {
-                if let r = roleById[rid] { roleSources.append((r, "group: \(g.name)")) }
-            }
-        }
-        let userRoleSlug = normalizeKey(resolvedUser["role"]?.coercedString ?? "")
-        if !userRoleSlug.isEmpty, let r = roles.first(where: { normalizeKey($0.slug) == userRoleSlug }) {
-            roleSources.append((r, "user.role (\(userRoleSlug))"))
-        }
-        if Db.isConnected() {
-            if let ur = try? Db.query("SELECT role_id FROM lyn_user_roles WHERE user_id = ?", [.string(userId)]) {
-                for row in ur {
-                    if let rid = row["role_id"]?.intValue, let r = roleById[rid] {
-                        roleSources.append((r, "direct assignment"))
-                    }
-                }
-            }
-        } else {
-            for rid in store.withLock({ $0.userRoles[userId] ?? [] }) {
-                if let r = roleById[rid] { roleSources.append((r, "direct assignment")) }
-            }
-        }
-
-        let effective = effectivePermissions(for: resolvedUser)
-        let matrix: [LynValue] = allPermissionObjects().map { obj in
-            .object([
-                ("key", .string(obj.key)),
-                ("label", .string(obj.label)),
-                ("category", .string(obj.category)),
-                ("allowed", .bool(allowed(obj.key, user: resolvedUser)))
-            ])
-        }
-
-        var result = OrderedMap([
-            ("user", .object(resolvedUser)),
-            ("groups", .array(groups.map { .object([("id", .int(Int64($0.id))), ("name", .string($0.name)), ("slug", .string($0.slug))]) })),
-            ("roles", .array(roleSources.map { .object([("id", .int(Int64($0.role.id))), ("name", .string($0.role.name)), ("slug", .string($0.role.slug)), ("source", .string($0.source))]) })),
-            ("effectivePermissions", .array(effective.map { .string($0) })),
-            ("matrix", .array(matrix))
+        var out = OrderedMap([
+            // (who it is, not all of the row: there may be tokens in it)
+            ("user", .object(OrderedMap([("id", user["id"] ?? .string(userId))] + ["name", "email", "role"].compactMap { k in user[k].map { (k, $0) } }))),
+            ("groups", .array(groups.map { .object([("id", .int(Int64($0.id))), ("slug", .string($0.slug)), ("name", .string($0.name))]) })),
+            ("roles", .array(roles.compactMap { r in
+                sources[r.id].map { .object([
+                    ("id", .int(Int64(r.id))), ("slug", .string(r.slug)), ("name", .string(r.name)), ("sources", .array($0.map { .string($0) })),
+                    ("permissions", .array(r.permissions.map { .string($0) }))
+                ]) }
+            })),
+            ("permissions", .array(effectivePermissions(for: user).map { .string($0) }))
         ])
-        if let expr = testExpr, !expr.trimmingCharacters(in: .whitespaces).isEmpty {
-            result["testExpression"] = .string(expr)
-            result["testAllowed"] = .bool(allowed(expr, user: resolvedUser))
+        if let key = expression?.trimmingCharacters(in: .whitespaces), !key.isEmpty {
+            out["check"] = .object([("key", .string(key)), ("allowed", .bool(allowed(key, user: user)))])
         }
-        return .object(result)
+        return .object(out)
     }
 
     private static func humanizeKey(_ key: String) -> String {
@@ -743,6 +796,8 @@ public enum Permissions {
         return "General"
     }
 
+    /// The name in a role's or group's address: small letters, digits and `-`. One without any gets a name from its hash,
+    /// so two of them (管理, 店員) aren't the same.
     static func slugify(_ raw: String) -> String {
         let lower = raw.lowercased()
         var out = ""
@@ -756,7 +811,8 @@ public enum Permissions {
                 prevDash = true
             }
         }
-        return out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        out = out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return out.isEmpty ? "custom-" + LynCrypto.sha256Hex(raw).prefix(8) : out
     }
 }
 
