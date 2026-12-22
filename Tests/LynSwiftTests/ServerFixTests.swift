@@ -6,12 +6,15 @@ import Foundation
 class ServerTestCase: XCTestCase {
     override func setUp() {
         super.setUp()
+        _ = Self.start
         Env.reset(); Auth.reset(); Session.reset(); ServerRegistry.reset(); ComponentRegistry.reset(); Permissions.reset(); Db.reset()
         RateLimiter.reset(); Admin.reset(); Attributes.resetMiddlewares(); Mailer.reset(); Queue.reset(); Schedule.reset(); Live.reset()
         Mesh.reset(); Context.resetAll(); Request.resetTrustedProxies(); Outbound.mock(nil)
         Env.set("LYN_ENV", "development")
     }
-    override func tearDown() { Outbound.mock(nil); Request.resetTrustedProxies(); Env.reset(); super.tearDown() }
+    /// Where the tests began: a command works in its project's folder, which is gone afterwards.
+    private static let start = FileManager.default.currentDirectoryPath
+    override func tearDown() { FileManager.default.changeCurrentDirectoryPath(Self.start); Outbound.mock(nil); Request.resetTrustedProxies(); Env.reset(); super.tearDown() }
 
     /// A folder that is gone after the test.
     func folder(_ files: [String: String] = [:]) throws -> String {

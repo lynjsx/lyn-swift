@@ -4,9 +4,8 @@ import XCTest
 /// lyn.json and the folders, which are the same in every Lyn port (docs/project-structure.md): how it is read, what
 /// `lyns new` writes, and the commands that make and move things in a project.
 final class ProjectFormatTests: ServerTestCase {
-    private let here = FileManager.default.currentDirectoryPath
     override func setUp() { super.setUp(); Cache.reset() }
-    override func tearDown() { FileManager.default.changeCurrentDirectoryPath(here); Cache.reset(); super.tearDown() }
+    override func tearDown() { Cache.reset(); super.tearDown() }
 
     private func root(_ files: [String: String] = [:]) throws -> String { try URL(fileURLWithPath: folder(files)).standardizedFileURL.path }
     private func config(_ json: String, _ files: [String: String] = [:]) throws -> LynProjectConfig { LynProjectConfig.load(from: try root(files.merging(["lyn.json": json]) { $1 })) }
