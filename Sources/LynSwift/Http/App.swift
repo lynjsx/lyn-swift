@@ -76,7 +76,7 @@ public final class LynApp: @unchecked Sendable {
             allowedHosts: allowedHosts,
             guard: guardFn,
             globalMiddlewareNames: middlewares.map(\.middlewareName),
-            adminPrefix: adminPanel?.config.prefix
+            adminPrefix: adminPanel?.prefix
         )
         // A console that the bootstrap made before links to Studio too
         if let console = adminPanel, console.config.studioUrl == nil { try enableAdmin(console.config) }
@@ -90,7 +90,7 @@ public final class LynApp: @unchecked Sendable {
         if cfg.studioUrl == nil && studio != nil {
             cfg.studioUrl = Studio.prefix
         }
-        self.adminPanel = try AdminPanel(config: cfg, routes: routes, project: project)
+        self.adminPanel = try AdminPanel(config: cfg, routes: routes, project: project) { [weak self] in self?.hmr != nil }
         // Refresh studio link to admin if studio already enabled
         if let s = studio {
             self.studio = try Studio(
@@ -100,7 +100,7 @@ public final class LynApp: @unchecked Sendable {
                 allowedHosts: s.allowedHosts,
                 guard: s.guardFn,
                 globalMiddlewareNames: middlewares.map(\.middlewareName),
-                adminPrefix: cfg.prefix
+                adminPrefix: adminPanel?.prefix
             )
         }
         return self
@@ -116,21 +116,16 @@ public final class LynApp: @unchecked Sendable {
         Mesh.bootFromEnvIfNeeded()
         _ = Session.start(from: request)
         Auth.authenticateFromRequest(request)
+        AdminPanel.serving.current = adminPanel
 
         // 1. Pre-middleware dev intercepts (bypass global middleware & CORS, raw socket peer IP, H-01)
         if let studio, request.path == Studio.prefix || request.path.hasPrefix(Studio.prefix + "/") {
             return Session.applyPendingCookie(to: studio.handle(request))
         }
         if let hmr, request.path == Hmr.path {
-            if let refused = studio?.refuseRequest(request) {
-                return refused
-            }
-            if studio == nil {
-                // Enforce baseline H-01 check on HMR even if Studio wasn't explicitly enabled
-                if Env.isProduction() || !request.isLocal || request.isCrossSite() {
-                    return Response.text("Forbidden", status: 403)
-                }
-            }
+            // What a build says shows source: it is for the developer, as Studio is
+            if let refused = studio?.refuseRequest(request) ?? studio?.refuseVisitor(request) { return refused }
+            if studio == nil, Env.isProduction() || !request.isLocal || request.isCrossSite() { return Response.text("Forbidden", status: 403) }
             return hmr.response(for: request)
         }
 
@@ -141,13 +136,13 @@ public final class LynApp: @unchecked Sendable {
         }
         defer { Db.setQueryListener(nil) }
 
-        let meta = Locked<(kind: String, handler: String)>(("app", request.path))
+        Profiler.route.current = nil
         var errMsg: String?
 
         var response: Response
         do {
             response = try Pipeline.run(request: request, middlewares: middlewares) { req in
-                try self.dispatchCore(req, meta: meta)
+                try self.dispatchCore(req)
             }
         } catch {
             errMsg = error.localizedDescription
@@ -174,13 +169,11 @@ public final class LynApp: @unchecked Sendable {
 
         if let profiler, !request.path.hasPrefix("/_lyn/lyn.js"), request.path != Hmr.path {
             let ms = Date().timeIntervalSince(start) * 1000.0
-            let info = meta.current
             profiler.record(
                 request: request,
                 response: response,
                 durationMs: ms,
-                routeKind: info.kind,
-                handler: info.handler,
+                route: Profiler.route.current,
                 queries: capturedQueries.current,
                 error: errMsg
             )
@@ -188,28 +181,24 @@ public final class LynApp: @unchecked Sendable {
         return response
     }
 
-    private func dispatchCore(_ request: Request, meta: Locked<(kind: String, handler: String)>) throws -> Response {
+    private func dispatchCore(_ request: Request) throws -> Response {
         // 1. RPC endpoint (`POST /_lyn/rpc`)
         if request.path == rpcPath {
-            meta.current = ("rpc", "ServerRegistry")
             return ServerRegistry.handle(request)
         }
 
         // 2. Application Admin Console (`/_lyn/admin*`)
-        if let admin = adminPanel, request.path == admin.config.prefix || request.path.hasPrefix(admin.config.prefix + "/") {
-            meta.current = ("admin", "AdminPanel")
-            return admin.handle(request, rawPeerIp: request.remoteAddr)
+        if let admin = adminPanel, admin.handles(request.path) {
+            return admin.handle(request)
         }
 
         // 3. Realtime Live Hub (`GET /_lyn/live`)
         if request.path == Live.path {
-            meta.current = ("live", "Live")
             return Live.handle(request)
         }
 
         // 4. Embedded Browser Runtime (`GET /_lyn/lyn.js`)
         if request.path == runtimePath {
-            meta.current = ("runtime", "BrowserRuntime")
             return BrowserRuntime.handleRequest(request)
         }
 
@@ -217,7 +206,6 @@ public final class LynApp: @unchecked Sendable {
         if (request.method == "GET" || request.method == "HEAD"),
            let pubDir = project?.publicDir,
            let staticRes = HttpServer.serveStaticFile(path: request.path, publicDir: pubDir, headOnly: request.method == "HEAD") {
-            meta.current = ("static", request.path)
             return staticRes
         }
 
@@ -234,11 +222,9 @@ public final class LynApp: @unchecked Sendable {
         // 6. Endpoints first, then Pages
         let renderStart = Date()
         if let epRes = routes.handleEndpoint(request) {
-            meta.current = ("endpoint", request.path)
             return epRes
         }
 
-        meta.current = ("page", request.path)
         var pageRes = routes.handlePage(
             request,
             hmrPath: hmr != nil ? Hmr.path : nil,

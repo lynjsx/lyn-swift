@@ -89,6 +89,8 @@ public func zIndexRelease(_ layer: String, value: Int) -> Bool { ZIndex.release(
 
 public struct UiComponentSpec: Sendable {
     public let name: String
+    public var version = "1.0.0"
+    public let category: String
     public let description: String
     public let tags: [String]
     public let source: String
@@ -96,23 +98,25 @@ public struct UiComponentSpec: Sendable {
 
 public enum UiKit {
     public static let schema = "lyn-ui/v1"
+    /// The largest source of a component to install
+    static let maxSource = 512 * 1024
 
     public static func catalog() -> [UiComponentSpec] {
         [
             UiComponentSpec(
-                name: "DataTable",
+                name: "DataTable", category: "Data",
                 description: "Rows with a search box, columns to sort by and pages, in the browser.",
                 tags: ["table", "search", "sort", "pagination"],
                 source: dataTableSource
             ),
             UiComponentSpec(
-                name: "Pagination",
+                name: "Pagination", category: "Navigation",
                 description: "Links to the pages of a list, without JavaScript.",
                 tags: ["pagination", "navigation", "static"],
                 source: paginationSource
             ),
             UiComponentSpec(
-                name: "VirtualList",
+                name: "VirtualList", category: "Data",
                 description: "A long list that scrolls, with a search box: only the lines in view are in the page.",
                 tags: ["virtual", "list", "performance"],
                 source: virtualListSource
@@ -124,318 +128,129 @@ public enum UiKit {
         catalog().first { $0.name.lowercased() == name.lowercased() }
     }
 
+    /// Puts a component of the kit into the folder for components that lyn.json names. Returns its file.
     @discardableResult
     public static func add(_ name: String, toProjectDir projectDir: String, force: Bool = false) throws -> String {
         if name.lowercased() == "crudpanel" { throw LynFrameworkError("There is no CrudPanel: `lyns make:crud <Model>` writes a page for a table") }
         guard let spec = get(name) else {
-            throw LynFrameworkError("Unknown UIKit component '\(name)'. Available: \(catalog().map(\.name).joined(separator: ", "))")
+            throw LynFrameworkError("Unknown UI component '\(name)'. Available: \(catalog().map(\.name).joined(separator: ", "))")
         }
-        let dir = (projectDir as NSString).appendingPathComponent("ui/components")
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let dest = (dir as NSString).appendingPathComponent("\(spec.name).lyns")
-        if FileManager.default.fileExists(atPath: dest) && !force {
-            throw LynFrameworkError("Component already exists at \(dest) (pass --force to overwrite)")
-        }
-        _ = try FileCompiler.compile(source: spec.source, filePath: dest)
-        try spec.source.write(toFile: dest, atomically: true, encoding: .utf8)
-        return dest
+        return try write(spec.source, name: spec.name, in: LynProject(rootDir: projectDir), force: force)
     }
 
+    /// A component's file as a `.lyn-ui.json` bundle.
     public static func exportBundle(
         sourceFile: String,
         name: String? = nil,
         version: String = "1.0.0",
         author: String = "",
         description: String = "",
-        tags: [String] = []
+        tags: [String] = [],
+        project: LynProject? = nil
     ) throws -> String {
+        try LynValue.object(bundle(sourceFile, name: name, version: version, author: author, description: description, tags: tags, project: project)).toJSONString(pretty: true)
+    }
+
+    /// In a project, the file may use the project's other components: the bundle names them as what it requires.
+    static func bundle(
+        _ sourceFile: String, name: String?, version: String, author: String, description: String?, tags: [String] = [], project: LynProject?
+    ) throws -> OrderedMap {
         let source = try String(contentsOfFile: sourceFile, encoding: .utf8)
-        let compiled = try FileCompiler.compile(source: source, filePath: sourceFile)
-        let bundleName = name ?? compiled.components.first?.name ?? ((sourceFile as NSString).lastPathComponent as NSString).deletingPathExtension
-        let obj = OrderedMap([
+        let symbols = project?.declarations().0
+        let compiled = try symbols.map { try FileCompiler.compile(source: source, filePath: sourceFile, moduleName: "App", symbols: $0) } ?? FileCompiler.compile(source: source, filePath: sourceFile)
+        guard !compiled.components.isEmpty else { throw LynFrameworkError("There is no component in \(sourceFile)") }
+        let title = try safeName(name ?? compiled.components.first?.name ?? "")
+        let own = Set(compiled.functions.map(\.name))
+        var uses: Set<String> = []
+        if let symbols {
+            for f in compiled.functions { uses.formUnion(LynProject.names(in: f.decl.src, f.decl.body).filter { symbols.functions[$0] != nil && !own.contains($0) }) }
+        }
+        var out = OrderedMap([
             ("schema", .string(schema)),
-            ("name", .string(bundleName)),
+            ("name", .string(title)),
             ("version", .string(version)),
-            ("description", .string(description)),
+            ("description", .string(description ?? "Shareable Lyn UI component (\(title))")),
             ("author", .string(author)),
             ("license", .string("MIT")),
-            ("tags", .array(tags.map { .string($0) })),
+            ("tags", .array((tags.isEmpty ? ["lyn-ui"] : tags).map { .string($0) })),
             ("components", .array(compiled.components.map { .string($0.name) })),
             ("source", .string(source))
         ])
-        return LynValue.object(obj).toJSONString(pretty: true)
+        if !uses.isEmpty { out["requires"] = .array(uses.sorted().map { .string($0) }) }
+        return out
     }
 
     @discardableResult
     public static func installBundle(jsonString: String, toProjectDir projectDir: String, force: Bool = false) throws -> String {
-        let parsed = try LynValue.parseJSON(jsonString)
-        guard parsed["schema"]?.stringValue == schema,
-              let name = parsed["name"]?.stringValue, !name.isEmpty,
-              let source = parsed["source"]?.stringValue, !source.isEmpty
-        else {
-            throw LynFrameworkError("Invalid lyn-ui/v1 component bundle")
-        }
-        let safeName = name.replacingOccurrences(of: "[^A-Za-z0-9_]", with: "", options: .regularExpression)
-        guard !safeName.isEmpty else { throw LynFrameworkError("Invalid bundle component name") }
-        let dir = (projectDir as NSString).appendingPathComponent("ui/components")
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let dest = (dir as NSString).appendingPathComponent("\(safeName).lyns")
-        if FileManager.default.fileExists(atPath: dest) && !force {
-            throw LynFrameworkError("Component '\(safeName)' already exists (pass --force to overwrite)")
-        }
-        _ = try FileCompiler.compile(source: source, filePath: dest)
-        try source.write(toFile: dest, atomically: true, encoding: .utf8)
-        return dest
+        try install(jsonString, in: LynProject(rootDir: projectDir), force: force)
     }
 
-    /// A page to find, add, change and delete the rows of a model's table, as a `.lyns` file in `ui/pages`.
+    static func install(_ json: String, in project: LynProject, force: Bool) throws -> String {
+        let parsed: LynValue
+        do { parsed = try LynValue.parseJSON(json, maxDepth: 32) } catch { throw LynFrameworkError("Invalid .lyn-ui.json bundle: \(error.localizedDescription)") }
+        guard parsed["schema"]?.stringValue == schema else { throw LynFrameworkError("Unsupported UI bundle schema (expected \(schema))") }
+        for key in ["name", "source"] where parsed[key]?.stringValue == nil && !(parsed[key] ?? .null).isNull {
+            throw LynFrameworkError("The UI bundle's \"\(key)\" must be text")
+        }
+        guard let source = parsed["source"]?.stringValue, !source.isEmpty else { throw LynFrameworkError("UI bundle is missing component source") }
+        return try write(source, name: safeName(parsed["name"]?.stringValue ?? ""), in: project, requires: (parsed["requires"]?.arrayValue ?? []).compactMap(\.stringValue), force: force)
+    }
+
+    /// Writes a component that compiles in the project, with the project's others.
+    static func write(_ source: String, name: String, in project: LynProject, requires: [String] = [], force: Bool) throws -> String {
+        guard source.utf8.count <= maxSource else { throw LynFrameworkError("\(name) is larger than \(maxSource) bytes, the most a component to install may have") }
+        let file = (project.path(project.config.componentsDir) as NSString).appendingPathComponent("\(name).lyns")
+        // (one at a time: two that declare the same name would both compile, and the project then wouldn't)
+        return try project.whileChanging {
+            if !force, FileManager.default.fileExists(atPath: file) { throw LynFrameworkError("Component already exists: \(file) (pass --force to overwrite)") }
+            do { try project.checkFits(file, source) } catch let e as CompileError {
+                let known = project.declarations().0.functions
+                let missing = requires.filter { known[$0] == nil }
+                if missing.isEmpty { throw e }
+                throw LynFrameworkError("\(name) needs \(missing.joined(separator: ", ")), which this project doesn't have: install that first (\(e.message))")
+            }
+            try Files.write(source, to: file, overwrite: force, what: "Component")
+            return file
+        }
+    }
+
+    static func safeName(_ name: String) throws -> String {
+        let clean = name.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
+        guard !name.contains("/"), !name.contains("\\"), !name.contains(".."), let first = clean.first, first.isLetter, clean.count <= 100 else {
+            throw LynFrameworkError("Invalid component name: '\(name.prefix(100))'")
+        }
+        return first.uppercased() + clean.dropFirst()
+    }
+
+    /// A page to find, add, change and delete the rows of a model's table, as a `.lyns` file in the folder for pages.
     /// - fields: what the form asks for, as (name, type), where the type may end with `:nullable`. Empty: the table's
     ///   columns, from the default database.
+    /// - virtual: one list that scrolls, instead of pages
     @discardableResult
     public static func generateCrud(
         model: String,
         fields: [(name: String, type: String)] = [],
         projectDir: String,
         isPublic: Bool = false,
+        virtual: Bool = false,
         force: Bool = false
     ) throws -> String {
-        let letters = model.split { !$0.isASCII || !($0.isLetter || $0.isNumber) }.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
-        guard letters.first?.isLetter ?? false else { throw LynFrameworkError("'\(model)' isn't a model's name: Post, or a table's: blog_posts") }
-        // Post and posts are the table posts; blog_posts stays what it is
-        let tables = Db.isConnected() ? try Db.connection().tables() : []
-        let snake = model.contains("_") ? model.lowercased() : letters.replacingOccurrences(of: "([a-z0-9])([A-Z])", with: "$1_$2", options: .regularExpression).lowercased()
-        let table = tables.first { $0.lowercased() == snake } ?? (snake.hasSuffix("s") ? snake : snake.hasSuffix("y") ? snake.dropLast() + "ies" : snake + "s")
-        let name = letters.hasSuffix("ies") ? letters.dropLast(3) + "y" : letters.hasSuffix("s") && !letters.hasSuffix("ss") ? String(letters.dropLast()) : letters
-        let plural = name.hasSuffix("y") ? name.dropLast() + "ies" : name.hasSuffix("s") ? name + "es" : name + "s"
-
-        let columns = tables.contains(table) ? try Db.connection().columns(of: table) : []
-        var all: [CrudField] = []
-        var stamps: [String] = [], hidden: [String] = []
-        if fields.isEmpty {
-            guard !columns.isEmpty else {
-                throw LynFrameworkError("There is no table '\(table)' to read the columns of\(tables.isEmpty ? "" : " (there is \(tables.joined(separator: ", ")))"). Run the migration that makes it first")
-            }
-            func flag(_ c: [String: LynValue], _ key: String) -> Bool { (c[key]?.intValue ?? 0) != 0 }
-            for c in columns {
-                let column = c["name"]?.stringValue ?? "", type = (c["type"]?.stringValue ?? "").lowercased()
-                let needed = flag(c, "notnull") && (c["dflt_value"] ?? .null).isNull
-                if flag(c, "pk") { continue }
-                if ["created_at", "updated_at", "deleted_at"].contains(column) {
-                    if column == "updated_at" || needed { stamps.append("        clean[\"\(column)\"] = \(type.contains("int") ? ".int(Int64(Date().timeIntervalSince1970))" : ".string(ISO8601DateFormatter().string(from: Date()))")") }
-                } else if column.lowercased().contains(/password|secret|token|hash/) { hidden.append(column) } else { all.append(CrudField(column, type, needed: flag(c, "notnull"))) }
-            }
-            guard columns.contains(where: { $0["name"]?.stringValue == "id" }) else { throw LynFrameworkError("The table '\(table)' has no column 'id', which the page finds its rows by") }
-        } else {
-            for f in fields {
-                guard f.name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else { throw LynFrameworkError("'\(f.name)' isn't a column's name") }
-                all.append(CrudField(f.name, f.type.lowercased(), needed: !f.type.lowercased().hasSuffix("nullable")))
-            }
-        }
-        guard !all.isEmpty else { throw LynFrameworkError("The table '\(table)' has no columns to edit") }
-
-        func lines(_ fields: [CrudField], _ indent: Int, _ line: (CrudField) -> String) -> String {
-            fields.map(line).joined(separator: "\n" + String(repeating: " ", count: indent))
-        }
-        let auth = isPublic ? "" : "@Auth\n"
-        let texts = all.filter { $0.kind == .text || $0.kind == .long }
-        let rules = lowerFirst(name) + "Rules"
-        let search = texts.isEmpty ? "db(\"\(table)\").where(\"id\", search)" : texts.enumerated().map { "\($0.offset == 0 ? "query.where" : ".orWhere")(\"\($0.element.name)\", \"LIKE\", \"%\\(search)%\")" }.joined()
-        let source = """
-        import Foundation
-        import LynSwift
-
-        // Made by `lyns make:crud \(name)`. It is yours now: change it as you like.
-        // \(isPublic ? "Everyone can change the rows: put @Auth or @Permission on the functions and the page before others can reach it." : "@Auth lets in whoever is signed in. For fewer people, put @Permission(\"\(table).edit\") in its place.")\(hidden.isEmpty ? "" : "\n// Left out: \(hidden.joined(separator: ", "))")
-
-        private let \(rules): [String: String] = [
-            \(lines(all, 4) { "\"\($0.name)\": \"\($0.rules)\"\($0.name == all.last?.name ? "" : ",")" })
-        ]
-
-        struct \(name)Page: Codable {
-            var rows: [[String: LynValue]] = []
-            var total: Int = 0
-            var page: Int = 1
-            var last: Int = 1
-        }
-
-        \(auth)func list\(plural)(search: String, page: Int) throws -> \(name)Page {
-            let query = try db("\(table)").select(\((["id"] + all.map(\.name)).map { "\"\($0)\"" }.joined(separator: ", ")))
-            if !search.isEmpty { \(texts.isEmpty ? "query.where(\"id\", search)" : search) }
-            let found = try query.orderBy("id", "DESC").paginate(page: page, perPage: 20)
-            return try LynJson.decode(["rows": found["data"] ?? [], "total": found["total"] ?? 0, "page": found["page"] ?? 1, "last": found["lastPage"] ?? 1])
-        }
-
-        /// With id 0 it adds a row.
-        \(auth)func save\(name)(id: Int, fields: [String: String]) throws -> Int {
-            var given: [String: LynValue] = [:]
-            for name in \(rules).keys { given[name] = fields[name].flatMap { $0.isEmpty ? nil : .string($0) } ?? .null }
-            \(stamps.isEmpty ? "let" : "var") clean = try validate(given, \(rules))
-        \(stamps.filter { $0.contains("updated_at") }.map { $0.dropFirst(4) + "\n" }.joined())    if id > 0 {
-                guard try db("\(table)").where("id", id).update(clean) > 0 else { throw RpcError("This row is gone", status: 404) }
-                return id
-            }
-        \(stamps.filter { !$0.contains("updated_at") }.map { $0.dropFirst(4) + "\n" }.joined())    return try db("\(table)").insert(clean)
-        }
-
-        \(auth)func delete\(name)(id: Int) throws {
-            try db("\(table)").where("id", id).delete()
-        }
-
-        @Route("/\(table.replacingOccurrences(of: "_", with: "-"))")
-        \(auth)func \(name)Manager() -> LynNode {
-            Page.title("\(CrudField.label(table))")
-            var list = state(try list\(plural)(search: "", page: 1))
-            var search = state("")
-            var editing = state(-1) // 0: a new one
-            var draft: [String: String] = state([:])
-            var problem = state("")
-
-            func load(_ page: Int) {
-                do { list = try list\(plural)(search: search, page: page); problem = "" } catch { problem = error.localizedDescription }
-            }
-            func add() {
-                draft = [\(all.filter { $0.kind == .flag }.map { "\"\($0.name)\": \"0\"" }.joined(separator: ", ").nilIfEmpty ?? ":")]
-                editing = 0
-                problem = ""
-            }
-            func edit(_ row: [String: LynValue]) {
-                draft = [
-                    \(lines(all, 12) { "\"\($0.name)\": row[\"\($0.name)\"]?.coercedString ?? \"\"\($0.name == all.last?.name ? "" : ",")" })
-                ]
-                editing = row["id"]?.intValue ?? 0
-                problem = ""
-            }
-            func save(_ e: Event) {
-                e.preventDefault()
-                do {
-                    _ = try save\(name)(id: editing, fields: draft)
-                    editing = -1
-                    list = try list\(plural)(search: search, page: list.page)
-                    problem = ""
-                } catch { problem = error.localizedDescription }
-            }
-            func remove(_ id: Int) {
-                guard confirm("Delete this row?") else { return }
-                do {
-                    try delete\(name)(id: id)
-                    list = try list\(plural)(search: search, page: list.page)
-                    problem = ""
-                } catch { problem = error.localizedDescription }
-            }
-
-            return (
-                <main class="crud">
-                    <header>
-                        <h1>\(CrudField.label(table))</h1>
-                        <form onSubmit={(e) => { e.preventDefault(); load(1) }}>
-                            <input type="search" aria-label="Search" placeholder="Search" value={search} onInput={(e) => search = e.target.value} />
-                            <button>Search</button>
-                        </form>
-                        <button type="button" onClick={add}>New</button>
-                    </header>
-                    {!problem.isEmpty ? <p role="alert">{problem}</p> : nil}
-                    {editing >= 0 ? (
-                        <form class="crud-form" onSubmit={save}>
-                            \(lines(all, 20) { $0.input })
-                            <button>Save</button>
-                            <button type="button" onClick={() => editing = -1}>Cancel</button>
-                        </form>
-                    ) : nil}
-                    <table>
-                        <thead><tr><th>Id</th>\(all.filter { $0.kind != .long }.map { "<th>\($0.label)</th>" }.joined())<th></th></tr></thead>
-                        <tbody>
-                            {list.rows.map { row in
-                                <tr key={row["id"]?.intValue ?? 0}>
-                                    <td>{row["id"]}</td>
-                                    \(lines(all.filter { $0.kind != .long }, 28) { "<td>{\($0.kind == .flag ? "[\"1\", \"true\"].contains(row[\"\($0.name)\"]?.coercedString ?? \"\") ? \"Yes\" : \"No\"" : "row[\"\($0.name)\"]")}</td>" })
-                                    <td>
-                                        <button type="button" onClick={() => edit(row)}>Edit</button>
-                                        <button type="button" onClick={() => remove(row["id"]?.intValue ?? 0)}>Delete</button>
-                                    </td>
-                                </tr>
-                            }}
-                        </tbody>
-                    </table>
-                    <footer>
-                        <button type="button" disabled={list.page <= 1} onClick={() => load(list.page - 1)}>Back</button>
-                        <span>Page {list.page} of {list.last}, {list.total} rows</span>
-                        <button type="button" disabled={list.page >= list.last} onClick={() => load(list.page + 1)}>Next</button>
-                    </footer>
-                </main>
-            )
-        }
-
-        """
-
-        let pagesDir = (projectDir as NSString).appendingPathComponent("ui/pages")
-        let dest = (pagesDir as NSString).appendingPathComponent("\(name)Manager.lyns")
-        if FileManager.default.fileExists(atPath: dest) && !force {
-            throw LynFrameworkError("CRUD page already exists at \(dest) (pass --force to overwrite)")
-        }
-        _ = try FileCompiler.compile(source: source, filePath: dest)
-        try FileManager.default.createDirectory(atPath: pagesDir, withIntermediateDirectories: true)
-        try source.write(toFile: dest, atomically: true, encoding: .utf8)
-        return dest
+        try generate(model: model, fields: fields, in: LynProject(rootDir: projectDir), isPublic: isPublic, virtual: virtual, force: force).file
     }
 
-    private static func lowerFirst(_ s: String) -> String { s.prefix(1).lowercased() + s.dropFirst() }
+    static func generate(model: String, fields: [(name: String, type: String)], in project: LynProject, isPublic: Bool, virtual: Bool, force: Bool) throws -> CrudPage {
+        guard let pages = project.config.pagesDir else { throw LynFrameworkError("lyn.json says that this project has no pages (\"pages\": false)") }
+        let page = try CrudPage(model: model, fields: fields, pagesDir: project.path(pages), isPublic: isPublic, virtual: virtual)
+        return try project.whileChanging {
+            if !force, FileManager.default.fileExists(atPath: page.file) { throw LynFrameworkError("CRUD page already exists: \(page.file) (pass --force to overwrite)") }
+            try project.checkFits(page.file, page.source, url: page.path)
+            try Files.write(page.source, to: page.file, overwrite: force, what: "CRUD page")
+            return page
+        }
+    }
 
     /// `title,price:float,notes:text:nullable`
-    static func crudFields(_ text: String) -> [(name: String, type: String)] {
-        text.split(separator: ",").map { piece in
-            let parts = piece.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            return (parts.first ?? "", parts.count > 1 ? parts[1] : "string")
-        }
-    }
-
-    /// A column in the page that make:crud writes.
-    private struct CrudField {
-        enum Kind { case text, long, whole, number, flag, date }
-        let name: String
-        let kind: Kind
-        let needed: Bool
-        let length: String?
-
-        init(_ name: String, _ type: String, needed: Bool) {
-            self.name = name
-            self.needed = needed
-            let n = name.lowercased()
-            length = type.firstMatch(of: /char\((\d+)\)/).map { String($0.1) }
-            if type.contains("bool") || type.hasPrefix("tinyint(1)") || n.hasPrefix("is_") || n.hasPrefix("has_") { kind = .flag }
-            else if type.contains("int") { kind = .whole }
-            else if type.contains(/real|floa|doub|num|dec/) { kind = .number }
-            else if type == "date" || type == "date:nullable" || n.hasSuffix("_date") || n.hasSuffix("_on") { kind = .date }
-            else if length == nil, n.contains(/body|note|descr|content|text|comment|bio|address/) { kind = .long } else { kind = .text }
-        }
-
-        static func label(_ name: String) -> String {
-            let words = name.replacingOccurrences(of: "_", with: " ")
-            return words.prefix(1).uppercased() + words.dropFirst()
-        }
-        var label: String { Self.label(name) }
-        var rules: String {
-            let first = needed ? "required" : "nullable"
-            switch kind {
-            case .text: return "\(first)|max:\(length ?? "255")"
-            case .long: return "\(first)|max:\(length ?? "20000")"
-            case .whole: return first + "|integer"
-            case .number: return first + "|numeric"
-            case .flag: return first + "|boolean"
-            case .date: return first + "|date"
-            }
-        }
-        var input: String {
-            let value = "value={draft[\"\(name)\"] ?? \"\"} onInput={(e) => draft[\"\(name)\"] = e.target.value}\(needed ? " required" : "")"
-            switch kind {
-            case .flag: return "<label><input type=\"checkbox\" checked={draft[\"\(name)\"] == \"1\" || draft[\"\(name)\"] == \"true\"} onChange={(e) => draft[\"\(name)\"] = e.target.checked ? \"1\" : \"0\"} /> \(label)</label>"
-            case .long: return "<label>\(label) <textarea \(value)></textarea></label>"
-            case .whole: return "<label>\(label) <input type=\"number\" step=\"1\" \(value) /></label>"
-            case .number: return "<label>\(label) <input type=\"number\" step=\"any\" \(value) /></label>"
-            case .date: return "<label>\(label) <input type=\"date\" \(value) /></label>"
-            case .text: return "<label>\(label) <input \(value) /></label>"
-            }
-        }
-    }
+    static func crudFields(_ text: String) -> [(name: String, type: String)] { CrudPage.fields(text) }
 
     public static let dataTableSource = #"""
     import LynSwift
@@ -553,8 +368,4 @@ public enum UiKit {
         )
     }
     """#
-}
-
-extension String {
-    fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
 }

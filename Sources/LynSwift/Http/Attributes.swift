@@ -115,7 +115,7 @@ public struct HandlerAttributes: Sendable {
             list.append(authAbility.map { "@Auth(\"\($0)\")" } ?? "@Auth")
         }
         for p in permissions { list.append("@Permission(\"\(p.key)\")") }
-        for r in rateLimits { list.append("@RateLimit(max: \(r.max), decay: \(r.decaySeconds)s)") }
+        for r in rateLimits { list.append("@RateLimit(max: \(r.max), decaySeconds: \(r.decaySeconds)\(r.by == "ip" || r.by.isEmpty ? "" : ", by: \"\(r.by)\""))") }
         for m in middlewareNames { list.append("@Middleware(\"\(m)\")") }
         for m in middlewares { list.append("@Middleware(\"\(m.middlewareName)\")") }
         if let s = service { list.append("@Service(\"\(s)\")") }
