@@ -4,7 +4,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_RELEASE="$ROOT/.build/release/lyns"
 BIN_DEBUG="$ROOT/.build/debug/lyns"
 
-if [[ -x "$BIN_RELEASE" ]]; then
+# (the newer of the two: an old release build would hide what a newer debug build does)
+if [[ -x "$BIN_RELEASE" && ( ! -x "$BIN_DEBUG" || ! "$BIN_DEBUG" -nt "$BIN_RELEASE" ) ]]; then
   exec "$BIN_RELEASE" "$@"
 elif [[ -x "$BIN_DEBUG" ]]; then
   exec "$BIN_DEBUG" "$@"
