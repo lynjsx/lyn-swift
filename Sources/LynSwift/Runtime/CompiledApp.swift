@@ -8,7 +8,8 @@ public enum CompiledApp {
         permissions: [(key: String, kind: String, file: String, line: Int)] = [],
         register: (RouteTable) throws -> Void, bootstrap: (LynApp) throws -> Void = { _ in }
     ) -> Int32 {
-        let args = Array(arguments.dropFirst())
+        var args = Array(arguments.dropFirst())
+        if args.isEmpty, let page = RemoteDemo.pageToShow() { args = ["--render", page] }
         if args.first == RemoteDemo.jailFlag { return RemoteDemo.jail(Array(args.dropFirst())) }
         RemoteDemo.launcher.current = Bundle.main.executablePath
         do {

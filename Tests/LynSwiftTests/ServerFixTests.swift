@@ -352,7 +352,7 @@ final class ServerFixTests: ServerTestCase {
         let dir = try folder()
         let files = FileManager.default
         XCTAssertEqual(try lyns("make:model", "Post", dir, "-m").status, 0)
-        XCTAssertTrue(files.fileExists(atPath: dir + "/app/Models/Post.swift"))
+        XCTAssertTrue(files.fileExists(atPath: dir + "/app/models/Post.swift"))
         XCTAssertEqual(try files.contentsOfDirectory(atPath: dir + "/database/migrations").count, 1)
         XCTAssertEqual(try lyns("make:migration", "more", dir).status, 0)
         XCTAssertEqual(try files.contentsOfDirectory(atPath: dir + "/database/migrations").count, 2)

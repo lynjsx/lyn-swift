@@ -36,6 +36,9 @@ enum RemoteDemo {
     /// The program that puts limits on a demo before it starts, on Linux: this one, when it is `lyns` or an app that `lyns` made.
     static let launcher = Locked<String?>(nil)
     static let jailFlag = "--run-demo"
+    /// Swift reads a program's arguments from /proc on Linux, which a demo can't open: it has none, and this in its environment.
+    private static let pageKey = "LYN_DEMO_PAGE"
+    static func pageToShow() -> String? { ProcessInfo.processInfo.environment[pageKey] }
 
     /// The page, made again only when something of it changed.
     static func page(component: String, demo: String, title: String, project: LynProject, scratch: String? = nil, seconds: Double = 10) throws -> String {
@@ -98,16 +101,15 @@ enum RemoteDemo {
 
     /// Runs the demo's program in its folder, with nothing but that.
     static func run(_ folder: String, _ seconds: Double) throws -> String {
-        let limits = LimitedProcess(environment: ["TMPDIR": folder, "HOME": folder, "LYN_ENV": "development", "LANG": "C.UTF-8"], folder: folder, seconds: seconds, maxBytes: 5_000_000, maxMemory: maxMemory)
+        let limits = LimitedProcess(environment: [pageKey: "/", "TMPDIR": folder, "HOME": folder, "LYN_ENV": "development", "LANG": "C.UTF-8"], folder: folder, seconds: seconds, maxBytes: 5_000_000, maxMemory: maxMemory)
         let demo = (folder as NSString).appendingPathComponent("demo")
-        let arguments = ["--dir", folder, "--render", "/"]
         let r: LimitedProcess.Result
         do {
             #if canImport(Darwin)
-            r = try limits.run("/usr/bin/sandbox-exec", ["-p", macProfile(folder), demo] + arguments)
+            r = try limits.run("/usr/bin/sandbox-exec", ["-p", macProfile(folder), demo])
             #else
             guard let launcher = launcher.current else { throw LynFrameworkError("A demo runs only in an app that `lyns serve` started") }
-            r = try limits.run(launcher, [jailFlag, folder, demo] + arguments)
+            r = try limits.run(launcher, [jailFlag, folder, demo])
             #endif
         } catch let e as LimitedProcess.Stopped { throw LynFrameworkError("The demo was stopped: it \(e.localizedDescription)") }
         guard r.status == 0 else {
