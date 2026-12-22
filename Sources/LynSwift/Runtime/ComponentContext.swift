@@ -569,6 +569,7 @@ public enum ServerRegistry {
         }
 
         // 1. POST only -> 405
+        Profiler.route.current = Profiler.Route(kind: "rpc", handler: "RPC")
         guard request.method == "POST" else {
             return fail("Method not allowed", status: 405, extraHeaders: [("Allow", "POST")])
         }
@@ -639,6 +640,7 @@ public enum ServerRegistry {
             guard case .array(let items) = batchVal, !items.isEmpty, items.count <= maxBatch else {
                 return fail("Batch must contain 1..\(maxBatch) items", status: 400)
             }
+            Profiler.route.current = Profiler.Route(kind: "rpc", handler: items.compactMap { $0["fn"]?.stringValue }.map { "\($0.prefix(100))()" }.joined(separator: ", "))
             var results: [LynValue] = []
             for item in items {
                 guard case .object(let itemObj) = item, let fn = itemObj["fn"]?.stringValue else {
@@ -663,6 +665,7 @@ public enum ServerRegistry {
             return fail("Missing 'fn' in RPC payload", status: 400)
         }
         let rawArgs = envObj["args"] ?? .array([])
+        Profiler.route.current = Profiler.Route(kind: "rpc", handler: "\(fn.prefix(100))()")
         let outcome = invokeSingle(fn: fn, rawArgs: rawArgs, request: request, fromBrowser: !Mesh.isIsolatedService())
         if outcome.ok {
             return rpcResponse(.object([("ok", .bool(true)), ("result", outcome.result)]), status: 200)

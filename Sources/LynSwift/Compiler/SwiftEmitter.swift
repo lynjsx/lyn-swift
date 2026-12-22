@@ -383,7 +383,7 @@ enum Registration {
     }
 
     static func admin(_ f: FuncDecl, _ a: AdminSpec, _ d: Directives) -> String {
-        let spec = "AdminSpec(group: \(swiftLiteral(a.group)), type: AdminRendererType(rawValue: \(swiftLiteral(a.type.rawValue)))!, title: \(optional(a.title)), description: \(swiftLiteral(a.description)), icon: \(swiftLiteral(a.icon)), order: \(a.order), ability: \(optional(a.ability)), columns: [\(a.columns.map(swiftLiteral).joined(separator: ", "))], confirm: \(optional(a.confirm)), danger: \(a.danger), submitLabel: \(optional(a.submitLabel)), hidden: \(a.hidden))"
-        return "    Admin.registerCompiled(id: \(swiftLiteral(f.name)), spec: \(spec), params: \(params(f)), attributes: \(attributes(d.attributes)))\n"
+        let spec = "AdminSpec(group: \(swiftLiteral(a.group)), type: AdminRendererType(rawValue: \(swiftLiteral(a.type.rawValue)))!, title: \(optional(a.title)), description: \(swiftLiteral(a.description)), icon: \(swiftLiteral(a.icon)), order: \(a.order), groupOrder: \(a.groupOrder.map(String.init) ?? "nil"), ability: \(optional(a.ability)), columns: [\(a.columns.map(swiftLiteral).joined(separator: ", "))], confirm: \(optional(a.confirm)), danger: \(a.danger), autoLoad: \(a.autoLoad.map(String.init) ?? "nil"), submitLabel: \(optional(a.submitLabel)), hidden: \(a.hidden))"
+        return "    Admin.registerCompiled(id: \(swiftLiteral(f.name)), spec: \(spec), params: \(params(f)), attributes: \(attributes(d.attributes)), source: \(swiftLiteral("\(f.src.file):\(f.line)")))\n"
     }
 }

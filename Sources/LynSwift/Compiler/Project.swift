@@ -1,93 +1,5 @@
 import Foundation
 
-/// Configuration read from `lyn.json` in a Lyn-Swift project root.
-public struct LynProjectConfig: Sendable {
-    public let rootDir: String
-    public let sources: [String: String]     // folder -> Swift module/namespace
-    public let pagesDir: String?             // nil when `"pages": false`
-    public let cacheDir: String
-    public let publicDir: String
-    public let navigation: String            // "spa" | "mpa"
-    public let bootstrap: String?
-    /// What is wrong with lyn.json
-    let problem: CompileError?
-    /// The bootstrap file isn't there: only the compiler needs it
-    let missingBootstrap: CompileError?
-
-    public static func load(from rootDir: String) -> LynProjectConfig {
-        let absRoot = URL(fileURLWithPath: rootDir).standardizedFileURL.path
-        let jsonPath = (absRoot as NSString).appendingPathComponent("lyn.json")
-        var sources: [String: String] = ["ui": "App"]
-        var pagesDir: String? = "ui/pages"
-        var cacheDir = ".lyn-cache"
-        var publicDir = "public"
-        var navigation = "spa"
-        var bootstrap: String?
-
-        var problem: CompileError?, missingBootstrap: CompileError?
-        if let text = try? String(contentsOfFile: jsonPath, encoding: .utf8) {
-            /// The line of a byte, or of a key
-            func error(_ message: String, at offset: Int) -> CompileError {
-                let before = Array(text.utf8.prefix(offset))
-                return CompileError(message, file: jsonPath, line: before.filter { $0 == 10 }.count + 1, column: before.reversed().prefix { $0 != 10 }.count + 1)
-            }
-            func offset(of key: String) -> Int { text.range(of: "\"\(key)\"").map { text.utf8.distance(from: text.startIndex, to: $0.lowerBound) } ?? 0 }
-            func wrong(_ key: String, _ message: String) {
-                if problem == nil { problem = error(message, at: offset(of: key)) }
-            }
-            if let (message, offset) = LynValue.problem(inJSON: text) {
-                problem = error(message, at: offset)
-            } else if let obj = (try? LynValue.parseJSON(text))?.objectValue {
-                func string(_ key: String) -> String? {
-                    guard let v = obj[key] else { return nil }
-                    guard let s = v.stringValue, !s.isEmpty else { wrong(key, "\(key) is a text: \"\(key)\": \"…\""); return nil }
-                    return s
-                }
-                if let given = obj["sources"] {
-                    let folders = given.objectValue?.keys ?? []
-                    if folders.isEmpty { wrong("sources", "sources is an object with a folder for each key: \"sources\": { \"ui\": \"App\" }") } else {
-                        sources = Dictionary(uniqueKeysWithValues: folders.map { ($0, given.objectValue?[$0]?.stringValue ?? "App") })
-                    }
-                }
-                if case .bool(false)? = obj["pages"] { pagesDir = nil } else if let p = obj["pages"] {
-                    if let s = p.stringValue, !s.isEmpty { pagesDir = s } else { wrong("pages", "pages is a folder, or false: \"pages\": \"ui/pages\"") }
-                }
-                cacheDir = string("cache") ?? cacheDir
-                publicDir = string("public") ?? publicDir
-                navigation = string("navigation") ?? navigation
-                if !["spa", "mpa"].contains(navigation) { wrong("navigation", "navigation is \"spa\" or \"mpa\", not \"\(navigation)\"") }
-                bootstrap = string("bootstrap")
-                if let b = bootstrap, !FileManager.default.fileExists(atPath: (absRoot as NSString).appendingPathComponent(b)) { missingBootstrap = error("There is no \(b)", at: offset(of: "bootstrap")) }
-                for key in obj.keys where !["sources", "pages", "cache", "public", "navigation", "bootstrap", "$schema"].contains(key) {
-                    wrong(key, "lyn.json has no \"\(key)\". There is sources, pages, cache, public, navigation and bootstrap")
-                }
-            } else { problem = error("lyn.json is an object: { … }", at: 0) }
-        }
-
-        // Auto-detect ui/Pages vs ui/pages capitalization
-        if let p = pagesDir {
-            let fullP = (absRoot as NSString).appendingPathComponent(p)
-            if !FileManager.default.fileExists(atPath: fullP) {
-                let alt = p == "ui/pages" ? "ui/Pages" : "ui/pages"
-                if FileManager.default.fileExists(atPath: (absRoot as NSString).appendingPathComponent(alt)) {
-                    pagesDir = alt
-                }
-            }
-        }
-
-        return LynProjectConfig(
-            rootDir: absRoot,
-            sources: sources,
-            pagesDir: pagesDir,
-            cacheDir: (absRoot as NSString).appendingPathComponent(cacheDir),
-            publicDir: (absRoot as NSString).appendingPathComponent(publicDir),
-            navigation: navigation,
-            bootstrap: bootstrap.map { (absRoot as NSString).appendingPathComponent($0) },
-            problem: problem, missingBootstrap: missingBootstrap
-        )
-    }
-}
-
 /// Multi-file `.lyns` project compiler, incremental cache manager, route builder, and symbol resolver.
 public final class LynProject: @unchecked Sendable {
     private let settings: Locked<LynProjectConfig>
@@ -107,6 +19,8 @@ public final class LynProject: @unchecked Sendable {
     }
 
     private let state = Locked(State())
+    /// What source() read last
+    let scanned = Locked<(stamps: [String: String], source: ProjectSource)?>(nil)
 
     /// Whether the project's components and functions are in this program, compiled: then nothing is read from its files
     public internal(set) var isCompiled: Bool {
@@ -117,13 +31,27 @@ public final class LynProject: @unchecked Sendable {
     /// The permissions a compiled app's code names, for the admin console
     let namedPermissions = Locked<[(key: String, kind: String, file: String, line: Int)]>([])
 
-    public init(rootDir: String, routes: RouteTable = RouteTable()) {
+    /// Each thing that lyn.json's reader has to say, once for each program that runs.
+    private static let said = Locked<Set<String>>([])
+
+    /// Says what is wrong with lyn.json's keys and which old folders have new names, on the command line or in the web server's log.
+    func announce() {
+        let config = config
+        for line in config.notices.map({ "lyn.json: \($0)" }) + config.wrongKeys.map({ "\($0.errorDescription ?? $0.message). Its default is used" }) {
+            let isNew = Self.said.withLock { $0.insert(config.rootDir + line).inserted }
+            if isNew { Terminal.error("[lyns] \(line)\n") }
+        }
+    }
+
+    public convenience init(rootDir: String, routes: RouteTable = RouteTable()) { self.init(rootDir: rootDir, routes: routes, readsEnv: true) }
+
+    init(rootDir: String, routes: RouteTable = RouteTable(), readsEnv: Bool) {
         let config = LynProjectConfig.load(from: rootDir)
         self.settings = Locked(config)
         self.routes = routes
         // Load `.env` from project root if present
         let envPath = (config.rootDir as NSString).appendingPathComponent(".env")
-        if FileManager.default.fileExists(atPath: envPath) {
+        if readsEnv, FileManager.default.fileExists(atPath: envPath) {
             Env.load(envPath)
         }
     }
@@ -132,12 +60,15 @@ public final class LynProject: @unchecked Sendable {
     public var cacheDir: String { config.cacheDir }
     public var publicDir: String { config.publicDir }
 
+    /// A path of lyn.json as a whole path.
+    func path(_ given: String) -> String { LynProjectConfig.resolve(given, in: rootDir) }
+
     /// Finds every `.lyns` file under configured source folders.
     public func discoverSourceFiles() -> [String] {
         let fm = FileManager.default
         var found: [String] = []
         for folder in config.sources.keys.sorted() {
-            let base = (config.rootDir as NSString).appendingPathComponent(folder)
+            let base = path(folder)
             guard let en = fm.enumerator(atPath: base) else { continue }
             while let rel = en.nextObject() as? String {
                 if rel.hasPrefix(".") || rel.contains("/.") { continue }
@@ -146,14 +77,14 @@ public final class LynProject: @unchecked Sendable {
                 }
             }
         }
-        return found.sorted()
+        return Array(Set(found)).sorted() // (one source folder can be inside another)
     }
 
     /// The project's own Swift: in its source folders, in `app/`, and the bootstrap file.
     func swiftFiles() -> [String] {
         var out: Set<String> = []
         for folder in config.sources.keys + ["app"] {
-            let base = (rootDir as NSString).appendingPathComponent(folder)
+            let base = path(folder)
             guard let en = FileManager.default.enumerator(atPath: base) else { continue }
             while let rel = en.nextObject() as? String {
                 if rel.hasSuffix(".swift") && !rel.hasPrefix(".") && !rel.contains("/.") { out.insert((base as NSString).appendingPathComponent(rel)) }
@@ -192,21 +123,12 @@ public final class LynProject: @unchecked Sendable {
     }
 
     /// Compiles every `.lyns` file and returns any `CompileError` diagnostics (used by `lyns check` and Studio).
-    public func check() -> [CompileError] {
-        var (symbols, errors) = declarations()
-        if !errors.isEmpty { return errors }
-        symbols.complete = true
-        var files: [CompiledFile] = []
-        for path in discoverSourceFiles() {
-            do {
-                files.append(try compile(path, symbols))
-            } catch let err as CompileError {
-                errors.append(err)
-            } catch {
-                errors.append(CompileError(error.localizedDescription, file: path, line: 1, column: 1))
-            }
-        }
-        return errors + checkTogether(files)
+    public func check() -> [CompileError] { config.wrongKeys + codeProblems() }
+
+    /// What keeps the app from being built. (A wrong key of lyn.json has a default.)
+    func codeProblems() -> [CompileError] {
+        let all = compileAll()
+        return all.declared.isEmpty ? all.problems : all.declared
     }
 
     func compile(_ path: String, _ symbols: Symbols) throws -> CompiledFile {
@@ -214,7 +136,7 @@ public final class LynProject: @unchecked Sendable {
     }
 
     /// What only shows with every file compiled.
-    private func checkTogether(_ files: [CompiledFile]) -> [CompileError] {
+    func checkTogether(_ files: [CompiledFile]) -> [CompileError] {
         let components = Dictionary(files.flatMap(\.components).map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
         var errors: [CompileError] = []
         for f in files.flatMap(\.components) {
@@ -252,36 +174,12 @@ public final class LynProject: @unchecked Sendable {
         var used: Set<String>?
         for f in files.flatMap(\.serverFunctions) where f.route == nil && f.adminSpec == nil && f.attributes.service == nil && !called.contains(f.name) && !f.name.hasPrefix("admin_") {
             guard let d = at(f, ["Auth", "Permission", "RateLimit", "Middleware"]) else { continue }
-            if used == nil { used = Set(files.flatMap { Self.calls($0.source) }) }
+            if used == nil { used = Set(files.flatMap { Self.names(in: $0.source) }) }
             if used!.contains(f.name) {
                 errors.append(f.decl.src.error("@\(d.name) guards calls from the browser, and no event handler or live() calls \(f.name)(): the server's own code does, which no guard stops. Guard the page or the endpoint that shows it, or ask in the function (Auth.user(), isAllowed(...))", d.offset))
             }
         }
         return errors
-    }
-
-    /// The functions a file's code calls.
-    private static func calls(_ src: Src) -> Set<String> {
-        var out: Set<String> = []
-        func look(_ r: Range<Int>) {
-            guard let toks = try? Lexer.tokens(src, r) else { return }
-            for (i, t) in toks.enumerated() {
-                if t.kind == .ident, i + 1 < toks.count, toks[i + 1].text == "(", !(i > 0 && toks[i - 1].text == "func") { out.insert(t.text) }
-                if let j = t.jsx { inside(j) }
-            }
-        }
-        func inside(_ j: JsxElement) {
-            for a in j.attributes { if case .expr(let code) = a.kind { look(a.valueOffset..<(a.valueOffset + Array(code).count)) } }
-            for k in j.children {
-                switch k {
-                case .element(let x): inside(x)
-                case .expr(let code, let o): look((o + 1)..<(o + 1 + Array(code).count))
-                case .text: break
-                }
-            }
-        }
-        look(0..<src.chars.count)
-        return out
     }
 
     /// Compiles the project when a `.lyns` file changed (files use each other's declarations, so all of them), writes
@@ -387,7 +285,7 @@ public final class LynProject: @unchecked Sendable {
     /// The project's pages, with their layouts, outermost first.
     func routePlan(_ files: [CompiledFile]? = nil) -> (rootLayout: String?, notFound: String?, pages: [PlannedPage]) {
         let compiledFiles = files?.sorted { $0.filePath < $1.filePath } ?? self.compiledFiles
-        let pagesAbs: String? = config.pagesDir.map { (config.rootDir as NSString).appendingPathComponent($0) }
+        let pagesAbs = config.pagesDir.map(path)
         func base(_ f: CompiledFile) -> String { ((f.filePath as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased() }
         func inPages(_ f: CompiledFile) -> Bool { pagesAbs.map { f.filePath.hasPrefix($0 + "/") } ?? false }
         var layoutByDir: [String: String] = [:]
@@ -487,11 +385,9 @@ public final class LynProject: @unchecked Sendable {
     }
 
     func moduleName(for absPath: String) -> String {
-        for (folder, mod) in config.sources {
-            let base = (config.rootDir as NSString).appendingPathComponent(folder)
-            if absPath.hasPrefix(base) { return mod }
-        }
-        return "App"
+        // (the longest: one source folder can be inside another)
+        let folder = config.sources.keys.filter { absPath.hasPrefix(path($0) + "/") }.max { path($0).count < path($1).count }
+        return folder.flatMap { config.sources[$0] } ?? "App"
     }
 
     public func relativePath(_ absPath: String) -> String {

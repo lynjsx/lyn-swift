@@ -6,7 +6,8 @@ import PackageDescription
 let systemLibraries: [Target] = [
     .systemLibrary(name: "CLynOpenSSL", providers: [.apt(["libssl-dev"]), .yum(["openssl-devel"])]),
     .systemLibrary(name: "CLynSQLite", providers: [.apt(["libsqlite3-dev"]), .yum(["sqlite-devel"])]),
-    .systemLibrary(name: "CLynStdio")
+    .systemLibrary(name: "CLynStdio"),
+    .systemLibrary(name: "CLynJail")
 ]
 #else
 let systemLibraries: [Target] = []

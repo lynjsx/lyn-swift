@@ -7,12 +7,21 @@ public final class AppBuilder {
     public let release: Bool
     /// Where `swift build` keeps what it made: apps that share one compile the framework once (the tests do)
     private let scratch: String?
+    /// The package's and the program's name. Two in one scratch folder need names of their own
+    private let product: String
+    private let runner: ([String]) throws -> (Int32, String)
     private let fm = FileManager.default
 
-    public init(project: LynProject, release: Bool = false, scratch: String? = nil) {
+    public convenience init(project: LynProject, release: Bool = false, scratch: String? = nil) {
+        self.init(project: project, release: release, scratch: scratch, product: "App", runner: Self.run)
+    }
+
+    init(project: LynProject, release: Bool = false, scratch: String?, product: String, runner: @escaping ([String]) throws -> (Int32, String)) {
         self.project = project
         self.release = release
         self.scratch = scratch
+        self.product = product
+        self.runner = runner
     }
 
     public struct Failure: Error, LocalizedError {
@@ -44,8 +53,14 @@ public final class AppBuilder {
         guard let root = Self.frameworkRoot() else {
             throw LynFrameworkError("The app is compiled with Lyn-Swift, and its package isn't where this `lyns` is. Set LYN_SWIFT_ROOT to a checkout of lyn-swift")
         }
+        // (`lyns serve` and `lyns build` can run at the same time)
+        try project.whileChanging { try write(root) }
+    }
+
+    private func write(_ root: String) throws {
         project.reloadConfig()
-        let errors = project.check()
+        project.announce()
+        let errors = project.codeProblems()
         if !errors.isEmpty { throw Failure(errors: errors, output: "") }
         try project.refresh(force: true)
 
@@ -77,12 +92,13 @@ public final class AppBuilder {
         import PackageDescription
 
         let package = Package(
-            name: "App",
+            name: "\(product)",
             platforms: [.macOS(.v14)],
             dependencies: [.package(name: "lyn-swift", path: \(swiftLiteral(root)))],
             targets: [
                 .executableTarget(
-                    name: "App",
+                    name: "\(product)",
+                    path: "Sources/App",
                     dependencies: [.product(name: "LynSwift", package: "lyn-swift")],
                     swiftSettings: [.unsafeFlags(["-suppress-warnings"])]
                 )
@@ -158,11 +174,11 @@ public final class AppBuilder {
             how.append("--static-swift-stdlib") // (macOS has Swift's libraries, a Linux server doesn't)
             #endif
         }
-        let (status, output) = try Self.run(["swift", "build"] + how + ["--product", "App"])
+        let (status, output) = try runner(["swift", "build"] + how + ["--product", product])
         if status != 0 { throw Failure(errors: Self.errors(output), output: "swift build failed:\n" + output.split(separator: "\n").suffix(40).joined(separator: "\n")) }
-        let (_, bin) = try Self.run(["swift", "build"] + how + ["--show-bin-path"])
+        let (_, bin) = try runner(["swift", "build"] + how + ["--show-bin-path"])
         let path = (bin.split(separator: "\n").last.map(String.init) ?? "")
-        return (path as NSString).appendingPathComponent("App")
+        return (path as NSString).appendingPathComponent(product)
     }
 
     /// swiftc's errors, which point at the project's files. (Their columns are those of the generated Swift: left out.)

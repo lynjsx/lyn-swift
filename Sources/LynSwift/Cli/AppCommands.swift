@@ -12,8 +12,7 @@ enum AppCommands {
             names.removeFirst()
         }
         let dir = CliApplication.flagValue("--dir", in: args) ?? names.first ?? FileManager.default.currentDirectoryPath
-        let project = LynProject(rootDir: dir)
-        guard FileManager.default.fileExists(atPath: project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
+        let project = try CliApplication.opened(dir)
         for (i, a) in args.enumerated() where a.hasPrefix("--") && !a.hasPrefix("--dir") {
             rest.append(a)
             if ["--queue", "--max-jobs"].contains(a), i + 1 < args.count { rest.append(args[i + 1]) }
@@ -86,13 +85,13 @@ enum AppCommands {
         return results.contains { $0.status == "failed" } ? 1 : 0
     }
 
-    /// The migrations need no code of the app, only its database (DB_DSN).
+    /// The migrations need no code of the app, only its database (lyn.json's, or DB_DSN).
     static func migrate(_ command: String, _ args: [String]) throws -> Int32 {
         let dir = CliApplication.targetDir(from: args)
-        let project = LynProject(rootDir: dir)
+        let project = try CliApplication.opened(dir)
         guard FileManager.default.changeCurrentDirectoryPath(project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
-        if !Db.isConnected() { _ = try Db.connect(Env.get("DB_DSN") ?? "sqlite:database/app.sqlite") }
-        let folder = CliApplication.flagValue("--path", in: args) ?? "database/migrations"
+        if !Db.isConnected() { Db.register(dsn: project.config.dsn) }
+        let folder = CliApplication.flagValue("--path", in: args) ?? project.config.migrationsDir
         switch command {
         case "migrate":
             let ran = try Migrator.migrate(directory: folder)

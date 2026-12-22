@@ -5,6 +5,14 @@ public enum RouteSegment: Sendable, Equatable {
     case literal(String)
     case param(name: String, type: RpcParamType)
     case catchAll(name: String)
+
+    /// The parameter's name, of one that has any.
+    var name: String? {
+        switch self {
+        case .literal: return nil
+        case .param(let name, _), .catchAll(let name): return name
+        }
+    }
 }
 
 public struct PageRoute: Sendable {
@@ -133,9 +141,10 @@ public final class RouteTable: @unchecked Sendable {
         rootLayoutComponent = nil
     }
 
-    /// Canonicalizes paths for H-09 (collapses `//`, strips trailing `/` except root, encodes `\` as `%5C`).
+    /// Canonicalizes paths for H-09 (collapses `//`, strips trailing `/` except root, encodes `\` as `%5C`). Control
+    /// characters are encoded too: browsers leave out tabs and line breaks, so `/<tab>/evil.example` would be another site.
     public static func canonicalPath(_ path: String) -> String {
-        var p = path.replacingOccurrences(of: "\\", with: "%5C")
+        var p = path.unicodeScalars.map { $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F ? String(format: "%%%02X", $0.value) : String($0) }.joined()
         while p.contains("//") {
             p = p.replacingOccurrences(of: "//", with: "/")
         }
@@ -272,7 +281,8 @@ public final class RouteTable: @unchecked Sendable {
                 continue
             }
 
-            if Admin.refuses(ep.name, ep.attributes) {
+            Profiler.route.current = Profiler.Route(kind: "endpoint", pattern: "\(ep.method) \(ep.path)", handler: ep.name, params: pathParams)
+            if Admin.refuses(ep.name, ep.attributes, request) {
                 return Response.json(["error": .string("This is for the admin console. To open its URL to others, give it a guard of its own (@Auth, @Permission)")], status: 403)
             }
 
@@ -358,6 +368,7 @@ public final class RouteTable: @unchecked Sendable {
             if request.method != "GET" && request.method != "HEAD" {
                 return Response.text("Method Not Allowed", status: 405, headers: [("Allow", "GET, HEAD")])
             }
+            Profiler.route.current = Profiler.Route(kind: "page", pattern: page.path, handler: page.componentName, params: pathParams)
             var reqWithParams = request
             for (k, v) in pathParams { reqWithParams.routeParams[k] = v.coercedString }
 

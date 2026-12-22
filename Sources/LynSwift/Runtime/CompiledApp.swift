@@ -9,31 +9,29 @@ public enum CompiledApp {
         register: (RouteTable) throws -> Void, bootstrap: (LynApp) throws -> Void = { _ in }
     ) -> Int32 {
         let args = Array(arguments.dropFirst())
+        if args.first == RemoteDemo.jailFlag { return RemoteDemo.jail(Array(args.dropFirst())) }
+        RemoteDemo.launcher.current = Bundle.main.executablePath
         do {
             let root = dir ?? CliApplication.flagValue("--dir", in: args) ?? FileManager.default.currentDirectoryPath
             guard FileManager.default.changeCurrentDirectoryPath(root) else { throw LynFrameworkError("No such folder: \(root)") }
             let project = LynProject(rootDir: root)
+            if !args.contains("--supervised") { project.announce() } // (`lyns serve` did)
             if let p = project.config.problem { throw p }
             project.isCompiled = true
             project.namedPermissions.current = permissions
             if !permissions.isEmpty { _ = Permissions.discoverInProject(project) }
             if let service = CliApplication.flagValue("--service", in: args) { Env.set("LYN_SERVICE", service) }
-            if !Db.isConnected() {
-                let dsn = Env.get("DB_DSN") ?? "sqlite:database/app.sqlite"
-                if dsn.hasPrefix("sqlite:") {
-                    let folder = (String(dsn.dropFirst(7)) as NSString).deletingLastPathComponent
-                    if !folder.isEmpty { try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
-                }
-                _ = try Db.connect(dsn)
-            }
+            // Opened by the first query; the bootstrap can connect another one
+            if !Db.isConnected() { Db.register(dsn: project.config.dsn) }
             let command = args.first ?? ""
             if args.contains("--supervised") { exitWithParent() }
             if command.hasPrefix("migrate") { return try AppCommands.migrate(command, Array(args.dropFirst())) }
             let app = LynApp(project: project)
             try register(app.routes)
             try bootstrap(app)
+            if let path = CliApplication.flagValue("--render", in: args) { return show(app, path) }
             // In the database, so that a restart (each change, under lyns serve) doesn't sign everyone out
-            if Env.get("LYN_SERVICE") == nil { try Session.useDefault { try DatabaseSessions() } }
+            if Env.get("LYN_SERVICE") == nil { Session.useDefault(DatabaseSessions(whenUsed: "default")) }
             // `app queue:work`: the jobs and the tasks that the bootstrap set up
             if command.hasPrefix("queue:") || command.hasPrefix("schedule:") { return try AppCommands.run(command, Array(args.dropFirst())) }
 
@@ -43,21 +41,32 @@ public enum CompiledApp {
                 if !args.contains("--no-hot") { try app.hot() }
                 try app.enableStudio()
             }
-            if args.contains("--admin") && app.adminPanel == nil { try app.enableAdmin(AdminPanelConfig(requireLogin: production)) }
+            if args.contains("--admin") && app.adminPanel == nil { try app.enableAdmin() }
 
             let host = CliApplication.flagValue("--host", in: args) ?? "127.0.0.1"
-            let portText = CliApplication.flagValue("--port", in: args) ?? "8080"
+            let portText = CliApplication.flagValue("--port", in: args) ?? "\(project.config.port)"
             guard let port = UInt16(portText) else { throw LynFrameworkError("Not a port: \(portText)") }
             Terminal.showLinesAtOnce()
             print("Lyn-Swift serving \(root) at http://\(host):\(port)\(production ? " (production)" : "")")
             if app.studio != nil { print("  Studio: http://\(host):\(port)\(Studio.prefix)") }
-            if app.adminPanel != nil { print("  Admin:  http://\(host):\(port)\(AdminPanel.defaultPrefix)") }
+            if app.adminPanel != nil { print("  Admin:  http://\(host):\(port)\(app.adminPanel!.prefix)") }
             try app.serve(host: host, port: port, blocking: true)
             return 0
         } catch {
             Terminal.error("Error: \(error.localizedDescription)\n")
             return 1
         }
+    }
+
+    /// `app --render /about`: prints a page.
+    private static func show(_ app: LynApp, _ path: String) -> Int32 {
+        let page = app.handle(Request(uri: path, headers: ["host": "localhost"]))
+        guard page.status == 200 else {
+            Terminal.error("\(path) answers \(page.status)\n") // (the error itself is printed before)
+            return 1
+        }
+        FileHandle.standardOutput.write(page.body)
+        return 0
     }
 
     /// `lyns serve` holds the other end of stdin: when it ends, so does the app.

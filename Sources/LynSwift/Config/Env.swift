@@ -35,7 +35,7 @@ public enum Env {
 
     /// Parses `.env` content into key-value pairs.
     public static func parse(_ rawContent: String) -> [String: String] {
-        var content = rawContent
+        var content = rawContent.replacingOccurrences(of: "\r\n", with: "\n")
         if content.hasPrefix("\u{FEFF}") {
             content.removeFirst()
         }
