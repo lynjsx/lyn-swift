@@ -67,7 +67,7 @@ final class DocsTests: XCTestCase {
         // Where swift build put the framework's module, next to these tests
         #if os(Linux)
         let products = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
-        let systemModules = ["CLynOpenSSL", "CLynSQLite", "CLynStdio"].flatMap { ["-Xcc", "-fmodule-map-file=\(Self.repo)/Sources/\($0)/module.modulemap"] }
+        let systemModules = ["CLynOpenSSL", "CLynSQLite", "CLynStdio", "CLynJail"].flatMap { ["-Xcc", "-fmodule-map-file=\(Self.repo)/Sources/\($0)/module.modulemap"] }
         #else
         let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().path
         let systemModules: [String] = []

@@ -123,6 +123,10 @@ public enum FileCompiler {
 
     /// symbols: what the project's other files declare.
     static func compile(source: String, filePath: String, moduleName: String, symbols outer: Symbols) throws -> CompiledFile {
+        try DeepWork.run { try compiled(source, filePath, moduleName, outer) }
+    }
+
+    private static func compiled(_ source: String, _ filePath: String, _ moduleName: String, _ outer: Symbols) throws -> CompiledFile {
         let src = Src(source, file: filePath)
         let scan = try FileScan(src)
         var symbols = Symbols()

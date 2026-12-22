@@ -47,7 +47,8 @@ async function view(page, main, tab, sub, says = '') {
   const text = page.text(main);
   assert.ok(text.length > 20, `${name} is empty: ${text}`);
   assert.ok(!page.find(`${main} [role="alert"]`) || tab === 'graph', `${name} shows an error: ${text.slice(0, 300)}`);
-  const odd = text.match(/.{0,80}(\{\{|undefined|\[object Object\]|NaN).{0,40}/);
+  // (the guides show code, where `{{` is right)
+  const odd = tab !== 'docs' && text.match(/.{0,80}(\{\{|undefined|\[object Object\]|NaN).{0,40}/);
   assert.ok(!odd, `${name}: ${odd?.[0]}`);
   // What is in the database and the code is text here, never markup
   assert.ok(!page.find(`${main} script`), `${name} took a text for markup`);

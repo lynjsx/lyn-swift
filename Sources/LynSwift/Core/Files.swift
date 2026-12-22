@@ -54,3 +54,25 @@ enum Files {
         return String(cString: found)
     }
 }
+
+/// Work that calls itself for each level of what it reads, as the compiler does.
+enum DeepWork {
+    private final class Result<T>: @unchecked Sendable { var value: Swift.Result<T, Error>? }
+    private static let size = 64 << 20
+
+    /// Runs `body` with room for its calls. A request's thread has half a megabyte, which the compiler can use up on an
+    /// ordinary page; and that ends the app.
+    static func run<T>(_ body: @escaping () throws -> T) throws -> T {
+        if Thread.current.stackSize >= size { return try body() }
+        nonisolated(unsafe) let work = body
+        let result = Result<T>(), done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            result.value = Swift.Result { try work() }
+            done.signal()
+        }
+        thread.stackSize = size
+        thread.start()
+        done.wait()
+        return try result.value!.get()
+    }
+}

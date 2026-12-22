@@ -138,7 +138,7 @@ enum SharedPages {
         ]) { a, _ in a })
     }
 
-    private static func file(_ name: String) -> String { LynResources.text("ui/\(name)") ?? "" }
+    static func file(_ name: String) -> String { LynResources.text("ui/\(name)") ?? "" }
 
     /// Fills the placeholders in one pass: a value that has another placeholder's name in it stays as it is.
     static func fill(_ page: String, _ values: [String: String]) -> String {
