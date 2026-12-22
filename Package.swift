@@ -40,7 +40,8 @@ let package = Package(
         ),
         .testTarget(
             name: "LynSwiftTests",
-            dependencies: ["LynSwift"]
+            dependencies: ["LynSwift"],
+            exclude: ["Fixtures"]
         )
     ]
 )

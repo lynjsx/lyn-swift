@@ -105,7 +105,7 @@ enum Scaffold {
                 @Route("POST", "/api/items")
                 func createItem(name: String, qty: Int = 1) throws -> Response {
                     let clean = try validate(["name": .string(name)], ["name": "required|max:80"])
-                    let id = try db("items").insertGetId(["name": clean["name"] ?? .null, "qty": .int(Int64(qty))])
+                    let id = try db("items").insert(["name": clean["name"] ?? .null, "qty": .int(Int64(qty))])
                     return Response.json(["id": .int(Int64(id))], status: 201)
                 }
 

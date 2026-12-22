@@ -64,11 +64,11 @@ struct JsonBody {
         return Int(max(Int64(range.lowerBound), min(Int64(range.upperBound), number)))
     }
 
-    /// True only for true (also 1 and "1"): a field that switches something on must not do so by its type.
+    /// On only for JSON's true: a field that switches something on must not do so by accident.
     func flag(_ key: String) throws -> Bool {
         switch self[key] {
-        case .bool(true), .int(1), .string("1"): return true
-        case .null, .bool(false), .int(0), .string("0"), .string(""): return false
+        case .bool(let on): return on
+        case .null: return false
         default: throw RpcError("\"\(key)\" must be true or false", status: 422)
         }
     }

@@ -38,6 +38,8 @@ public final class Profiler: @unchecked Sendable {
 
     /// What answers the request on this thread
     static let route = PerRequest<Route?>(nil)
+    /// What went wrong in it, where the answer only says "Internal Server Error"
+    static let failure = PerRequest<String?>(nil)
 
     public func record(request: Request, response: Response, durationMs: Double, route: Route? = nil, queries: [SqlQueryLog] = [], error: String? = nil) {
         var redactor = Redactor()

@@ -107,7 +107,7 @@ extension AdminPanel {
         } else if Self.isEnvironmentPassword(name, password) {
             let who = Self.environmentUser
             (user, mark) = (["id": "env-admin", "name": .string(who), "email": .string(who), "role": "admin"], Self.environmentMark(salt: LynCrypto.randomHex(8)))
-        } else if config.authenticate == nil, let row = Auth.verified(identifier: name, password: password) {
+        } else if config.authenticate == nil, let row = Self.account(name, password) {
             if ability == nil && !isAdministrator(row) {
                 return error("This account isn't an administrator's (a role of \(Self.adminRoles.joined(separator: ", "))). To let others in, pass ability: to AdminPanelConfig.", 403)
             }
@@ -120,6 +120,12 @@ extension AdminPanel {
         RateLimiter.clear(key: bucket)
         _ = RateLimiter.attempt(key: known, maxAttempts: .max, decaySeconds: 30 * 86_400)
         return signedIn(user, mark: mark, request)
+    }
+
+    /// Addresses are kept in small letters most of the time, and typed as they come.
+    private static func account(_ name: String, _ password: String) -> [String: LynValue]? {
+        let small = name.lowercased()
+        return Auth.verified(identifier: small, password: password) ?? (small == name ? nil : Auth.verified(identifier: name, password: password))
     }
 
     private static func isEnvironmentPassword(_ name: String, _ password: String) -> Bool {

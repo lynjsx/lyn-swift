@@ -15,6 +15,10 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#ifndef O_PATH // (glibc shows it to GNU programs only; the number is the same on both processors)
+#define O_PATH 010000000
+#endif
+
 #if defined(__x86_64__)
 #define LYN_JAIL_ARCH AUDIT_ARCH_X86_64
 #elif defined(__aarch64__)

@@ -281,7 +281,7 @@ public final class RouteTable: @unchecked Sendable {
                 continue
             }
 
-            Profiler.route.current = Profiler.Route(kind: "endpoint", pattern: "\(ep.method) \(ep.path)", handler: ep.name, params: pathParams)
+            Profiler.route.current = Profiler.Route(kind: "endpoint", pattern: ep.path, handler: ep.name, params: pathParams)
             if Admin.refuses(ep.name, ep.attributes, request) {
                 return Response.json(["error": .string("This is for the admin console. To open its URL to others, give it a guard of its own (@Auth, @Permission)")], status: 403)
             }

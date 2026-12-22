@@ -577,7 +577,7 @@ public enum ServerRegistry {
         }
 
         // 1. POST only -> 405
-        Profiler.route.current = Profiler.Route(kind: "rpc", handler: "RPC")
+        Profiler.route.current = Profiler.Route(kind: "rpc", handler: "rpc")
         guard request.method == "POST" else {
             return fail("Method not allowed", status: 405, extraHeaders: [("Allow", "POST")])
         }
@@ -648,7 +648,7 @@ public enum ServerRegistry {
             guard case .array(let items) = batchVal, !items.isEmpty, items.count <= maxBatch else {
                 return fail("Batch must contain 1..\(maxBatch) items", status: 400)
             }
-            Profiler.route.current = Profiler.Route(kind: "rpc", handler: items.compactMap { $0["fn"]?.stringValue }.map { "\($0.prefix(100))()" }.joined(separator: ", "))
+            Profiler.route.current = Profiler.Route(kind: "rpc", handler: "batch")
             var results: [LynValue] = []
             for item in items {
                 guard case .object(let itemObj) = item, let fn = itemObj["fn"]?.stringValue else {
@@ -673,7 +673,7 @@ public enum ServerRegistry {
             return fail("Missing 'fn' in RPC payload", status: 400)
         }
         let rawArgs = envObj["args"] ?? .array([])
-        Profiler.route.current = Profiler.Route(kind: "rpc", handler: "\(fn.prefix(100))()")
+        Profiler.route.current = Profiler.Route(kind: "rpc", handler: String(fn.prefix(100)))
         let outcome = invokeSingle(fn: fn, rawArgs: rawArgs, request: request, fromBrowser: !Mesh.isIsolatedService())
         if outcome.ok {
             return rpcResponse(.object([("ok", .bool(true)), ("result", outcome.result)]), status: 200)
@@ -767,6 +767,7 @@ public enum ServerRegistry {
             if let mapped = store.withLock({ $0.exceptionMapper?(error) }) {
                 return InvocationResult(ok: false, status: mapped.status, result: .null, error: mapped.message, data: mapped.data)
             }
+            Profiler.failure.current = error.localizedDescription
             if let report = store.withLock({ $0.errorReporter }) { report(error, entry.name) } else { ErrorLog.report(error, at: "\(entry.name)()") }
             let msg = isDebug() ? "\(entry.name)(): \(error.localizedDescription)" : "Server function \(entry.name)() failed"
             return InvocationResult(ok: false, status: 500, result: .null, error: msg, data: nil)

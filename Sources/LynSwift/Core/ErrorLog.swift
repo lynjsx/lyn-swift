@@ -8,6 +8,7 @@ public enum ErrorLog {
     public static func use(_ report: (@Sendable (_ error: any Error, _ place: String) -> Void)?) { reporter.current = report }
 
     static func report(_ error: any Error, at place: String) {
+        if Profiler.failure.current == nil { Profiler.failure.current = error.localizedDescription }
         if let r = reporter.current { return r(error, place) }
         let text = (error as? any LocalizedError)?.errorDescription ?? "\(error)"
         Terminal.error("[error] \(place): \(text)\n")

@@ -137,7 +137,7 @@ public final class LynApp: @unchecked Sendable {
         defer { Db.setQueryListener(nil) }
 
         Profiler.route.current = nil
-        var errMsg: String?
+        Profiler.failure.current = nil
 
         var response: Response
         do {
@@ -145,7 +145,7 @@ public final class LynApp: @unchecked Sendable {
                 try self.dispatchCore(req)
             }
         } catch {
-            errMsg = error.localizedDescription
+            Profiler.failure.current = error.localizedDescription
             if !(error is CompileError) { ErrorLog.report(error, at: "\(request.method) \(request.path)") } // (lyns serve printed those)
             if hmr != nil && !Env.isProduction() {
                 response = ErrorPage.render(error: error, project: project, request: request, queries: capturedQueries.current)
@@ -175,7 +175,7 @@ public final class LynApp: @unchecked Sendable {
                 durationMs: ms,
                 route: Profiler.route.current,
                 queries: capturedQueries.current,
-                error: errMsg
+                error: Profiler.failure.current
             )
         }
         return response
