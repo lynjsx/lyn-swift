@@ -311,13 +311,12 @@ public enum CliApplication {
         guard let rawName = positionals(args).first else { Terminal.error("Usage: lyns make:migration <name> [dir]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let migDir = try flagValue("--dir", in: args) ?? opened(dir).config.migrationsDir
-        try FileManager.default.createDirectory(atPath: migDir, withIntermediateDirectories: true)
         let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy_MM_dd_HHmmss"
         let slug = rawName.lowercased().replacingOccurrences(of: "[^a-z0-9_]", with: "_", options: .regularExpression)
         let dest = (migDir as NSString).appendingPathComponent("\(fmt.string(from: Date()))_\(slug).sql")
-        try "-- up\n\n-- down\n".write(toFile: dest, atomically: true, encoding: .utf8)
-        print("Created migration \(dest)")
+        try create(dest, "-- up\n\n-- down\n", args)
         return 0
     }
 

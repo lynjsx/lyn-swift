@@ -88,6 +88,8 @@ public struct UserGroupRecord: Sendable, Equatable {
 /// - Effective Access Inspector (`inspectUser`)
 /// - SSR stripping & `<meta name="lyn-permissions">` hydration parity
 public enum Permissions {
+    static let tables: Set<String> = ["lyn_permission_objects", "lyn_roles", "lyn_role_permissions", "lyn_user_groups", "lyn_user_group_members", "lyn_group_roles", "lyn_user_roles"]
+
     private struct MemoryStore {
         var active: Bool = false
         var tablesEnsured: Bool = false

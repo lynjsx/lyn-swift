@@ -537,7 +537,7 @@ final class StudioContractTests: ServerTestCase {
         XCTAssertEqual(try f.refused("db/rows?table=nope"), "404 Unknown table")
         XCTAssertEqual(try f.refused("ui/remote/preview"), "400 File parameter is required")
         XCTAssertEqual(try Db.table("users").count(), 3)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.dir + "/ui/components"), ["shop.lyns"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.dir + "/ui/components").sorted(), ["rights.lyns", "shop.lyns"])
         XCTAssertEqual(try f.studio("impersonation")["currentUser"], .null)
     }
 

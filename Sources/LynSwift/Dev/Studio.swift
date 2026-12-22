@@ -460,7 +460,7 @@ public final class Studio: @unchecked Sendable {
 
     private func catalog() throws -> LynValue {
         let project = try theProject()
-        let tables = Db.isConnected() ? (try? Db.connection().tables().filter { !$0.hasPrefix("_lyn_") }) ?? [] : []
+        let tables = Db.isConnected() ? (try? Db.connection().tables().filter { !CrudPage.isFrameworks($0) }) ?? [] : []
         return .object(target(project) + [
             ("catalog", .array(UiKit.catalog().map { ["name": .string($0.name), "version": .string($0.version), "category": .string($0.category), "description": .string($0.description), "tags": Self.strings($0.tags), "installed": has(project, $0.name)] })),
             ("tables", Self.strings(tables)), ("files", Self.strings(project.discoverSourceFiles().map(project.relativePath).sorted()))

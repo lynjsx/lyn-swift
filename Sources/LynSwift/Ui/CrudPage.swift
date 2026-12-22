@@ -42,7 +42,7 @@ struct CrudPage {
         if there != nil && id == nil { throw LynFrameworkError("The table '\(table)' has no column 'id', which the page finds its rows by") }
         if fields.isEmpty {
             guard there != nil else {
-                throw LynFrameworkError("There is no table '\(table)' to read the columns of\(tables.isEmpty ? "" : " (there is \(tables.filter { !$0.hasPrefix("_lyn_") }.joined(separator: ", ")))"). Run the migration that makes it first, or name the fields")
+                throw LynFrameworkError("There is no table '\(table)' to read the columns of\(tables.isEmpty ? "" : " (there is \(tables.filter { !Self.isFrameworks($0) }.joined(separator: ", ")))"). Run the migration that makes it first, or name the fields")
             }
             for c in columns where c.name != "id" {
                 let type = c.type.lowercased(), needed = !c.nullable && c.fallback.isNull
@@ -235,6 +235,9 @@ struct CrudPage {
 
         """
     }
+
+    /// The framework's own tables, which nobody makes a page for.
+    static func isFrameworks(_ table: String) -> Bool { table.hasPrefix("_lyn_") || Permissions.tables.contains(table) }
 
     /// The table of a model: `BlogPost` is `blog_posts`.
     static func table(of model: String) -> String { snake(plural(singular(model))) }
