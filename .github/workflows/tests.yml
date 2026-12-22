@@ -72,8 +72,9 @@ jobs:
 
       - run: swift test --enable-code-coverage
 
-      - name: How many lines the tests run
-        run: node test/coverage.mjs "$(swift test --show-codecov-path)" 75.86
+      # Fails under the minimum in the script
+      - name: The tests run enough of Sources/LynSwift
+        run: node test/coverage.mjs --files Lsp/LspServer.swift Lsp/SwiftCheck.swift Compiler/SwiftSyntax.swift
 
       - name: A built app answers, without Swift's libraries
         shell: bash
