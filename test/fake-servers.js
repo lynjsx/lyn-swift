@@ -28,6 +28,8 @@ function redis(args, c) {
       return '+OK\r\n';
     }
     case 'DEL': { let n = 0; for (const k of args.slice(1)) n += data.delete(k) ? 1 : 0; return `:${n}\r\n`; }
+    case 'TTL': { const v = data.get(key); return `:${!v ? -2 : v[1] ? Math.ceil((v[1] - Date.now()) / 1000) : -1}\r\n`; }
+    case 'STRLEN': return `:${Buffer.byteLength(data.get(key)?.[0] ?? '')}\r\n`;
     case 'SCAN': { // two steps; a name can come twice, as in Redis
       const like = new RegExp('^' + args[3].replace(/\\(.)|([.+^${}()|])|\*/gs, (_, e, s) => (e ?? s ? '\\' + (e ?? s) : '.*')) + '$', 's');
       const names = [...data.keys()].filter((k) => like.test(k)), first = args[1] === '0';

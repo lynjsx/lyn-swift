@@ -195,8 +195,13 @@ public final class HttpServer: @unchecked Sendable {
         // H-06: Enforce body limit BEFORE buffering the entire body
         let isMultipart = (headers["content-type"] ?? "").lowercased().contains("multipart/form-data")
         let effectiveMax = isMultipart ? maxBodyBytes : min(maxBodyBytes, Request.defaultMaxBodyBytes)
-        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
-        if contentLength < 0 || contentLength > effectiveMax {
+        let length = headers["content-length"] ?? "0"
+        guard !length.isEmpty, length.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            sendResponse(fd: fd, response: Response.text("Bad Request", status: 400))
+            return
+        }
+        let contentLength = Int(length) ?? .max
+        if contentLength > effectiveMax {
             sendResponse(fd: fd, response: Response.json(["ok": .bool(false), "error": .string("Payload Too Large")], status: 413))
             return
         }
