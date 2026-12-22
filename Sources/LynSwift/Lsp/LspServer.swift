@@ -8,7 +8,7 @@ import Foundation
 /// the file is published with them: names that aren't declared, types that don't fit, Swift that doesn't parse.
 public final class LspServer: @unchecked Sendable {
     public static let serverName = "lyn-swift-lsp"
-    public static let serverVersion = "0.4.0"
+    public static let serverVersion = "0.5.0"
 
     private var project: LynProject?
     /// The projects of files that aren't in `project`, by their folder
@@ -18,7 +18,7 @@ public final class LspServer: @unchecked Sendable {
     private let sendNotification: (@Sendable (LynValue) -> Void)?
     /// Whether `swiftc` checks the files too
     private let hostChecks: Bool
-    /// How often each open file has changed: a check of an older text says nothing
+    /// How often each file has changed, been opened or closed: a check of an older text says nothing
     private let turns = Locked<[String: Int]>([:])
     private let checks = DispatchQueue(label: "lyns.lsp.swiftc")
     /// How long the editor is to be still before `swiftc` checks
@@ -60,10 +60,12 @@ public final class LspServer: @unchecked Sendable {
         self.hostChecks = hostChecks
     }
 
-    /// Runs the JSON-RPC 2.0 `Content-Length` framed loop on stdin/stdout.
-    public func runStdio() {
-        let stdin = FileHandle.standardInput
-        let stdout = FileHandle.standardOutput
+    /// Runs the JSON-RPC 2.0 `Content-Length` framed loop on stdin/stdout (or on `input` and `output`, for tests).
+    /// `LYN_LSP_SWIFTC=0` in `environment` turns the `swiftc` checks off.
+    public func runStdio(input: FileHandle = .standardInput, output: FileHandle = .standardOutput,
+                         environment: [String: String] = ProcessInfo.processInfo.environment) {
+        let stdin = input
+        let stdout = output
         // (the checks write from another thread)
         let writing = NSLock()
         let sender: @Sendable (LynValue) -> Void = { msg in
@@ -71,7 +73,7 @@ public final class LspServer: @unchecked Sendable {
             defer { writing.unlock() }
             Self.writeFrame(msg, to: stdout)
         }
-        let runtimeServer = LspServer(project: project, sendNotification: sender, hostChecks: ProcessInfo.processInfo.environment["LYN_LSP_SWIFTC"] != "0")
+        let runtimeServer = LspServer(project: project, sendNotification: sender, hostChecks: environment["LYN_LSP_SWIFTC"] != "0")
 
         var buffer = Data()
         while true {
@@ -82,10 +84,10 @@ public final class LspServer: @unchecked Sendable {
             while let (payload, consumed) = Self.extractFrame(from: buffer) {
                 buffer.removeFirst(consumed)
                 guard let parsed = try? LynValue.parseJSON(payload) else {
-                    Self.writeFrame(.object([
+                    sender(.object([
                         ("jsonrpc", .string("2.0")), ("id", .null),
                         ("error", .object([("code", .int(-32700)), ("message", .string("Parse error"))]))
-                    ]), to: stdout)
+                    ]))
                     continue
                 }
                 if let reply = runtimeServer.handleMessage(parsed) {
@@ -189,7 +191,8 @@ public final class LspServer: @unchecked Sendable {
         case "textDocument/didClose":
             if let uri = params["textDocument"]?["uri"]?.stringValue {
                 openDocs.removeValue(forKey: uri)
-                turns.withLock { _ = $0.removeValue(forKey: uri) }
+                // (a check that is waiting says nothing, also when the file is opened again before it runs)
+                turns.withLock { $0[uri, default: 0] += 1 }
                 sendNotification?(.object([
                     ("jsonrpc", .string("2.0")),
                     ("method", .string("textDocument/publishDiagnostics")),
