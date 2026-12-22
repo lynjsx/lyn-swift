@@ -6,7 +6,7 @@
 
 | Command | Does |
 | --- | --- |
-| `lyns new <dir>` | Makes an app. `--minimal` leaves out the database migration, `--api` makes one endpoint and no pages. `--saas` makes the same as without an option |
+| `lyns new <dir>` | Makes an app. `--minimal` leaves out the database migration, `--api` makes endpoints and no pages. `--saas` makes the same as without an option. See [Project Structure](project-structure.md#what-lyns-new-writes) |
 | `lyns serve [dir]` | Builds the app, runs it, and does both again when a file changes: [Hot Reloading](hot-reloading.md) |
 | `lyns build [dir]` | Makes one optimized program, `dist/app`: [Building and Deploying](building-and-deploying.md). `--out=release` for another folder |
 | `lyns check [dir]` | Looks for mistakes: see [below](#check) |
@@ -14,13 +14,13 @@
 | `lyns compile <file.lyns>` | Prints the Swift that a file becomes. `--out-swift=file`, `--out-js=file` write it, and the JavaScript, to files |
 | `lyns clear [dir]` | Deletes `.lyn-cache/`. The next build compiles the framework again |
 
-`lyns new` changes nothing if the folder has an app already: `hello has .env, lyn.json already: nothing was changed. …`
+`lyns new` changes nothing if the folder has an app already: `hello has lyn.json, .env already: nothing was changed. …`
 
 ### serve
 
 | Option | Default | |
 | --- | --- | --- |
-| `--port 3000` | `8080` | |
+| `--port 3000` | `port` in `lyn.json`, or `8080` | |
 | `--host 0.0.0.0` | `127.0.0.1` | Where to listen. Studio answers this machine only, whatever the host |
 | `--admin` | Off | The [admin console](admin.md) |
 | `--no-hot` | | Build once, watch nothing |
@@ -69,7 +69,7 @@ On Linux, use `runs-on: ubuntu-24.04` with `container: swift:6.4-noble`, and ins
 
 | Command | Does |
 | --- | --- |
-| `lyns make:migration create_orders [dir]` | Makes an SQL file in `database/migrations/` |
+| `lyns make:migration create_orders [dir]` | Makes an SQL file in the folder `migrations` of `lyn.json`, `database/migrations/` |
 | `lyns migrate` | Runs those that haven't run |
 | `lyns migrate:status` | Lists them |
 | `lyns migrate:rollback` | Undoes the last batch. `--steps=2` for two |
@@ -82,11 +82,11 @@ They work on the database of the app in the current folder, or in `[dir]` or `--
 | Command | Makes |
 | --- | --- |
 | `lyns make Card [dir]` | `ui/components/Card.lyns`. `--island`: one with state |
-| `lyns make:model Post [dir]` | `app/Models/Post.swift`. `-m`: a migration too |
-| `lyns make:crud Post [dir]` | `ui/pages/PostManager.lyns`, a page over a table. `--public`, `--fields=title,price:float`: see [UI Components](ui-components.md#a-page-over-a-table) |
+| `lyns make:model Post [dir]` | `app/models/Post.swift`. `-m`: a migration too |
+| `lyns make:crud Post [dir]` | `ui/pages/PostManager.lyns`, a page over a table. `--virtual`, `--public`, `--fields=title,price:float`: see [UI Components](ui-components.md#a-page-over-a-table) |
 | `lyns ui:list`, `ui:add`, `ui:export`, `ui:install` | [UI Components](ui-components.md) |
 
-A file that is there stays, unless you add `--force`.
+They go to the folders that `lyn.json` names. A file that is there stays, unless you add `--force`.
 
 ## Jobs, schedules, services
 

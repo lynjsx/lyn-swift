@@ -113,6 +113,8 @@ The page `/posts` lists the rows of the table `posts`, 20 at a time, with a sear
 table, so it must exist: run its [migration](database.md#migrations) first. It needs a column `id`.
 
 - **The functions and the page have `@Auth`**: whoever is signed in can use them. For fewer people, put `@Permission("posts.edit")` in its place. `--public` leaves the guard out.
+- `--virtual` makes one list that scrolls, with only the rows in view in the page, instead of pages of 20.
+- A table that is there is used as it is, whatever its name: `make:crud Person` uses `person`. Its `id` may be text.
 - Columns whose name contains `password`, `secret`, `token` or `hash` are left out, and the file says which. `created_at` and `updated_at` are filled in.
 - `--fields=title,price:float,in_stock:bool,notes:text:nullable` names the columns yourself.
 

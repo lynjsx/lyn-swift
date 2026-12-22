@@ -120,7 +120,7 @@ Four example apps show it at work. They are apps like yours, compiled when you s
 
 | | |
 | --- | --- |
-| Start | [Getting Started](docs/getting-started.md) · [Snippets](docs/snippets.md) · [Command Line](docs/cli.md) |
+| Start | [Getting Started](docs/getting-started.md) · [Project Structure](docs/project-structure.md) · [Snippets](docs/snippets.md) · [Command Line](docs/cli.md) |
 | Pages and components | [Components](docs/components.md) · [Pages, Layouts and Navigation](docs/pages.md) · [Shared Context](docs/context.md) · [Swift in the Browser](docs/browser-stdlib.md) · [UI Components](docs/ui-components.md) |
 | Server | [JSON Endpoints and Validation](docs/endpoints.md) · [Database](docs/database.md) · [Cache](docs/cache.md) · [Uploads and Storage](docs/uploads-and-storage.md) · [Mail](docs/mail.md) |
 | Users | [Auth, Permissions and Middleware](docs/auth-and-middleware.md) · [Admin Console](docs/admin.md) · [Security](docs/security.md) |

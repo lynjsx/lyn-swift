@@ -17,7 +17,7 @@ lyns make:crud Post                            # ui/pages/PostManager.lyns: list
 lyns queue:work                                # the app's jobs, until stopped; lyns schedule:work for its tasks. ./dist/app takes both too
 ```
 
-`lyn.json`: `{"bootstrap": "app/bootstrap.swift"}`. That file has `func bootstrap(_ app: LynApp) throws`: live channels, jobs, middleware, mail, `app.enableAdmin(...)`. `.swift` files in `ui/` and `app/` are compiled with the app. Everything is one module: no imports between files, unique names. No other Swift packages.
+`lyn.json` (all optional): `name`, `sources`, `pages` ("ui/pages"), `components` ("ui/components"), `public`, `cache`, `navigation` ("spa" or "mpa"), `bootstrap` ("app/bootstrap.swift"), `database` ("database/app.sqlite"), `migrations` ("database/migrations"), `port` (8080). The same in every Lyn port. The bootstrap file has `func bootstrap(_ app: LynApp) throws`: live channels, jobs, middleware, mail, `app.enableAdmin(...)`. `.swift` files in `ui/` and `app/` are compiled with the app. Everything is one module: no imports between files, unique names. No other Swift packages.
 
 ## A page
 
@@ -101,6 +101,7 @@ Handlers and state-dependent code have a part of Swift, with Swift's answers (In
 ## Guides
 
 - [Getting Started](docs/getting-started.md): install, first page, layout of a project, `lyn.json`, `.env`
+- [Project Structure](docs/project-structure.md): the layout and every key of `lyn.json`; upgrading
 - [Snippets](docs/snippets.md): short recipes
 - [Command Line](docs/cli.md): every `lyns` command, CI
 - [Components](docs/components.md): markup, props, state, `if`, events, server functions, `call()`

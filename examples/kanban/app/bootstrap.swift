@@ -17,7 +17,7 @@ func bootstrap(_ app: LynApp) throws {
     registerBackgroundWork()
     registerAdmin(app.routes)
     // /_lyn/admin: open on this machine in development, and in production only with a password
-    if !Env.isProduction() || Env.get("ADMIN_PASSWORD") != nil { try app.enableAdmin(AdminPanelConfig(title: "SprintFlow Admin", requireLogin: Env.isProduction())) }
+    if !Env.isProduction() || Env.get("ADMIN_PASSWORD") != nil { try app.enableAdmin(AdminPanelConfig(requireLogin: Env.isProduction())) }
 }
 
 let mailLog = "storage/mail.log"

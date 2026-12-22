@@ -31,7 +31,7 @@ public struct LynProjectConfig: Sendable {
     let missingBootstrap: CompileError?
     /// Keys with a wrong value, whose default is used
     let wrongKeys: [CompileError]
-    /// Old folders that still work, one line each
+    /// Old folders that still work and misspelled keys, one line each
     let notices: [String]
 
     /// The database of an app: DB_DSN, or lyn.json's `database`.
@@ -77,6 +77,12 @@ public struct LynProjectConfig: Sendable {
         if ([root] + (folders + [publicDir, database, migrations, components] + [pages].compactMap { $0 }).map { resolve($0, in: root) }).contains(where: { ($0 + "/").hasPrefix(cachePath == "/" ? "/" : cachePath + "/") }) {
             reader.wrong("cache", "\"cache\" must be a folder of its own, which `lyns clear` can remove: \"cache\": \".lyn-cache\"")
             cache = ".lyn-cache"
+        }
+
+        // Keys that Lyn doesn't know are nobody's business, but `bootstap` would leave the app without its access rules
+        let known = ["name", "sources", "pages", "components", "public", "cache", "navigation", "bootstrap", "database", "migrations", "port"]
+        for (key, _) in reader.object where !known.contains(key) {
+            if let meant = known.first(where: { (1...2).contains(key.difference(from: $0).count) }) { notices.append("\"\(key)\" is ignored. Did you mean \"\(meant)\"?") }
         }
 
         var navigation = "spa"

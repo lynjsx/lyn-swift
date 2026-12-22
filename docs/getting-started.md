@@ -120,19 +120,14 @@ module: they use each other's types and functions without an import, and two of 
 
 ## Configuration: lyn.json
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `pages` | `"ui/pages"` | Folder whose files are pages. `false` turns file-based pages off |
-| `bootstrap` | none | A Swift file that sets the app up, for example `"app/bootstrap.swift"` |
-| `public` | `"public"` | Folder with static files |
-| `cache` | `".lyn-cache"` | Folder for generated code and builds. Don't commit it |
-| `sources` | `{ "ui": "App" }` | Folders with `.lyns` files. The value isn't used: everything is one module |
-| `navigation` | `"spa"` | `"spa"`: links swap the page in place. `"mpa"`: they load it. See [Navigation](pages.md#navigation) |
+`lyns new` writes every setting with its default: the app's name, the folders for pages, components, static files and migrations, the
+database, the port. All are optional, and so is the file. [Project Structure](project-structure.md) has the table, and what changed for
+apps made before it.
 
-All are optional, and so is the file. A mistake in it is an error with its line, also when a built app starts:
+A setting with a wrong value is named with its line, and its default is used:
 
 ```text
-lyn.json:3:3: lyn.json has no "bootstap". There is sources, pages, cache, public, navigation and bootstrap
+/Users/ann/hello/lyn.json:12:3: "port" must be a number from 1 to 65535. Its default is used
 ```
 
 ## The bootstrap file
@@ -155,7 +150,7 @@ func bootstrap(_ app: LynApp) throws {
 
 Name the file in `lyn.json`: `{ "bootstrap": "app/bootstrap.swift" }`. The function must be called `bootstrap` and take the app.
 
-The default database is open by then. It is `DB_DSN`, or `database/app.sqlite`: see [Database](database.md#connecting). The app's folder is
+The default database is open by then. It is `DB_DSN`, or the file that `lyn.json` names, `database/app.sqlite`: see [Database](database.md#connecting). The app's folder is
 the working directory, so relative paths start there.
 
 ## Environment variables

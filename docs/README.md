@@ -7,6 +7,7 @@ The guides for Lyn Swift 0.4.0. New here? Read [Getting Started](getting-started
 | Guide | About |
 | --- | --- |
 | [Getting Started](getting-started.md) | Install, a first page, project layout, `lyn.json`, `.env` |
+| [Project Structure](project-structure.md) | The layout and `lyn.json`, the same in every Lyn port; upgrading |
 | [Snippets](snippets.md) | Short recipes to copy |
 | [Command Line](cli.md) | Every `lyns` command, and checks for CI |
 

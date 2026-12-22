@@ -34,6 +34,9 @@ final class ProjectFormatTests: ServerTestCase {
         XCTAssertEqual(all.database, all.rootDir + "/data/shop.sqlite"); XCTAssertEqual(all.migrationsDir, all.rootDir + "/data/steps")
         XCTAssertNil(all.problem); XCTAssertNil(all.missingBootstrap); XCTAssertEqual(all.wrongKeys.map(\.message), [], "a key that isn't known is nobody's business")
 
+        XCTAssertEqual(all.notices, [])
+        XCTAssertEqual(try config(#"{ "bootstap": "app/bootstrap.swift", "ports": 1, "x": 1 }"#).notices, ["\"bootstap\" is ignored. Did you mean \"bootstrap\"?", "\"ports\" is ignored. Did you mean \"port\"?"])
+
         // Another first source folder, whose pages and components are in it; a list of folders; no pages
         XCTAssertEqual(try config(#"{ "sources": ["web", "web", "lib"] }"#).sourceFolders, ["web", "lib"])
         XCTAssertEqual(try config(#"{ "sources": ["web"] }"#).pagesDir, "web/pages")

@@ -278,7 +278,7 @@ A record is read with `post["title"]`; there are no typed properties. Return `po
 
 A relation names the other model, in braces (and write the type, `: ModelRepo`, when two models name each other), and its rows are that model's: without its `hidden` columns and deleted rows. They are joined by `id`, unless you say `localKey:`, `ownerKey:` or `relatedKey:`.
 
-`lyns make:model Post -m` writes a first version to `app/Models/Post.swift`, and a migration.
+`lyns make:model Post -m` writes a first version to `app/models/Post.swift`, and a migration.
 
 ## See what runs
 

@@ -11,7 +11,7 @@ What Lyn Swift does by itself, what you must do, and where this version has gaps
 5. Set `LYN_ENV=production` and an `APP_KEY` of at least 32 bytes wherever others can reach the app, test sites included. It prints
    `(production)` when it starts.
 6. Behind a web server, set [`LYN_TRUSTED_PROXIES`](#behind-a-proxy).
-7. Check redirects of endpoints yourself: `Response.redirect` goes anywhere. `Page.redirect` stays on the site.
+7. Check redirects of endpoints yourself: `Response.redirect` goes to whatever full address it is given, `https://evil.example` too. What starts with `/` stays on the site. So does `Page.redirect`.
 8. Check indexes and Optionals from outside before you use them: `xs[i]` out of range [stops the app](limits.md#swift) for everyone.
 
 ## What reaches the browser
@@ -97,11 +97,13 @@ visitor without checking it.
 ## Development tools
 
 [Studio](studio.md) and `/_lyn/hmr` exist only outside production. They answer this computer only, refuse unknown host names (which stops DNS rebinding), requests from other sites and those that a proxy passed on, and
-are outside your middleware, so a CORS rule can't open them.
+are outside your middleware, so a CORS rule can't open them. A raw TCP forward (`ssh -R`, `ngrok tcp`) and a proxy that passes no address on look like you: see [Who can open Studio](studio.md#who-can-open-it).
+
+Only the same browser gets the source of your components for its debugger. Development error pages show code and SQL to whoever can reach the server: run each copy that others can reach in production mode.
 
 ## What isn't safe yet
 
-- Sessions have a copy of the user's data from when they signed in, also after a restart: a changed column `role` counts after the next sign-in. Roles given in the console count at once.
+- Sessions have a copy of the user's data from when they signed in, also after a restart: a changed column `role` counts after the next sign-in. Roles given in the console count at once, and the console itself looks at the account each time.
 - A service of a [split app](microservices.md) still answers requests for its pages and endpoints: keep it off the public network.
 
 ## Reporting a problem
