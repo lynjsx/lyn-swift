@@ -692,6 +692,9 @@ struct SwiftParser {
         "*": 90, "/": 90, "%": 90, "&*": 90, "&": 90, "<<": 100, ">>": 100
     ]
 
+    /// Words that begin a statement, and never an expression
+    private static let startsStatement: Set<String> = ["var", "let", "func", "return", "guard", "struct", "class", "enum", "while", "for", "import", "defer", "break", "continue", "throw", "repeat"]
+
     private mutating func expr() throws -> Ex {
         let start = t.range.lowerBound
         let left = try ternary()
@@ -724,7 +727,14 @@ struct SwiftParser {
             if isWord("as") || isWord("is") { throw Unknown() }
             guard t.kind == .op, let p = Self.precedence[t.text], p >= min else { return left }
             let op = t.text
+            let at = t.range.lowerBound
             i += 1
+            // (`x +` with nothing after it, or a declaration on the next line, is no Swift: what swiftc says. `<` and
+            // `>` are left out, as they close generic types too)
+            if op != "<" && op != ">" && (t.kind == .end || t.kind == .punct && [")", "]", "}", ",", ";"].contains(t.text)
+                || t.newline && t.kind == .ident && Self.startsStatement.contains(t.text)) {
+                throw src.error("expected expression after operator", at)
+            }
             let right = try binary(op == "??" ? p : p + 1)
             left = Ex(.binary(op, left, right), start..<last)
         }
