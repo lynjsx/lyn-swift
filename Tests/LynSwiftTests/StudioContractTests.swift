@@ -599,11 +599,11 @@ final class StudioContractTests: ServerTestCase {
 
     func testTwoAtOnceDoTheWorkOnce() throws {
         FullApp.gitHub()
-        let f = try FullApp(self)
+        let f = try FullApp(self), app = f.app
         func both(_ action: String, _ body: LynValue) -> [Int] {
             let out = Locked<[Int]>([])
             DispatchQueue.concurrentPerform(iterations: 4) { _ in
-                let r = AppTester(f.app).post("/_lyn/studio/api/\(action)", body: body.toJSONString(), headers: [Studio.headerName: "1", "Content-Type": "application/json"])
+                let r = AppTester(app).post("/_lyn/studio/api/\(action)", body: body.toJSONString(), headers: [Studio.headerName: "1", "Content-Type": "application/json"])
                 out.withLock { $0.append(r.status == 200 ? ((try? r.json())?["applied"]?.arrayValue?.count ?? 1) : 0) }
             }
             return out.current.sorted()
