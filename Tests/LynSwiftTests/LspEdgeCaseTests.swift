@@ -92,6 +92,9 @@ final class LspEdgeCaseTests: XCTestCase {
         let crlfLast = Self.clean.replacingOccurrences(of: "Page.title(\"Index\")", with: "Page.title(nosuchvar + nosuchvar)").replacingOccurrences(of: "\n", with: "\r\n")
         // A name that is twice on its line: the whole line, without its indent and \r
         XCTAssertEqual(Set(try swiftc(lsp, uri, crlfLast)), ["5:4-37 swiftc cannot find 'nosuchvar' in scope"])
+        // (lines are split at \n and \r\n alike, also on Linux, where "\r\n" is one Character)
+        XCTAssertEqual(LspServer.lines("a\r\nb\n\nc é\r\n"), ["a", "b", "", "c é", ""])
+        XCTAssertEqual(LspServer.lines(""), [""])
         // A text that differs from the file on disk only in the editor: the editor's text is checked
         XCTAssertEqual(try String(contentsOfFile: dir + "/ui/pages/index.lyns", encoding: .utf8), Self.clean)
     }
@@ -328,6 +331,12 @@ final class LspEdgeCaseTests: XCTestCase {
             XCTAssertEqual(hover(0, 0)?.contains("__pe.swift.\(fn)"), true)
             _ = lsp.handleMessage(open(uri, page))
         }
+        // Windows line endings: the same lines and words
+        _ = lsp.handleMessage(open(uri, page.replacingOccurrences(of: "\n", with: "\r\n")))
+        XCTAssertEqual(hover(3, 17)?.hasPrefix("**`state`** (Lyn Builtin)"), true)
+        XCTAssertEqual(hover(6, 14)?.hasPrefix("**`func saveItem("), true)
+        XCTAssertEqual(labels(7, 9).first, "title")
+        _ = lsp.handleMessage(open(uri, page))
         XCTAssertNil(hover(6, 8))   // `n`: nothing known
         XCTAssertNil(hover(1, 0))   // an empty line
         XCTAssertNil(hover(40, 0))  // no such line

@@ -288,10 +288,10 @@ public final class LspServer: @unchecked Sendable {
     private func swiftDiagnostics(uri: String, text: String, project: LynProject?) throws -> [LynValue] {
         let path = SwiftCheck.standard(Self.uriToPath(uri) ?? uri)
         guard let project else { return [] }
-        let lines = text.components(separatedBy: "\n")
+        let lines = Self.lines(text)
         return try SwiftCheck.errors(project: project, path: path, text: text).map { e in
             let n = min(max(0, e.line - 1), max(0, lines.count - 1))
-            let line = lines.isEmpty ? "" : lines[n].hasSuffix("\r") ? String(lines[n].dropLast()) : lines[n]
+            let line = lines[n]
             // (on the name it is about, when that is in the line once; or else on the line)
             let u = Array(line.utf16)
             var range = (u.prefix { $0 == 32 || $0 == 9 }.count, u.count - (u.reversed().prefix { $0 == 32 || $0 == 9 }.count))
@@ -350,7 +350,7 @@ public final class LspServer: @unchecked Sendable {
 
     private func completions(uri: String, line: Int, character: Int) -> [LynValue] {
         let text = openDocs[uri] ?? ""
-        let lines = text.components(separatedBy: "\n")
+        let lines = Self.lines(text)
         let curLine = line < lines.count ? lines[line] : ""
         let prefix = String(curLine.prefix(character))
 
@@ -444,7 +444,7 @@ public final class LspServer: @unchecked Sendable {
 
     private func wordAt(uri: String, line: Int, character: Int) -> String {
         let text = openDocs[uri] ?? ""
-        let lines = text.components(separatedBy: "\n")
+        let lines = Self.lines(text)
         guard line >= 0 && line < lines.count else { return "" }
         let chars = Array(lines[line])
         guard character >= 0 && character <= chars.count else { return "" }
@@ -465,6 +465,14 @@ public final class LspServer: @unchecked Sendable {
 
     private func jsonRpcError(id: LynValue, code: Int, message: String) -> LynValue {
         .object([("jsonrpc", .string("2.0")), ("id", id), ("error", .object([("code", .int(Int64(code))), ("message", .string(message))]))])
+    }
+
+    /// The lines of a text, without their `\n` or `\r\n`. (Not with `components(separatedBy:)`: on Linux `\r\n` is one
+    /// Character there, and the text one line.)
+    static func lines(_ text: String) -> [String] {
+        text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { l in
+            String(l.last == "\r" ? l.dropLast() : l)
+        }
     }
 
     public static func uriToPath(_ uri: String) -> String? {
