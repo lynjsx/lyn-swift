@@ -205,9 +205,13 @@ public struct Response: Sendable {
         Response(status: 204)
     }
 
+    /// A location that starts with `/` stays on this site: browsers leave out tabs and line breaks and read `\` as `/`, so
+    /// `/<tab>/evil.example` and `/\evil.example` would be another one's address. For another site, write it out: https://…
     public static func redirect(_ location: String, status: Int = 302) -> Response {
+        var to = String(String.UnicodeScalarView(location.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })).trimmingCharacters(in: .whitespaces)
+        if let first = to.first, "/\\".contains(first) { to = "/" + to.drop { "/\\".contains($0) } }
         var res = Response(status: status)
-        res.setHeader("Location", sanitizeHeaderValue(location))
+        res.setHeader("Location", to)
         return res
     }
 

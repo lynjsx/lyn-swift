@@ -19,6 +19,8 @@ public struct Request: Sendable {
     public let queryString: String
     public let query: [String: String]
     public let headers: [String: String]      // lowercased header names
+    /// The headers as they were sent: every one, also those that came more than once
+    public let sentHeaders: [(name: String, value: String)]
     public let cookies: [String: String]
     public let body: Data
     public let remoteAddr: String
@@ -39,15 +41,8 @@ public struct Request: Sendable {
         meshClientBox.current = ip
     }
 
-    public static func hostOnly(_ hostHeader: String) -> String? {
-        let trimmed = hostHeader.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("[") {
-            guard let end = trimmed.firstIndex(of: "]") else { return nil }
-            return String(trimmed[trimmed.index(after: trimmed.startIndex)..<end])
-        }
-        return trimmed.split(separator: ":").first.map(String.init)
-    }
+    /// The name in a Host header, without its port or IPv6 brackets; nil when it isn't a name with maybe a port.
+    public static func hostOnly(_ hostHeader: String) -> String? { LocalVisitor.hostName(hostHeader) }
 
     public static func trustProxies(_ proxies: [String]) {
         proxyConfig.withLock { $0.trustedProxies = proxies }
@@ -75,7 +70,8 @@ public struct Request: Sendable {
         scheme: String = "http",
         files: [String: UploadedFile] = [:],
         formFields: [String: String] = [:],
-        routeParams: [String: String] = [:]
+        routeParams: [String: String] = [:],
+        sentHeaders: [(name: String, value: String)]? = nil
     ) {
         self.method = method.uppercased()
         self.rawTarget = uri
@@ -85,6 +81,7 @@ public struct Request: Sendable {
             normalizedHeaders[k.lowercased()] = v
         }
         self.headers = normalizedHeaders
+        self.sentHeaders = sentHeaders ?? headers.sorted { $0.key < $1.key }.map { (name: $0.key, value: $0.value) }
         self.body = body
         self.remoteAddr = remoteAddr
         self.scheme = scheme.lowercased()
@@ -191,17 +188,9 @@ public struct Request: Sendable {
         header("host") ?? "localhost"
     }
 
-    /// Whether a proxy passed it on: then the peer is the proxy, even on this machine, and not the visitor.
-    public var isProxied: Bool {
-        ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip", "forwarded", "via", "cf-connecting-ip", "true-client-ip"]
-            .contains { header($0) != nil }
-    }
-
-    /// Whether it comes from a browser on this machine: what the tools of development trust.
-    public var isLocal: Bool {
-        guard Self.isLoopbackIp(remoteAddr), !isProxied, let name = Self.hostOnly(host) else { return false }
-        return name == "localhost" || name.hasSuffix(".localhost") || Self.bareIp(name).map(Self.isLoopbackIp) ?? false
-    }
+    /// Whether it comes from a browser on this machine, at a name of this machine: what the tools of development trust.
+    /// (Lyn Studio and the Admin Console also answer the developer at a name they allow: `LocalVisitor.isLocal`.)
+    public var isLocal: Bool { LocalVisitor.isLocal(self) && LocalVisitor.asksForThisComputer(self) }
 
     public var contentType: String {
         header("content-type") ?? ""
@@ -267,27 +256,17 @@ public struct Request: Sendable {
         guard let url = URL(string: origin),
               let scheme = url.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
-              let host = url.host?.lowercased(), !host.isEmpty
+              let host = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")), !host.isEmpty // (Linux keeps IPv6 brackets)
         else { return nil }
         let port = url.port ?? (scheme == "https" ? 443 : 80)
         return "\(host):\(port)"
     }
 
     public static func normalizedHostHeader(_ hostHeader: String, defaultPort: Int) -> String? {
-        let trimmed = hostHeader.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("[") {
-            guard let close = trimmed.firstIndex(of: "]") else { return nil }
-            let h = String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
-            let rest = trimmed[trimmed.index(after: close)...]
-            if rest.isEmpty { return "\(h):\(defaultPort)" }
-            if rest.hasPrefix(":"), let p = Int(rest.dropFirst()) { return "\(h):\(p)" }
-            return nil
-        }
-        let parts = trimmed.split(separator: ":")
-        if parts.count == 1 { return "\(parts[0]):\(defaultPort)" }
-        if parts.count == 2, let p = Int(parts[1]) { return "\(parts[0]):\(p)" }
-        return nil
+        guard let name = LocalVisitor.hostName(hostHeader) else { return nil }
+        let text = hostHeader.trimmingCharacters(in: .whitespaces)
+        let port = LocalVisitor.isAddress(text) ? nil : text.split(separator: ":").last.flatMap { Int($0) }
+        return "\(name):\(port ?? defaultPort)"
     }
 
     /// Trusted client IP resolution (H-12):
@@ -333,30 +312,14 @@ public struct Request: Sendable {
         return false
     }
 
-    /// Checks whether a raw peer address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`, `localhost`).
-    public static func isLoopbackIp(_ ip: String) -> Bool {
-        let clean = (bareIp(ip) ?? ip).lowercased()
-        return clean == "127.0.0.1" || clean == "::1" || clean == "::ffff:127.0.0.1" || clean == "localhost"
-    }
+    /// Whether an address is this computer's: 127.0.0.0/8, `::1`, `::ffff:127.0.0.1` or `localhost`.
+    public static func isLoopbackIp(_ ip: String) -> Bool { LocalVisitor.isLoopback(ip) }
 
     /// Strips whitespace, IPv6 brackets, and port suffix; validates IPv4/IPv6 syntax.
     public static func bareIp(_ raw: String) -> String? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return nil }
-        if s.hasPrefix("[") {
-            if let end = s.firstIndex(of: "]") {
-                s = String(s[s.index(after: s.startIndex)..<end])
-            }
-        } else if s.filter({ $0 == ":" }).count == 1 {
-            // IPv4:port
-            s = String(s.prefix { $0 != ":" })
-        }
-        var addr4 = in_addr()
-        if inet_pton(AF_INET, s, &addr4) == 1 { return s }
-        var addr6 = in6_addr()
-        if inet_pton(AF_INET6, s, &addr6) == 1 { return s.lowercased() }
-        if s.lowercased() == "localhost" { return "localhost" }
-        return nil
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let name = LocalVisitor.hostName(text), name == "localhost" || LocalVisitor.isAddress(name) else { return nil }
+        return name
     }
 
     public static func ipMatchesAny(_ ip: String, rules: [String]) -> Bool {

@@ -59,8 +59,10 @@ public final class HttpServer: @unchecked Sendable {
             }
         }
         guard bindRes == 0 else {
+            let code = errno
             _ = close(fd)
-            throw LynFrameworkError("Failed to bind \(bindHost):\(requestedPort) (errno \(errno))")
+            if code == EADDRINUSE { throw LynFrameworkError("Port \(requestedPort) is in use: another program listens there. Stop it, or take another port with --port") }
+            throw LynFrameworkError("Can't listen on \(bindHost):\(requestedPort): \(String(cString: strerror(code)))")
         }
 
         // Read actual bound port (supports port 0 ephemeral binding in tests!)
@@ -126,6 +128,28 @@ public final class HttpServer: @unchecked Sendable {
         }
     }
 
+    /// The headers by their name in small letters, and each as it was sent. Nil when a line isn't a header: what a proxy in
+    /// front made of it isn't known, so nothing is guessed (a line that goes on with the one before it, a bare line break).
+    static func headers(_ lines: some Sequence<String>) -> ([String: String], [(name: String, value: String)])? {
+        var byName: [String: String] = [:]
+        var sent: [(name: String, value: String)] = []
+        for line in lines {
+            guard let colon = line.firstIndex(of: ":"), colon != line.startIndex, !line.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else { return nil }
+            let name = String(line[..<colon])
+            guard !name.contains(where: \.isWhitespace) else { return nil }
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            sent.append((name: name, value: value))
+            let key = name.lowercased()
+            if let before = byName[key] {
+                if key == "host" || key == "content-length" { return nil }
+                byName[key] = before + (key == "cookie" ? "; " : ", ") + value
+            } else {
+                byName[key] = value
+            }
+        }
+        return (byName, sent)
+    }
+
     private func handleClient(fd: Int32, peerIp: String) {
         var streams = false
         defer { if !streams { _ = close(fd) } }
@@ -163,13 +187,9 @@ public final class HttpServer: @unchecked Sendable {
         let method = String(parts[0]).uppercased()
         let rawUri = String(parts[1])
 
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            if let colon = line.firstIndex(of: ":") {
-                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                headers[k] = v
-            }
+        guard let (headers, sent) = Self.headers(lines.dropFirst()) else {
+            sendResponse(fd: fd, response: Response.text("Bad Request", status: 400))
+            return
         }
 
         // H-06: Enforce body limit BEFORE buffering the entire body
@@ -197,7 +217,7 @@ public final class HttpServer: @unchecked Sendable {
             body = body.prefix(contentLength)
         }
 
-        let req = Request(method: method, uri: rawUri, headers: headers, body: body, remoteAddr: peerIp, scheme: "http")
+        let req = Request(method: method, uri: rawUri, headers: headers, body: body, remoteAddr: peerIp, scheme: "http", sentHeaders: sent)
 
         // Serve static files from publicDir if present (H-10 safe)
         if (method == "GET" || method == "HEAD"), let pub = publicDir,
