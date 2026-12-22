@@ -89,7 +89,7 @@ final class KanbanAppTests: XCTestCase {
         // Lyn Studio 1:1 parity (overview, routes, DB browser, profiler, impersonation, Docs dock)
         let studioHtml = tester.get("/_lyn/studio")
         try studioHtml.assertOk().assertSee("Lyn Studio").assertSee("CRUD Generator")
-        try tester.get("/_lyn/studio/api/overview").assertOk().assertSee("dbTables")
+        try tester.get("/_lyn/studio/api/overview").assertOk().assertSee("tablesCount")
         try tester.get("/_lyn/studio/api/routes").assertOk().assertSee("/sprints")
         try tester.get("/_lyn/studio/api/db/tables").assertOk().assertSee("tasks")
         try tester.get("/_lyn/studio/api/db/rows?table=tasks").assertOk().assertSee("SFL-108")

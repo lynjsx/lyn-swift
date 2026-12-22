@@ -324,7 +324,7 @@ enum Registration {
         }.joined(separator: ", ") + "]"
     }
 
-    static func component(_ f: FuncDecl, _ c: ComponentCompiler, _ d: Directives, js: String) -> String {
+    static func component(_ f: FuncDecl, _ c: ComponentCompiler, _ d: Directives, js: String, debugJs: String? = nil) -> String {
         let args = f.params.map { p -> String in
             let label = p.label.map { "\($0): " } ?? ""
             if p.name == "children" { return ", \(label)LynArg.children(props)" }
@@ -334,7 +334,7 @@ enum Registration {
             ComponentRegistry.register(ComponentRegistry.Entry(
                 name: \(swiftLiteral(f.name)),
                 renderer: { props, ctx in try \(f.name)(ctx\(args)).renderHtml() },
-                minifiedJs: \(swiftLiteral(js)),
+                minifiedJs: \(swiftLiteral(js)),\(debugJs.map { "\n                debugJs: \(swiftLiteral($0))," } ?? "")
                 isInteractive: \(c.isInteractive),
                 permissions: [\(d.attributes.permissions.map(permission).joined(separator: ", "))],
                 propNames: [\(f.params.map { swiftLiteral($0.name) }.joined(separator: ", "))],

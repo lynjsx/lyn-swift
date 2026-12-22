@@ -330,6 +330,7 @@ public enum ComponentRegistry {
         var usedComponents: Set<String> = []
         var hadInteractive: Bool = false
         var hadLive: Bool = false
+        var hadSource: Bool = false
     }
 
     private static let store = Locked(Store())
@@ -344,9 +345,14 @@ public enum ComponentRegistry {
         store.withLock { $0.debugFlag = debug }
     }
 
-    /// Debug source maps are ALWAYS disabled in production (H-02).
+    /// Development, for the page's helpers. Never in production (H-02).
     public static func isDebug() -> Bool {
         store.withLock { $0.debugFlag } && !Env.isProduction()
+    }
+
+    /// Source maps hold the components' source, so only the developer at this computer gets them, also in development.
+    private static func showsSource() -> Bool {
+        isDebug() && RequestScope.request?.isLocal == true
     }
 
     public static func beginRenderSession(prefix: String? = nil) {
@@ -357,6 +363,7 @@ public enum ComponentRegistry {
             st.usedComponents.removeAll()
             st.hadInteractive = false
             st.hadLive = false
+            st.hadSource = false
         }
     }
 
@@ -409,13 +416,14 @@ public enum ComponentRegistry {
         let wrapped = try ctx.wrapOutput(rawHtml)
 
         if !plain && (ctx.isInteractive || entry.isInteractive) {
-            let debugMode = isDebug()
+            let debugJs = showsSource() ? entry.debugJs : nil
             session.withLock { st in
                 st.hadInteractive = true
                 if !ctx.liveEntries.isEmpty { st.hadLive = true }
                 if !st.usedComponents.contains(entry.name) {
                     st.usedComponents.insert(entry.name)
-                    let js = (debugMode ? (entry.debugJs ?? entry.minifiedJs) : entry.minifiedJs)
+                    let js = debugJs ?? entry.minifiedJs
+                    if debugJs != nil { st.hadSource = true }
                     if !js.isEmpty { st.usedScripts.append(js) }
                 }
             }
@@ -423,14 +431,14 @@ public enum ComponentRegistry {
         return wrapped
     }
 
-    public static func collectRenderedAssets() -> (script: String, hasInteractive: Bool, hasLive: Bool) {
+    public static func collectRenderedAssets() -> (script: String, hasInteractive: Bool, hasLive: Bool, hasSource: Bool) {
         let debugMode = isDebug()
         return session.withLock { st in
             var fullScript = st.usedScripts.joined(separator: "\n")
             if debugMode && st.hadInteractive {
                 fullScript += "\nwindow.__lyn&&(window.__lyn.islands=()=>Array.from(document.querySelectorAll('[data-pe-id]')).map(el=>({id:el.getAttribute('data-pe-id'),component:el.getAttribute('data-pe-comp'),element:el})));"
             }
-            return (fullScript, st.hadInteractive, st.hadLive)
+            return (fullScript, st.hadInteractive, st.hadLive, st.hadSource)
         }
     }
 }

@@ -494,6 +494,8 @@ public final class RouteTable: @unchecked Sendable {
                 ))
                 let status = defaultStatus == 404 ? 404 : pageState.status
                 var res = Response.html(doc, status: status).addingVary("X-Lyn-Navigate")
+                // A page with source in it is this visitor's only: no cache may give it to another
+                if assets.hasSource { res.setHeader("Cache-Control", "no-store") }
                 if request.method == "HEAD" { res.body = Data() }
                 return res
             }

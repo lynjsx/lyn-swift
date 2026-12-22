@@ -17,7 +17,7 @@ extension AdminPanel {
             let endpoint = endpoints[item.fn]
             let (method, path) = (endpoint?.method ?? item.method, endpoint?.path ?? item.path)
             items.append(RegisteredAdminItem(
-                id: item.id, kind: kind(item.fn, item.attributes, isEndpoint: path != nil, takesFiles: endpoint?.acceptsRawRequestOrUpload ?? false), fn: item.fn, method: method, path: path,
+                id: item.id, kind: kind(item.fn, item.attributes, isEndpoint: path != nil, takesFiles: item.params.contains { (item.fieldSpecs[$0.name]?.input ?? Self.input($0)) == "file" }), fn: item.fn, method: method, path: path,
                 spec: item.spec, params: item.params, fieldSpecs: item.fieldSpecs, attributes: item.attributes, discovery: item.discovery,
                 source: item.source.isEmpty ? entry?.sourceFile ?? endpoint?.sourceFile ?? "" : item.source, isPublic: item.isPublic
             ))
@@ -25,7 +25,7 @@ extension AdminPanel {
         guard config.autoDiscover else { return sorted(items) }
         func found(_ name: String, _ attributes: HandlerAttributes, _ params: [RpcParamSpec], _ source: String?, _ endpoint: EndpointRoute?) {
             let words = Self.snake(name), title = Self.humanize(name), method = endpoint?.method ?? "POST"
-            let files = endpoint?.acceptsRawRequestOrUpload ?? false
+            let files = endpoint != nil && params.contains { Self.input($0) == "file" }
             let danger = method == "DELETE" || Self.has(words, "delete|remove|purge|prune|flush|revoke|reset|drop|destroy|ban|suspend")
             items.append(RegisteredAdminItem(
                 id: endpoint.map { "endpoint:\($0.method):\($0.path)" } ?? name, kind: kind(name, attributes, isEndpoint: endpoint != nil, takesFiles: files),

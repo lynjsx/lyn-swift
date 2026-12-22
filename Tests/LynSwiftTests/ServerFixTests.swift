@@ -102,14 +102,10 @@ final class ServerFixTests: ServerTestCase {
         try app.enableAdmin()
         let t = AppTester(app)
         let h = [AdminPanel.headerName: "1"]
-        _ = t.postJson("/_lyn/admin/api/dev-login", [:], headers: h)
-        let page = try t.get("/_lyn/admin").assertOk().body
-        XCTAssertTrue(page.contains("adminApi('invoke'"))
-        XCTAssertFalse(page.contains("X-Lyn-Rpc"), "the page calls /_lyn/rpc")
+        let item = try t.get("/_lyn/admin/api/schema", headers: h).json()["items"]?[0]
+        XCTAssertEqual(item?["kind"], "admin_rpc", "the page asks the console, not /_lyn/rpc")
         // The form reads a number as one, by its type
-        XCTAssertTrue(page.contains("p.phpType === 'int'"))
-        let params = try t.get("/_lyn/admin/api/schema", headers: h).json()["items"]?[0]?["params"]
-        XCTAssertEqual(params?.arrayValue?.map { $0["phpType"] }, ["int", "float"])
+        XCTAssertEqual(item?["params"]?.arrayValue?.map { $0["valueType"] }, ["int", "float"])
         try t.postJson("/_lyn/admin/api/invoke", ["id": "add", "args": ["n": 2, "x": 1.5]], headers: h).assertJsonPath("result", "2 1.5")
     }
 
@@ -296,12 +292,11 @@ final class ServerFixTests: ServerTestCase {
         let entry = try api("profiler")["entries"]?.arrayValue?.first { $0["uri"] == "/people" }
         XCTAssertEqual(entry?["queryCount"], 1)
         XCTAssertNotNil(entry?["totalSqlMs"]?.doubleValue)
-        XCTAssertEqual(entry?["route"]?["handler"], "/people")
+        XCTAssertEqual(entry?["route"]?["handler"], "people")
         XCTAssertEqual(entry?["queries"]?[0]?["rows"], 1)
         XCTAssertNotNil(entry?["response"]?["size"]?.intValue)
         XCTAssertNotNil(entry?["time"]?.stringValue)
-        // Nothing compiled here, so no time of it
-        XCTAssertEqual(try api("overview")["lastCompile"], LynValue.null)
+        XCTAssertEqual(try api("overview")["lastCompile"]?["totalFiles"], 1)
     }
 
     func testBuildErrorsInBothFormsOfSwiftsTools() {
@@ -400,7 +395,8 @@ final class ServerFixTests: ServerTestCase {
         let ann = c.as(["id": 7, "role": "support"]), max = c.as(["id": 8, "role": "manager"]), root = c.as(["id": 1, "role": "boss"]), admin = c.as(["id": 9, "role": "admin", "permissions": ["support.console"]])
         // In the console, and no more
         XCTAssertEqual(c.call(ann, "GET", "schema", nil).status, 200)
-        XCTAssertEqual(try c.call(ann, "GET", "schema", nil).json()["rbac"], false)
+        XCTAssertEqual(try c.call(ann, "GET", "schema", nil).json()["features"]?.arrayValue?.contains("rbac"), false, "the page hides what is refused")
+        XCTAssertEqual(try c.call(max, "GET", "schema", nil).json()["features"]?.arrayValue?.contains("rbac.inspect"), true)
         for (method, path, body) in [
             ("GET", "rbac", nil), ("GET", "rbac/inspect?userId=1", nil), ("POST", "rbac/roles", ["name": "Mine", "permissions": ["*"]]), ("POST", "rbac/roles", ["id": .int(Int64(support.id)), "name": "Support", "permissions": ["*"]]),
             ("POST", "rbac/roles", ["name": "Empty", "permissions": []]), ("POST", "rbac/groups", ["name": "G", "roleIds": [.int(Int64(boss.id))], "memberIds": ["7"]]), ("DELETE", "rbac/roles", ["id": .int(Int64(boss.id))]), ("POST", "rbac/permissions", ["key": "x.y"])
@@ -428,9 +424,11 @@ final class ServerFixTests: ServerTestCase {
 
     func testTheInspectorShowsWhoSomebodyIsAndNoMore() throws {
         try Db.connect("sqlite::memory:")
-        try Db.connection().executeScript("CREATE TABLE users (id INTEGER, name TEXT, email TEXT, password TEXT, role TEXT, api_token TEXT); INSERT INTO users VALUES (5, 'Ann', 'ann@example.com', 'hash', 'member', 'S3CRET');")
+        try Db.connection().executeScript("CREATE TABLE users (id INTEGER, name TEXT, email TEXT, password TEXT, role TEXT, api_token TEXT); INSERT INTO users VALUES (5, 'Ann', 'ann@example.com', 'hash', 'member', 'S3CRET'), (1, 'Root', 'root@example.com', 'hash', 'admin', '');")
         let c = try console()
-        let r = c.call(c.as(["id": 1, "role": "admin"]), "GET", "rbac/inspect?userId=5", nil)
+        let root = c.as(["id": 1, "role": "admin"])
+        XCTAssertEqual(c.call(root, "POST", "dev-login", ["id": 1]).status, 200)
+        let r = c.call(root, "GET", "rbac/inspect?userId=5", nil)
         XCTAssertEqual(try r.json()["user"]?["email"], "ann@example.com")
         XCTAssertFalse(r.body.contains("S3CRET"))
     }
@@ -558,11 +556,12 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertNil(try problem("{}"))
         XCTAssertNil(try problem("{\n \"$schema\": \"x\", \"pages\": \"ui/pages\", \"sources\": { \"ui\": \"App\" }, \"navigation\": \"mpa\"\n}\n"))
         XCTAssertEqual(try problem("{\n  \"pages\": \"ui/pages\",\n  \"navigation\": \"spa\",\n}")?.hasPrefix("lyn.json:4:1: Invalid JSON"), true)
-        XCTAssertEqual(try problem("{\n  \"bootstap\": \"app/bootstrap.swift\"\n}"), "lyn.json:2:3: lyn.json has no \"bootstap\". There is sources, pages, cache, public, navigation and bootstrap")
-        XCTAssertEqual(try problem("{\n\n \"navigation\": \"pjax\" }"), "lyn.json:3:2: navigation is \"spa\" or \"mpa\", not \"pjax\"")
-        XCTAssertEqual(try problem("{ \"pages\": true }"), "lyn.json:1:3: pages is a folder, or false: \"pages\": \"ui/pages\"")
-        XCTAssertEqual(try problem("{ \"sources\": [\"ui\"] }")?.hasPrefix("lyn.json:1:3: sources is an object"), true)
-        XCTAssertEqual(try problem("{ \"public\": 4 }"), "lyn.json:1:3: public is a text: \"public\": \"…\"")
+        XCTAssertNil(try problem("{ \"bootstap\": \"app/bootstrap.swift\", \"theme\": 5 }"), "a key of another port's, or of a tool's")
+        XCTAssertEqual(try problem("{\n\n \"navigation\": \"pjax\" }"), "lyn.json:3:2: \"navigation\" must be \"spa\" or \"mpa\", not \"pjax\"")
+        XCTAssertEqual(try problem("{ \"pages\": true }"), "lyn.json:1:3: \"pages\" must be a folder, or false for none: \"pages\": \"ui/pages\"")
+        XCTAssertNil(try problem("{ \"sources\": [\"ui\"] }"))
+        XCTAssertEqual(try problem("{ \"sources\": 5 }")?.hasPrefix("lyn.json:1:3: \"sources\" must be the source folders"), true)
+        XCTAssertEqual(try problem("{ \"public\": 4 }"), "lyn.json:1:3: \"public\" must be a folder, as a text: \"public\": \"…\"")
         XCTAssertEqual(try problem("{ \"bootstrap\": \"app/boot.swift\" }"), "lyn.json:1:3: There is no app/boot.swift")
         XCTAssertEqual(try problem("[]"), "lyn.json:1:1: lyn.json is an object: { … }")
     }

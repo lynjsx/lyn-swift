@@ -74,7 +74,7 @@ public final class AppBuilder {
             let marker = "\nfunc \(FileCompiler.registerName(f.filePath))("
             let body = f.swiftCode.range(of: marker).map { String(f.swiftCode[..<$0.lowerBound]) } ?? f.swiftCode
             files[name(f.filePath, ".lyns")] = body + FileCompiler.registration(f.filePath, f.functions, exposed: exposed) { fn in
-                hot && !fn.minifiedJs.isEmpty ? fn.minifiedJs + SourceMapGenerator.inlineComment(sourceFile: "\(project.relativePath(f.filePath))#\(fn.name)", sourceMapJson: f.sourceMapJson) : fn.minifiedJs
+                hot && !fn.minifiedJs.isEmpty ? fn.minifiedJs + SourceMapGenerator.inlineComment(sourceFile: "\(project.relativePath(f.filePath))#\(fn.name)", sourceMapJson: f.sourceMapJson) : nil
             }
         }
         for path in project.swiftFiles() {
@@ -98,8 +98,8 @@ public final class AppBuilder {
             targets: [
                 .executableTarget(
                     name: "\(product)",
-                    path: "Sources/App",
                     dependencies: [.product(name: "LynSwift", package: "lyn-swift")],
+                    path: "Sources/App",
                     swiftSettings: [.unsafeFlags(["-suppress-warnings"])]
                 )
             ]

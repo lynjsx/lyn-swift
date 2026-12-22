@@ -1074,11 +1074,14 @@ public enum Migrator {
             let full = (directory as NSString).appendingPathComponent(file)
             let sql = try String(contentsOfFile: full, encoding: .utf8)
             let (upSql, _) = splitUpDown(sql)
-            try Db.transaction(connection: name) {
+            // Looked at again inside the transaction: another process may have run it since
+            let isMine = try Db.transaction(connection: name) {
+                if try isRecorded(file, connection: name) { return false }
                 try Db.connection(name).executeScript(upSql)
                 try Db.execute("INSERT INTO _lyn_migrations (migration, batch, ran_at) VALUES (?, ?, ?)", [.string(file), .int(Int64(nextBatch)), .string(now)], connection: name)
+                return true
             }
-            executed.append(file)
+            if isMine { executed.append(file) }
         }
         return executed
     }
@@ -1097,18 +1100,20 @@ public enum Migrator {
                   targetBatches.contains(batch)
             else { continue }
             let full = (directory as NSString).appendingPathComponent(file)
-            if let sql = try? String(contentsOfFile: full, encoding: .utf8) {
-                let (_, downSql) = splitUpDown(sql)
-                try Db.transaction(connection: name) {
-                    try Db.connection(name).executeScript(downSql)
-                    try Db.execute("DELETE FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name)
-                }
-            } else {
+            let downSql = (try? String(contentsOfFile: full, encoding: .utf8)).map { splitUpDown($0).down } ?? ""
+            let isMine = try Db.transaction(connection: name) {
+                if try !isRecorded(file, connection: name) { return false }
+                try Db.connection(name).executeScript(downSql)
                 try Db.execute("DELETE FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name)
+                return true
             }
-            rolledBack.append(file)
+            if isMine { rolledBack.append(file) }
         }
         return rolledBack
+    }
+
+    private static func isRecorded(_ file: String, connection name: String) throws -> Bool {
+        try !Db.query("SELECT id FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name).isEmpty
     }
 
     private static func listMigrationFiles(in directory: String) -> [String] {

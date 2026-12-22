@@ -257,11 +257,11 @@ public enum FileCompiler {
     }
 
     /// The function that registers what a file has. exposed: the functions the project's browser code calls.
-    static func registration(_ path: String, _ functions: [CompiledFunction], exposed: Set<String>, js: (CompiledFunction) -> String = { $0.minifiedJs }) -> String {
+    static func registration(_ path: String, _ functions: [CompiledFunction], exposed: Set<String>, debugJs: (CompiledFunction) -> String? = { _ in nil }) -> String {
         var out = "\nfunc \(registerName(path))(_ routes: RouteTable) {\n"
         for f in functions {
             if let c = f.component {
-                out += Registration.component(f.decl, c, f.directives, js: js(f))
+                out += Registration.component(f.decl, c, f.directives, js: f.minifiedJs, debugJs: debugJs(f))
                 continue
             }
             if let r = f.route { out += Registration.endpoint(f.decl, r, f.directives) }
