@@ -8,7 +8,7 @@ import Foundation
 /// the file is published with them: names that aren't declared, types that don't fit, Swift that doesn't parse.
 public final class LspServer: @unchecked Sendable {
     public static let serverName = "lyn-swift-lsp"
-    public static let serverVersion = "0.4.0"
+    public static let serverVersion = "0.5.0"
 
     private var project: LynProject?
     /// The projects of files that aren't in `project`, by their folder
@@ -18,7 +18,7 @@ public final class LspServer: @unchecked Sendable {
     private let sendNotification: (@Sendable (LynValue) -> Void)?
     /// Whether `swiftc` checks the files too
     private let hostChecks: Bool
-    /// How often each open file has changed: a check of an older text says nothing
+    /// How often each file has changed, been opened or closed: a check of an older text says nothing
     private let turns = Locked<[String: Int]>([:])
     private let checks = DispatchQueue(label: "lyns.lsp.swiftc")
     /// How long the editor is to be still before `swiftc` checks
@@ -60,10 +60,12 @@ public final class LspServer: @unchecked Sendable {
         self.hostChecks = hostChecks
     }
 
-    /// Runs the JSON-RPC 2.0 `Content-Length` framed loop on stdin/stdout.
-    public func runStdio() {
-        let stdin = FileHandle.standardInput
-        let stdout = FileHandle.standardOutput
+    /// Runs the JSON-RPC 2.0 `Content-Length` framed loop on stdin/stdout (or on `input` and `output`, for tests).
+    /// `LYN_LSP_SWIFTC=0` in `environment` turns the `swiftc` checks off.
+    public func runStdio(input: FileHandle = .standardInput, output: FileHandle = .standardOutput,
+                         environment: [String: String] = ProcessInfo.processInfo.environment) {
+        let stdin = input
+        let stdout = output
         // (the checks write from another thread)
         let writing = NSLock()
         let sender: @Sendable (LynValue) -> Void = { msg in
@@ -71,7 +73,7 @@ public final class LspServer: @unchecked Sendable {
             defer { writing.unlock() }
             Self.writeFrame(msg, to: stdout)
         }
-        let runtimeServer = LspServer(project: project, sendNotification: sender, hostChecks: ProcessInfo.processInfo.environment["LYN_LSP_SWIFTC"] != "0")
+        let runtimeServer = LspServer(project: project, sendNotification: sender, hostChecks: environment["LYN_LSP_SWIFTC"] != "0")
 
         var buffer = Data()
         while true {
@@ -82,10 +84,10 @@ public final class LspServer: @unchecked Sendable {
             while let (payload, consumed) = Self.extractFrame(from: buffer) {
                 buffer.removeFirst(consumed)
                 guard let parsed = try? LynValue.parseJSON(payload) else {
-                    Self.writeFrame(.object([
+                    sender(.object([
                         ("jsonrpc", .string("2.0")), ("id", .null),
                         ("error", .object([("code", .int(-32700)), ("message", .string("Parse error"))]))
-                    ]), to: stdout)
+                    ]))
                     continue
                 }
                 if let reply = runtimeServer.handleMessage(parsed) {
@@ -189,7 +191,8 @@ public final class LspServer: @unchecked Sendable {
         case "textDocument/didClose":
             if let uri = params["textDocument"]?["uri"]?.stringValue {
                 openDocs.removeValue(forKey: uri)
-                turns.withLock { _ = $0.removeValue(forKey: uri) }
+                // (a check that is waiting says nothing, also when the file is opened again before it runs)
+                turns.withLock { $0[uri, default: 0] += 1 }
                 sendNotification?(.object([
                     ("jsonrpc", .string("2.0")),
                     ("method", .string("textDocument/publishDiagnostics")),
@@ -285,10 +288,10 @@ public final class LspServer: @unchecked Sendable {
     private func swiftDiagnostics(uri: String, text: String, project: LynProject?) throws -> [LynValue] {
         let path = SwiftCheck.standard(Self.uriToPath(uri) ?? uri)
         guard let project else { return [] }
-        let lines = text.components(separatedBy: "\n")
+        let lines = Self.lines(text)
         return try SwiftCheck.errors(project: project, path: path, text: text).map { e in
             let n = min(max(0, e.line - 1), max(0, lines.count - 1))
-            let line = lines.isEmpty ? "" : lines[n].hasSuffix("\r") ? String(lines[n].dropLast()) : lines[n]
+            let line = lines[n]
             // (on the name it is about, when that is in the line once; or else on the line)
             let u = Array(line.utf16)
             var range = (u.prefix { $0 == 32 || $0 == 9 }.count, u.count - (u.reversed().prefix { $0 == 32 || $0 == 9 }.count))
@@ -347,7 +350,7 @@ public final class LspServer: @unchecked Sendable {
 
     private func completions(uri: String, line: Int, character: Int) -> [LynValue] {
         let text = openDocs[uri] ?? ""
-        let lines = text.components(separatedBy: "\n")
+        let lines = Self.lines(text)
         let curLine = line < lines.count ? lines[line] : ""
         let prefix = String(curLine.prefix(character))
 
@@ -441,7 +444,7 @@ public final class LspServer: @unchecked Sendable {
 
     private func wordAt(uri: String, line: Int, character: Int) -> String {
         let text = openDocs[uri] ?? ""
-        let lines = text.components(separatedBy: "\n")
+        let lines = Self.lines(text)
         guard line >= 0 && line < lines.count else { return "" }
         let chars = Array(lines[line])
         guard character >= 0 && character <= chars.count else { return "" }
@@ -462,6 +465,14 @@ public final class LspServer: @unchecked Sendable {
 
     private func jsonRpcError(id: LynValue, code: Int, message: String) -> LynValue {
         .object([("jsonrpc", .string("2.0")), ("id", id), ("error", .object([("code", .int(Int64(code))), ("message", .string(message))]))])
+    }
+
+    /// The lines of a text, without their `\n` or `\r\n`. (Not with `components(separatedBy:)`: on Linux `\r\n` is one
+    /// Character there, and the text one line.)
+    static func lines(_ text: String) -> [String] {
+        text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { l in
+            String(l.last == "\r" ? l.dropLast() : l)
+        }
     }
 
     public static func uriToPath(_ uri: String) -> String? {
