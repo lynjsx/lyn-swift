@@ -358,9 +358,10 @@ public enum Queue {
         return LynCrypto.constantTimeEquals(owner, uid)
     }
 
+    /// How many jobs there are: `pending`, `delayed`, `reserved`, `failed`, and in `queues` those of each queue.
     public static func stats() -> [String: LynValue] {
         guard Db.isConnected() else {
-            return ["pending": .int(0), "delayed": .int(0), "reserved": .int(0), "failed": .int(0)]
+            return ["pending": .int(0), "delayed": .int(0), "reserved": .int(0), "failed": .int(0), "queues": [:]]
         }
         try? ensureTables()
         let now = Int64(Date().timeIntervalSince1970)
@@ -368,7 +369,11 @@ public enum Queue {
         let delayed = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NULL AND available_at > ?", bindings: [.int(now)]).first?["c"]?.int64Value) ?? 0
         let reserved = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NOT NULL").first?["c"]?.int64Value) ?? 0
         let failedCount = (try? Db.table("_lyn_failed_jobs").count()) ?? 0
-        return ["pending": .int(pending), "delayed": .int(delayed), "reserved": .int(reserved), "failed": .int(Int64(failedCount))]
+        let queues = (try? Db.select("SELECT queue, COUNT(*) AS c FROM _lyn_jobs GROUP BY queue ORDER BY queue")) ?? []
+        return [
+            "pending": .int(pending), "delayed": .int(delayed), "reserved": .int(reserved), "failed": .int(Int64(failedCount)),
+            "queues": .object(OrderedMap(queues.map { ($0["queue"]?.coercedString ?? "", $0["c"] ?? 0) }))
+        ]
     }
 
     public static func failed(limit: Int = 50) -> [[String: LynValue]] {
@@ -377,27 +382,35 @@ public enum Queue {
         return (try? Db.table("_lyn_failed_jobs").orderBy("id", "DESC").limit(limit).get()) ?? []
     }
 
+    /// Puts a failed job, or all of them, back into its queue. Returns how many.
     @discardableResult
     public static func retryFailed(id: Int64? = nil) throws -> Int {
         try ensureTables()
-        let rows: [[String: LynValue]]
-        if let id {
-            rows = try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).get()
-        } else {
-            rows = try Db.table("_lyn_failed_jobs").get()
-        }
+        let ids = try id.map { [$0] } ?? Db.query("SELECT id FROM _lyn_failed_jobs ORDER BY id").compactMap { $0["id"]?.int64Value }
         var count = 0
-        for row in rows {
-            guard let fid = row["id"]?.int64Value,
-                  let name = row["name"]?.stringValue,
-                  let queue = row["queue"]?.stringValue
-            else { continue }
-            let payload = (row["payload"]?.stringValue.flatMap { try? LynValue.parseJSON($0).dictionaryValue }) ?? [:]
-            _ = try dispatch(name, payload: payload, queue: queue)
-            _ = try Db.table("_lyn_failed_jobs").where("id", "=", .int(fid)).delete()
-            count += 1
-        }
+        for one in ids where try retry(one) != nil { count += 1 }
         return count
+    }
+
+    /// Puts one failed job back and returns its new id; nil when there is none (any more).
+    static func retry(_ id: Int64) throws -> Int64? {
+        try Db.transaction {
+            guard let row = try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).first(), let name = row["name"]?.stringValue, let queue = row["queue"]?.stringValue,
+                  // (two at once: the one that takes it away puts it back)
+                  try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).delete() > 0 else { return nil }
+            guard let payload = try? LynValue.parseJSON(row["payload"]?.coercedString ?? "").dictionaryValue else { throw LynFrameworkError("The payload of the failed job \(id) isn't a JSON object, so it can't run again") }
+            return try dispatch(name, payload: payload, queue: queue)
+        }
+    }
+
+    /// Runs ready jobs of several queues, one at a time, so that a job in an earlier queue goes first.
+    static func work(queues: [String], maxJobs: Int) throws -> Int {
+        var done = 0
+        while done < maxJobs {
+            guard try queues.contains(where: { try work(queue: $0, maxJobs: 1) > 0 }) else { break }
+            done += 1
+        }
+        return done
     }
 
     /// Returns how many there were.

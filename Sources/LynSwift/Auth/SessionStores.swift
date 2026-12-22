@@ -81,21 +81,42 @@ public final class MemorySessions: SessionStore {
 /// In the table `_lyn_sessions`: they outlive a restart, and the processes that share the database share them.
 public final class DatabaseSessions: SessionStore {
     private let connection: String
+    private let isReady: Locked<Bool>
 
     public init(connection: String = "default") throws {
         self.connection = connection
+        isReady = Locked(true)
+        try Self.createTable(connection)
+    }
+
+    /// Opens the database with the first session, not before.
+    init(whenUsed connection: String) {
+        self.connection = connection
+        isReady = Locked(false)
+    }
+
+    private func db() throws -> DbConnection {
+        try isReady.withLock { ready in
+            if ready { return }
+            try Self.createTable(connection)
+            ready = true
+        }
+        return try Db.connection(connection)
+    }
+
+    private static func createTable(_ connection: String) throws {
         let db = try Db.connection(connection)
         _ = try db.execute("CREATE TABLE IF NOT EXISTS _lyn_sessions (id TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL)")
         _ = try db.execute("CREATE INDEX IF NOT EXISTS _lyn_sessions_expires ON _lyn_sessions (expires_at)")
     }
 
     public func load(_ key: String) throws -> SessionData? {
-        try Db.connection(connection).query("SELECT data FROM _lyn_sessions WHERE id = ?", [.string(key)])
+        try db().query("SELECT data FROM _lyn_sessions WHERE id = ?", [.string(key)])
             .first?["data"]?.stringValue.flatMap { SessionData(json: $0) }
     }
 
     public func save(_ key: String, _ session: SessionData) throws {
-        let db = try Db.connection(connection)
+        let db = try self.db()
         if Int.random(in: 0..<100) == 0 {
             _ = try db.execute("DELETE FROM _lyn_sessions WHERE expires_at < ?", [.int(Int64(Date().timeIntervalSince1970))])
         }
@@ -107,7 +128,7 @@ public final class DatabaseSessions: SessionStore {
 
     public func change(_ key: String, _ body: (inout SessionData) -> Void) throws -> SessionData? {
         // The write lock first: another process' change is read here, not overwritten
-        try Db.connection(connection).transaction {
+        try db().transaction {
             guard var s = try load(key) else { return nil }
             body(&s)
             try save(key, s)
@@ -116,7 +137,7 @@ public final class DatabaseSessions: SessionStore {
     }
 
     public func delete(_ key: String) throws {
-        _ = try Db.connection(connection).execute("DELETE FROM _lyn_sessions WHERE id = ?", [.string(key)])
+        _ = try db().execute("DELETE FROM _lyn_sessions WHERE id = ?", [.string(key)])
     }
 }
 

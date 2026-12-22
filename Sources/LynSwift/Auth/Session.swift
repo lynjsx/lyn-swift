@@ -41,10 +41,8 @@ public enum Session {
     }
 
     /// The store of an app whose bootstrap file didn't choose one.
-    static func useDefault(_ make: () throws -> any SessionStore) rethrows {
-        if settings.withLock({ $0.isChosen }) { return }
-        let store = try make()
-        settings.withLock { $0.store = store }
+    static func useDefault(_ store: any SessionStore) {
+        settings.withLock { if !$0.isChosen { $0.store = store } }
     }
 
     /// How long a session lasts after its last use: 2 hours, unless you say otherwise.

@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// Fixed-window Rate Limiter (H-14):
 /// - Bounded in-memory mode (`maxMemoryBuckets = 10_000`, evicting expired first, then oldest)
@@ -97,32 +102,48 @@ public enum RateLimiter {
         }
     }
 
+    /// How often `key` was used in its window, without using it.
+    static func hits(key: String) -> Int {
+        let now = Date().timeIntervalSince1970
+        return state.withLock { st in
+            if let dir = st.directory { return stored(path(dir, key), now)?.hits ?? 0 }
+            return st.buckets[key].flatMap { $0.resetAt > now ? $0.hits : nil } ?? 0
+        }
+    }
+
+    /// An address as limits count it: an IPv6 visitor has a /64 network of addresses to change between.
+    static func addressKey(_ ip: String) -> String {
+        var a = in6_addr()
+        guard ip.contains(":"), inet_pton(AF_INET6, ip, &a) == 1 else { return ip }
+        let b = withUnsafeBytes(of: &a) { Array($0) }
+        if b[..<10].allSatisfy({ $0 == 0 }) {
+            if b[10] == 0xff && b[11] == 0xff { return b[12...].map(String.init).joined(separator: ".") }
+            if b[10...] == [0, 0, 0, 0, 0, 1] { return "::1" }
+        }
+        return b[..<8].map { String(format: "%02x", $0) }.joined() + "/64"
+    }
+
+    private static func path(_ dir: String, _ key: String) -> String { (dir as NSString).appendingPathComponent("rl_\(LynCrypto.sha256Hex(key)).json") }
+
+    private static func stored(_ path: String, _ now: TimeInterval) -> (hits: Int, resetAt: TimeInterval)? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let obj = (try? LynValue.parseJSON(data))?.objectValue,
+              let resetAt = obj["resetAt"]?.doubleValue, let hits = obj["hits"]?.intValue, resetAt > now else { return nil }
+        return (hits, resetAt)
+    }
+
     public static func clear(key: String) {
         state.withLock { st in
             st.buckets.removeValue(forKey: key)
             st.insertionOrder.removeAll { $0 == key }
-            if let dir = st.directory {
-                let path = (dir as NSString).appendingPathComponent("rl_\(LynCrypto.sha256Hex(key)).json")
-                try? FileManager.default.removeItem(atPath: path)
-            }
+            if let dir = st.directory { try? FileManager.default.removeItem(atPath: path(dir, key)) }
         }
     }
 
     private static func attemptFileBacked(dir: String, key: String, limit: Int, window: Int, now: TimeInterval) -> Result {
         try? FilePermissions.ensurePrivateDirectory(dir)
-        let path = (dir as NSString).appendingPathComponent("rl_\(LynCrypto.sha256Hex(key)).json")
+        let path = path(dir, key)
         return state.withLock { _ in
-            var hits = 0
-            var resetAt = now + Double(window)
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-               let val = try? LynValue.parseJSON(data),
-               let obj = val.objectValue,
-               let storedReset = obj["resetAt"]?.doubleValue,
-               let storedHits = obj["hits"]?.intValue,
-               storedReset > now {
-                hits = storedHits
-                resetAt = storedReset
-            }
+            var (hits, resetAt) = stored(path, now) ?? (0, now + Double(window))
             if hits >= limit {
                 let retry = max(1, Int(ceil(resetAt - now)))
                 return Result(allowed: false, limit: limit, remaining: 0, retryAfter: retry)

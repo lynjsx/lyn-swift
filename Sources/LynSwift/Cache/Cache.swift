@@ -8,8 +8,24 @@ public protocol CacheStoreProtocol: Sendable {
     func flush()
 }
 
+/// What a cache keeps under a key, without the value.
+public struct CacheEntry: Sendable, Equatable {
+    public let key: String
+    public let bytes: Int
+    /// Seconds since 1970, or nil for one that stays
+    public let expiresAt: Int64?
+
+    public init(key: String, bytes: Int, expiresAt: Int64?) { self.key = key; self.bytes = bytes; self.expiresAt = expiresAt }
+}
+
+/// A store that can say what it keeps: Lyn Studio lists the keys.
+public protocol CacheListing {
+    /// Some of what the store keeps, at most `limit`.
+    func entries(limit: Int) throws -> [CacheEntry]
+}
+
 /// Thread-safe in-memory cache with TTL expiry and tag flushing.
-public final class MemoryCache: CacheStoreProtocol, @unchecked Sendable {
+public final class MemoryCache: CacheStoreProtocol, CacheListing, @unchecked Sendable {
     private struct Entry {
         let value: LynValue
         let expiresAt: TimeInterval?
@@ -58,6 +74,15 @@ public final class MemoryCache: CacheStoreProtocol, @unchecked Sendable {
         _ = state.withLock { $0.entries.removeValue(forKey: key) }
     }
 
+    public func entries(limit: Int) -> [CacheEntry] {
+        let now = Date().timeIntervalSince1970
+        return state.withLock { st in
+            st.entries.filter { ($0.value.expiresAt ?? .infinity) > now }.keys.sorted().prefix(limit).map { key in
+                CacheEntry(key: key, bytes: st.entries[key]!.value.toJSONData().count, expiresAt: st.entries[key]!.expiresAt.map { Int64($0) })
+            }
+        }
+    }
+
     public func flush() {
         state.withLock { st in
             st.entries.removeAll()
@@ -67,7 +92,7 @@ public final class MemoryCache: CacheStoreProtocol, @unchecked Sendable {
 }
 
 /// File-backed cache using `0700` dir and `0600` atomic files (H-30).
-public final class FileCache: CacheStoreProtocol, @unchecked Sendable {
+public final class FileCache: CacheStoreProtocol, CacheListing, @unchecked Sendable {
     public let directory: String
     private let lock = NSRecursiveLock()
 
@@ -96,7 +121,7 @@ public final class FileCache: CacheStoreProtocol, @unchecked Sendable {
 
     public func put(_ key: String, _ value: LynValue, ttlSeconds: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
-        var map = OrderedMap([("val", value)])
+        var map = OrderedMap([("val", value), ("key", .string(key))])
         if let ttl = ttlSeconds {
             map["exp"] = .double(Date().timeIntervalSince1970 + Double(max(1, ttl)))
         }
@@ -106,6 +131,20 @@ public final class FileCache: CacheStoreProtocol, @unchecked Sendable {
     public func forget(_ key: String) {
         lock.lock(); defer { lock.unlock() }
         try? FileManager.default.removeItem(atPath: filePath(for: key))
+    }
+
+    public func entries(limit: Int) throws -> [CacheEntry] {
+        lock.lock(); defer { lock.unlock() }
+        var out: [CacheEntry] = []
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory).sorted() where name.hasPrefix("cache_") && name.hasSuffix(".json") {
+            if out.count == limit { break }
+            guard let data = FileManager.default.contents(atPath: (directory as NSString).appendingPathComponent(name)), let entry = try? LynValue.parseJSON(data) else { continue }
+            let expires = entry["exp"]?.doubleValue
+            if let expires, expires <= Date().timeIntervalSince1970 { continue }
+            // (files that an older version wrote don't say their key)
+            out.append(CacheEntry(key: entry["key"]?.stringValue ?? name, bytes: data.count, expiresAt: expires.map { Int64($0) }))
+        }
+        return out.sorted { $0.key < $1.key }
     }
 
     public func flush() {
@@ -226,7 +265,7 @@ public final class RedisResp2Client: @unchecked Sendable {
 
 /// Keeps values in Redis (or Valkey), for an app on several servers. Every key starts with `prefix`, and `flush()`
 /// deletes only those. When Redis can't be reached there is nothing in the cache: pages get slower, and the log says why.
-public final class RedisCache: CacheStoreProtocol, @unchecked Sendable {
+public final class RedisCache: CacheStoreProtocol, CacheListing, @unchecked Sendable {
     private let redis: RedisResp2Client
     private let prefix: String
 
@@ -258,8 +297,23 @@ public final class RedisCache: CacheStoreProtocol, @unchecked Sendable {
 
     public func forget(_ key: String) { _ = ask(["DEL", prefix + key]) }
 
+    private var pattern: String { prefix.map { "*?[]\\".contains($0) ? "\\\($0)" : String($0) }.joined() + "*" }
+
+    public func entries(limit: Int) throws -> [CacheEntry] {
+        var out: [CacheEntry] = [], seen: Set<String> = [], cursor = "0"
+        repeat {
+            guard let part = try redis.command(["SCAN", cursor, "MATCH", pattern, "COUNT", "200"]).arrayValue, part.count == 2, let next = part[0].stringValue else { break }
+            for key in (part[1].arrayValue ?? []).compactMap(\.stringValue) where key.hasPrefix(prefix) && out.count < limit && seen.insert(key).inserted {
+                let left = try redis.command(["TTL", key]).int64Value ?? -2
+                if left == -2 { continue } // (gone meanwhile)
+                out.append(CacheEntry(key: String(key.dropFirst(prefix.count)), bytes: try redis.command(["STRLEN", key]).intValue ?? 0, expiresAt: left < 0 ? nil : Int64(Date().timeIntervalSince1970) + left))
+            }
+            cursor = next
+        } while cursor != "0" && out.count < limit
+        return out.sorted { $0.key < $1.key }
+    }
+
     public func flush() {
-        let pattern = prefix.map { "*?[]\\".contains($0) ? "\\\($0)" : String($0) }.joined() + "*"
         var cursor = "0"
         repeat {
             guard let part = ask(["SCAN", cursor, "MATCH", pattern, "COUNT", "500"])?.arrayValue, part.count == 2, let next = part[0].stringValue else { return }
@@ -277,6 +331,8 @@ public enum Cache {
     public static func use(_ store: any CacheStoreProtocol) {
         storeBox.current = store
     }
+
+    static var store: any CacheStoreProtocol { storeBox.current }
 
     public static func reset() {
         storeBox.current = MemoryCache()

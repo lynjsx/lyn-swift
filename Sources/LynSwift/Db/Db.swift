@@ -16,6 +16,19 @@ public struct SqlQueryLog: Sendable {
     public let bindings: [LynValue]
     public let durationMs: Double
     public let rowCount: Int
+    /// The connection's name
+    public let connection: String
+    /// When it began, in seconds since 1970
+    public let time: Double
+
+    public init(sql: String, bindings: [LynValue], durationMs: Double, rowCount: Int, connection: String = "default", time: Double = Date().timeIntervalSince1970) {
+        self.sql = sql
+        self.bindings = bindings
+        self.durationMs = durationMs
+        self.rowCount = rowCount
+        self.connection = connection
+        self.time = time
+    }
 }
 
 /// Thread-safe SQLite3 database connection with WAL mode, prepared statements,
@@ -113,8 +126,47 @@ public final class DbConnection: @unchecked Sendable {
             }
         }
         let ms = Date().timeIntervalSince(start) * 1000.0
-        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: rows.count))
+        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: rows.count, connection: name, time: start.timeIntervalSince1970))
         return rows
+    }
+
+    /// Runs `body` while no other thread uses this connection.
+    func exclusively<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock(); defer { lock.unlock() }
+        return try body()
+    }
+
+    /// The rows of a query with their columns in order, for tools that show them: the first `keep`, and how many there are.
+    /// Binary values are a text that says so, and whole numbers past 2^53 are texts.
+    func list(_ sql: String, _ bindings: [LynValue] = [], keep: Int) throws -> Listing {
+        try Db.checkBindings(bindings)
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(h, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else { throw LynFrameworkError(String(cString: sqlite3_errmsg(h))) }
+        defer { sqlite3_finalize(prepared) }
+        try bindAll(stmt: prepared, bindings: bindings)
+        let names: [String] = (0..<sqlite3_column_count(prepared)).map { sqlite3_column_name(prepared, $0).map { String(cString: $0) } ?? "" }
+        var rows: [LynValue] = [], count = 0
+        while true {
+            let step = sqlite3_step(prepared)
+            if step == SQLITE_DONE { return Listing(columns: names, rows: rows, count: count) }
+            guard step == SQLITE_ROW else { throw LynFrameworkError(String(cString: sqlite3_errmsg(h))) }
+            count += 1
+            if count > keep { continue }
+            var row = OrderedMap()
+            for (i, name) in names.enumerated() { row[name] = shown(prepared, Int32(i)) }
+            rows.append(.object(row))
+        }
+    }
+
+    private func shown(_ stmt: OpaquePointer, _ index: Int32) -> LynValue {
+        let type = sqlite3_column_type(stmt, index)
+        guard type == SQLITE_TEXT || type == SQLITE_BLOB else { return readColumn(stmt: stmt, index: index).pageSafe }
+        let bytes = sqlite3_column_blob(stmt, index).map { UnsafeRawBufferPointer(start: $0, count: Int(sqlite3_column_bytes(stmt, index))) }.map { Data($0) } ?? Data()
+        if type == SQLITE_TEXT, let text = String(data: bytes, encoding: .utf8) { return .string(text) }
+        let size = String(String(bytes.count).reversed().enumerated().flatMap { $0.offset > 0 && $0.offset % 3 == 0 ? [",", $0.element] : [$0.element] }.reversed())
+        return .string("binary, \(size) bytes: 0x\(LynCrypto.hexEncode(bytes.prefix(32)))\(bytes.count > 32 ? "..." : "")")
     }
 
     @discardableResult
@@ -136,7 +188,7 @@ public final class DbConnection: @unchecked Sendable {
         }
         let changes = Int(sqlite3_changes(h))
         let ms = Date().timeIntervalSince(start) * 1000.0
-        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: changes))
+        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: changes, connection: name, time: start.timeIntervalSince1970))
         return changes
     }
 
@@ -160,7 +212,7 @@ public final class DbConnection: @unchecked Sendable {
                 var step = sqlite3_step(prepared)
                 while step == SQLITE_ROW { step = sqlite3_step(prepared) }
                 guard step == SQLITE_DONE else { throw failed() }
-                Db.recordQueryLog(SqlQueryLog(sql: text, bindings: [], durationMs: Date().timeIntervalSince(begun) * 1000, rowCount: 0))
+                Db.recordQueryLog(SqlQueryLog(sql: text, bindings: [], durationMs: Date().timeIntervalSince(begun) * 1000, rowCount: 0, connection: name, time: begun.timeIntervalSince1970))
             }
         }
     }
@@ -257,7 +309,7 @@ public final class DbConnection: @unchecked Sendable {
             case .double(let d):
                 sqlite3_bind_double(stmt, param, d)
             case .string(let s):
-                sqlite3_bind_text(stmt, param, s, -1, transient)
+                sqlite3_bind_text(stmt, param, s, Int32(s.utf8.count), transient) // (a text can hold a NUL)
             case .array, .object:
                 throw LynFrameworkError("SQL bindings cannot contain raw array/object values (encode JSON explicitly)")
             }
@@ -273,10 +325,8 @@ public final class DbConnection: @unchecked Sendable {
         case SQLITE_FLOAT:
             return .double(sqlite3_column_double(stmt, index))
         case SQLITE_TEXT:
-            if let cStr = sqlite3_column_text(stmt, index) {
-                return .string(String(cString: cStr))
-            }
-            return .string("")
+            guard let text = sqlite3_column_text(stmt, index) else { return .string("") }
+            return .string(String(decoding: UnsafeBufferPointer(start: text, count: Int(sqlite3_column_bytes(stmt, index))), as: UTF8.self))
         case SQLITE_BLOB:
             let len = Int(sqlite3_column_bytes(stmt, index))
             if let ptr = sqlite3_column_blob(stmt, index), len > 0 {
@@ -312,6 +362,8 @@ public enum Db {
     }
 
     private static let store = Locked(Store())
+    /// Held while a registered database is opened, so that two first queries at once open it once
+    private static let opening = NSRecursiveLock()
     private static let queryListener = PerRequest<(@Sendable (SqlQueryLog) -> Void)?>(nil)
 
     public static func reset() {
@@ -325,13 +377,7 @@ public enum Db {
 
     @discardableResult
     public static func connect(_ dsn: String, name: String = "default", wal: Bool = true) throws -> DbConnection {
-        let path: String
-        if dsn.hasPrefix("sqlite:") {
-            path = String(dsn.dropFirst(7))
-        } else {
-            path = dsn
-        }
-        let conn = try DbConnection(name: name, path: path, dialect: .sqlite, wal: wal)
+        let conn = try DbConnection(name: name, path: sqlitePath(dsn), dialect: .sqlite, wal: wal)
         store.withLock { st in
             st.connections[name]?.close()
             st.connections[name] = conn
@@ -341,8 +387,15 @@ public enum Db {
 
     public static func register(name: String = "default", dsn: String, wal: Bool = true) {
         store.withLock { st in
-            st.lazyFactories[name] = { try DbConnection(name: name, path: dsn.hasPrefix("sqlite:") ? String(dsn.dropFirst(7)) : dsn, wal: wal) }
+            st.lazyFactories[name] = { try DbConnection(name: name, path: sqlitePath(dsn), wal: wal) }
         }
+    }
+
+    /// `sqlite:app.sqlite` and `app.sqlite` are files. Another database's address isn't: SQLite would make a file of that name.
+    private static func sqlitePath(_ dsn: String) throws -> String {
+        if dsn.hasPrefix("sqlite:") { return String(dsn.dropFirst(7)) }
+        if let kind = dsn.firstMatch(of: /^([A-Za-z][A-Za-z0-9+]+):/) { throw LynFrameworkError("Lyn Swift works with SQLite, and this database is \(kind.1): use sqlite:database/app.sqlite") }
+        return dsn
     }
 
     public static func isConnected(_ name: String = "default") -> Bool {
@@ -353,6 +406,8 @@ public enum Db {
         if let existing = store.withLock({ $0.connections[name] }) {
             return existing
         }
+        opening.lock(); defer { opening.unlock() }
+        if let existing = store.withLock({ $0.connections[name] }) { return existing }
         if let factory = store.withLock({ $0.lazyFactories[name] }) {
             let conn = try factory()
             store.withLock { $0.connections[name] = conn }
