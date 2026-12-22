@@ -98,7 +98,8 @@ complete names of Lyn.
 
 When Lyn finds nothing wrong in a file, the language server has `swiftc` type-check the project's Swift a moment after you
 stop typing, with the text in the editor, and shows its errors at their line of the `.lyns` file: names that aren't
-declared, types that don't fit, Swift that doesn't parse. It checks, and builds nothing, against the LynSwift module that
+declared, types that don't fit, Swift that doesn't parse. The project's other files are checked as they are saved, and
+their errors are shown when you open them. It checks, and builds nothing, against the LynSwift module that
 `lyns` was built with: two to four seconds for an app like `examples/coop`. The files it checks are in `.lyn-cache/lsp`. Without
 `swiftc` or that module the server says so once in its log and shows Lyn's errors only. `LYN_LSP_SWIFTC=0` turns it off.
 
@@ -110,7 +111,7 @@ The code of event handlers runs in the browser and isn't Swift that `swiftc` see
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lyns lsp
 # Content-Length: 327
 #
-# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-swift-lsp","version":"0.4.0"}}}
+# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-swift-lsp","version":"0.5.0"}}}
 ```
 
 ## Checks elsewhere

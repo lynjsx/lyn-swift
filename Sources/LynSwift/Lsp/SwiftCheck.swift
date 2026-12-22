@@ -57,11 +57,15 @@ public enum SwiftCheck {
         }
         let (status, output) = try run(args + names, timeout: timeout)
         if status == 0 { return [] }
-        let found = parse(output)
-        let ours = Set(paths + project.swiftFiles().map(standard))
-        // (an error in none of the project's files: the module, the toolchain, or Swift that Lyn wrote)
+        return try mine(parse(output), output: output, path: path, ours: Set(paths + project.swiftFiles().map(standard)), generated: dir)
+    }
+
+    /// Of what `swiftc` found, the errors in the file at `path`. Errors in none of the project's files (`ours`) are the
+    /// module's or the toolchain's, and then `swiftc` can't check; or they are in Swift that Lyn wrote (in `generated`),
+    /// and say nothing about the file.
+    static func mine(_ found: [CompileError], output: String, path: String, ours: Set<String>, generated: String) throws -> [CompileError] {
         if !found.contains(where: { ours.contains($0.file) }) {
-            if found.isEmpty || found.allSatisfy({ !$0.file.hasPrefix(dir) }) {
+            if found.isEmpty || found.allSatisfy({ !$0.file.hasPrefix(generated) }) {
                 throw Unavailable(description: output.split(separator: "\n").prefix(3).joined(separator: " "))
             }
             return []
