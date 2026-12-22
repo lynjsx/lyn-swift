@@ -29,7 +29,7 @@ struct CrudPage {
         let snake = Self.snake(letters), single = Self.singular(letters), many = Self.plural(single)
         let wanted = [snake, Self.snake(many), Self.snake(single), snake.filter { $0 != "_" }]
         let there = tables.contains(model) ? model : wanted.lazy.compactMap { w in tables.first { $0.lowercased() == w } }.first
-        let table = there ?? (model.contains("_") ? model.lowercased() : Self.snake(many))
+        let table = there ?? (model.contains("_") ? model.lowercased() : Self.table(of: letters))
         guard Self.isPlain(table) else {
             throw LynFrameworkError("The generator can't write a page for the table '\(table)': its name may only have letters, digits and underscores")
         }
@@ -235,6 +235,9 @@ struct CrudPage {
 
         """
     }
+
+    /// The table of a model: `BlogPost` is `blog_posts`.
+    static func table(of model: String) -> String { snake(plural(singular(model))) }
 
     private static func snake(_ s: String) -> String {
         s.replacingOccurrences(of: "([a-z0-9])([A-Z])", with: "$1_$2", options: .regularExpression).lowercased()

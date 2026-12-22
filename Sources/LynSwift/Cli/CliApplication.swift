@@ -93,7 +93,8 @@ public enum CliApplication {
         Generators, UI Kit, Mesh & Tooling:
           make <Name> [dir] [--island]          Create a .lyns component
           make:model <Name> [dir] [-m]          Create a model in app/models (+ migration)
-          make:crud <Model> [dir] [--fields=… --public --force]
+          make:crud <Model> [dir] [--fields=… --virtual --public --force]
+                                                A page to find, add, change and delete a table's rows
           make:migration <name> [dir]           Create timestamped SQL migration
           ui:list | ui:add <Name> | ui:export <file> | ui:install <bundle>
           split:plan [dir] [--replicas=1]       Print microservice --split topology
@@ -253,8 +254,12 @@ public enum CliApplication {
         guard let name = positionals(args).first else { Terminal.error("Usage: lyns make <ComponentName> [--island]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let island = args.contains("--island")
-        let clean = name.replacingOccurrences(of: ".lyns", with: "")
-        let compName = (clean as NSString).lastPathComponent
+        let clean = name.hasSuffix(".lyns") ? String(name.dropLast(5)) : name
+        let folders = clean.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let compName = folders.last ?? ""
+        guard compName.wholeMatch(of: /[A-Z][A-Za-z0-9_]*/) != nil, folders.dropLast().allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil }) else {
+            throw LynFrameworkError("'\(name)' isn't a component's name: Card, or cards/Card")
+        }
         let dest = (try generatedFolder(opened(dir), \.componentsDir) as NSString).appendingPathComponent("\(clean).lyns")
         let src = island
             ? "import LynSwift\n\nfunc \(compName)() -> LynNode {\n    var count = state(0)\n    return (<div class=\"card\"><h3>\(compName)</h3><button onClick={() => count = count + 1}>Count: {count}</button></div>)\n}\n"
@@ -266,7 +271,8 @@ public enum CliApplication {
     private static func cmdMakeModel(_ args: [String]) throws -> Int32 {
         guard let name = positionals(args).first else { Terminal.error("Usage: lyns make:model <Name> [dir] [-m]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
-        let table = name.lowercased() + "s"
+        guard name.wholeMatch(of: /[A-Z][A-Za-z0-9_]*/) != nil else { throw LynFrameworkError("'\(name)' isn't a model's name: Post, BlogPost") }
+        let table = CrudPage.table(of: name)
         let modelsDir = (try opened(dir).rootDir as NSString).appendingPathComponent("app/models")
         let dest = (modelsDir as NSString).appendingPathComponent("\(name).swift")
         let code = """
@@ -289,13 +295,13 @@ public enum CliApplication {
     }
 
     private static func cmdMakeCrud(_ args: [String]) throws -> Int32 {
-        guard let model = positionals(args).first else { Terminal.error("Usage: lyns make:crud <Model> [dir] [--fields=title,price:float] [--public] [--force]\n"); return 1 }
+        guard let model = positionals(args).first else { Terminal.error("Usage: lyns make:crud <Model> [dir] [--fields=title,price:float] [--virtual] [--public] [--force]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let project = try opened(dir)
         guard FileManager.default.changeCurrentDirectoryPath(project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
         if !Db.isConnected() { Db.register(dsn: project.config.dsn) }
         let path = try UiKit.generateCrud(
-            model: model, fields: UiKit.crudFields(flagValue("--fields", in: args) ?? ""), projectDir: project.rootDir, isPublic: args.contains("--public"), force: args.contains("--force")
+            model: model, fields: UiKit.crudFields(flagValue("--fields", in: args) ?? ""), projectDir: project.rootDir, isPublic: args.contains("--public"), virtual: args.contains("--virtual"), force: args.contains("--force")
         )
         print("Generated CRUD page: \(path)")
         return 0
@@ -400,7 +406,7 @@ public enum CliApplication {
     /// Flags that take a value as the next argument (`--port 8080`), which is not a folder or a name.
     private static let valueFlags: Set<String> = [
         "--host", "--port", "--replicas", "--service", "--out", "--format", "--queue", "--max-jobs", "--steps",
-        "--dir", "--name", "--version", "--out-swift", "--out-js", "--status", "--path"
+        "--dir", "--name", "--version", "--out-swift", "--out-js", "--status", "--path", "--fields"
     ]
 
     /// The arguments that are neither flags nor the values of flags.

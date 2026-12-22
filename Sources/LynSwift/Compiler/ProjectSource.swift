@@ -81,8 +81,11 @@ extension LynProject {
         reloadConfig()
         if let p = config.problem { throw p }
         let before = compileAll().problems
-        let (files, _, after) = compileAll(replacing: (path, text))
-        if let new = after.first(where: { e in !before.contains { $0.file == e.file && $0.message == e.message } }) { throw new }
+        let (files, declared, after) = compileAll(replacing: (path, text))
+        func has(_ list: [CompileError], _ e: CompileError) -> Bool { list.contains { $0.file == e.file && $0.message == e.message } }
+        // (a file names one problem at a time: one that was broken before may name its next one now)
+        let broken = Set(before.map(\.file)).subtracting([path])
+        if let new = after.first(where: { !has(before, $0) && (has(declared, $0) || !broken.contains($0.file)) }) { throw new }
         guard let url else { return }
         let taken = routePlan(files).pages.first { $0.pattern == url && $0.file != path }.map(\.file)
             ?? files.first { $0.filePath != path && $0.serverFunctions.contains { $0.route?.method == "GET" && $0.route?.path == url } }?.filePath

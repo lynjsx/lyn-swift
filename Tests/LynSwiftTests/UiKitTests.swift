@@ -68,7 +68,7 @@ final class UiKitTests: ServerTestCase {
 
     func testTheNamesOfACrudPage() throws {
         let dir = try folder()
-        for (model, file, path) in [("BlogPost", "BlogPost", "/blog-posts"), ("blog_posts", "BlogPost", "/blog-posts"), ("Category", "Category", "/categories"), ("categories", "Category", "/categories"), ("Address", "Address", "/address")] {
+        for (model, file, path) in [("BlogPost", "BlogPost", "/blog-posts"), ("blog_posts", "BlogPost", "/blog-posts"), ("Category", "Category", "/categories"), ("categories", "Category", "/categories"), ("Address", "Address", "/addresses")] {
             let made = try UiKit.generateCrud(model: model, fields: UiKit.crudFields("title, price:float:nullable, in_stock:bool"), projectDir: dir, isPublic: true, force: true)
             let text = try String(contentsOfFile: made, encoding: .utf8)
             XCTAssertTrue(made.hasSuffix("/\(file)Manager.lyns"), "\(model): \(made)")
