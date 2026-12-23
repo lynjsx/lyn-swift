@@ -52,9 +52,7 @@ public struct UploadedFile: Sendable, Equatable {
         // Strip control characters (0x00..0x1F, 0x7F)
         s = String(s.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })
         // Strip leading dots and spaces
-        while let first = s.first, first == "." || first == " " || first == "\t" {
-            s.removeFirst()
-        }
+        s = String(s.drop { $0 == "." || $0 == " " || $0 == "\t" })
         s = s.trimmingCharacters(in: .whitespaces)
         // Truncate safely to 200 UTF-8 bytes
         if s.utf8.count > 200 {
