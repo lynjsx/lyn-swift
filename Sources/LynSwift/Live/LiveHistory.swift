@@ -79,15 +79,39 @@ extension RedisLiveTransport: LiveHistory {
         return (Array(events.sorted { ($0.id, $0.channel) > ($1.id, $1.channel) }.prefix(limit)), last.sorted { ($0.id, $0.channel) > ($1.id, $1.channel) }.map(\.channel))
     }
 
+    /// Numbers an event, keeps it and tells who listens to Redis, in one step. In several, a page that asks in between could
+    /// get a later event first, and would never ask for this one.
+    ///
+    /// KEYS: the last number, the channel's events, who listens. ARGV: the event as JSON without its number, how many events a
+    /// channel keeps, for how many seconds, the clock.
+    static let publishing = """
+        local id = redis.call('INCR', KEYS[1])
+        if id < tonumber(ARGV[4]) then
+            id = tonumber(ARGV[4])
+            redis.call('SET', KEYS[1], string.format('%.0f', id))
+        end
+        local event = '{"id":' .. string.format('%.0f', id) .. ',' .. string.sub(ARGV[1], 2)
+        redis.call('ZADD', KEYS[2], string.format('%.0f', id), event)
+        redis.call('ZREMRANGEBYRANK', KEYS[2], 0, -(tonumber(ARGV[2]) + 1))
+        redis.call('EXPIRE', KEYS[2], ARGV[3])
+        redis.call('PUBLISH', KEYS[3], event)
+        return id
+        """
+
+    /// KEYS: the last number, the events of each channel. ARGV: after which number, how many of each channel.
+    static let reading = """
+        local found = {redis.call('GET', KEYS[1])}
+        for i = 2, #KEYS do
+            found[i] = redis.call('ZRANGEBYSCORE', KEYS[i], '(' .. ARGV[1], '+inf', 'LIMIT', 0, ARGV[2])
+        end
+        return found
+        """
+
     func add(channel: String, event: String, payload: LynValue) throws -> LiveEvent {
-        guard let id = try client.command(["INCR", "\(prefix):seq"]).int64Value else { throw LynFrameworkError("Redis gave the event no number") }
-        let ev = LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: Int64(Date().timeIntervalSince1970))
-        let key = "\(prefix):ch:\(channel)", json = ev.toLynValue().toJSONString()
-        _ = try client.command(["ZADD", key, String(id), json])
-        _ = try client.command(["ZREMRANGEBYRANK", key, "0", "-501"])
-        _ = try client.command(["EXPIRE", key, "3600"])
-        _ = try client.command(["PUBLISH", "\(prefix):pubsub:\(channel)", json])
-        return ev
+        let now = Int64(Date().timeIntervalSince1970)
+        let json = LynValue.object([("channel", .string(channel)), ("event", .string(event)), ("payload", payload), ("createdAt", .int(now))]).toJSONString()
+        guard let id = try client.command(["EVAL", Self.publishing, "3", "\(prefix):seq", "\(prefix):ch:\(channel)", "\(prefix):pubsub:\(channel)", json, "500", "3600", String(LiveEvent.clock)]).int64Value else { throw LynFrameworkError("Redis gave the event no number") }
+        return LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: now)
     }
 }
 

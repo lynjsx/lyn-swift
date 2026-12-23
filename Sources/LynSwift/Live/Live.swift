@@ -16,6 +16,11 @@ public struct LiveEvent: Sendable {
             ("createdAt", .int(createdAt))
         ])
     }
+
+    static var clock: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+    /// The number of the event after `last`: at least the clock's milliseconds, wherever events are kept. A page that is open
+    /// asks for what came after the last number it saw, also when the app was started again, or its store begins empty.
+    static func number(after last: Int64) -> Int64 { max(last + 1, clock) }
 }
 
 public protocol LiveTransportProtocol: Sendable {
@@ -28,8 +33,12 @@ public protocol LiveTransportProtocol: Sendable {
 /// Default SQL/Memory Live transport (`_lyn_live_events` when DB is connected, else in-memory ring).
 public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Sendable {
     private struct MemState {
-        var seq: Int64 = 0
+        /// The last number given
+        var seq = LiveEvent.clock
+        /// Events up to this number aren't here: they are from before this process, or had to go
+        var gone: Int64
         var events: [LiveEvent] = []
+        init() { gone = seq }
     }
     private let mem = Locked(MemState())
 
@@ -62,7 +71,11 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
     func store(_ channel: String, _ event: String, _ payload: LynValue) throws -> LiveEvent {
         let now = Int64(Date().timeIntervalSince1970)
         try makeTable()
-        let id = try Db.table(Self.table).insert(["channel": .string(channel), "event": .string(event), "payload": .string(payload.toJSONString()), "created_at": .int(now)])
+        // (sqlite_sequence has the last number, also when its row is gone)
+        let id = try Db.insertGetId("""
+            INSERT INTO \(Self.table) (id, channel, event, payload, created_at)
+            VALUES (MAX(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = '\(Self.table)')), ?, ?, ?, ?)
+            """, [.int(LiveEvent.clock), .string(channel), .string(event), .string(payload.toJSONString()), .int(now)])
         return LiveEvent(id: Int64(id), channel: channel, event: event, payload: payload, createdAt: now)
     }
 
@@ -72,10 +85,10 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
     func remember(_ channel: String, _ event: String, _ payload: LynValue) -> LiveEvent {
         let now = Int64(Date().timeIntervalSince1970)
         return mem.withLock { st in
-            st.seq += 1
+            st.seq = LiveEvent.number(after: st.seq)
             let ev = LiveEvent(id: st.seq, channel: channel, event: event, payload: payload, createdAt: now)
             st.events.append(ev)
-            if st.events.count > 2000 { st.events.removeFirst(st.events.count - 2000) }
+            if st.events.count > 2000 { st.gone = st.events.removeFirst().id }
             return ev
         }
     }
@@ -101,7 +114,11 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
         }
         return mem.withLock { st in
             let evs = Array(st.events.filter { $0.id > after && chSet.contains($0.channel) }.prefix(limit))
-            return (evs.count == limit ? evs[limit - 1].id : st.seq, evs)
+            let cursor = evs.count == limit ? evs[limit - 1].id : st.seq
+            guard after > 0, after < st.gone else { return (cursor, evs) }
+            // What came in between isn't known: the other channels may have changed too. The page hears that once
+            let known = Set(evs.map(\.channel)), now = Int64(Date().timeIntervalSince1970)
+            return (cursor, evs + channels.filter { !known.contains($0) }.map { LiveEvent(id: cursor, channel: $0, event: "change", payload: .null, createdAt: now) })
         }
     }
 
@@ -148,21 +165,21 @@ public final class RedisLiveTransport: LiveTransportProtocol, @unchecked Sendabl
     }
 
     public func since(channels: [String], after: Int64, limit: Int = 100) -> (cursor: Int64, events: [LiveEvent]) {
+        // In one step: read one by one, a channel may get an event after its turn, and the next channel a later one. Then
+        // nobody would ask for the first
+        let keys = ["\(prefix):seq"] + channels.map { "\(prefix):ch:\($0)" }
+        guard let answer = try? client.command(["EVAL", Self.reading, String(keys.count)] + keys + [String(after), String(limit)]).arrayValue else { return (after, []) }
         var collected: [LiveEvent] = []
-        for ch in channels {
-            if let arr = try? client.command(["ZRANGEBYSCORE", "\(prefix):ch:\(ch)", "(\(after)", "+inf", "LIMIT", "0", String(limit)]).arrayValue {
-                for item in arr {
-                    if let s = item.stringValue, let parsed = try? LynValue.parseJSON(s),
-                       let id = parsed["id"]?.int64Value, let evName = parsed["event"]?.stringValue {
-                        collected.append(LiveEvent(id: id, channel: ch, event: evName, payload: parsed["payload"] ?? .null, createdAt: parsed["createdAt"]?.int64Value ?? 0))
-                    }
-                }
+        for (ch, rows) in zip(channels, answer.dropFirst()) {
+            for case .string(let text) in rows.arrayValue ?? [] {
+                guard let parsed = try? LynValue.parseJSON(text), let id = parsed["id"]?.int64Value, let event = parsed["event"]?.stringValue else { continue }
+                collected.append(LiveEvent(id: id, channel: ch, event: event, payload: parsed["payload"] ?? .null, createdAt: parsed["createdAt"]?.int64Value ?? 0))
             }
         }
         collected.sort { $0.id < $1.id }
-        // The number is taken before the event is there: one that isn't there yet must not be counted as seen
+        // (nothing found: the last number isn't "seen", as a process with an older version takes it before its event is there)
         let found = Array(collected.prefix(limit))
-        return (found.last?.id ?? (after > 0 ? after : currentCursor()), found)
+        return (found.last?.id ?? (after > 0 ? after : answer.first?.stringValue.flatMap(Int64.init) ?? 0), found)
     }
 
     public func currentCursor() -> Int64 {
@@ -208,7 +225,7 @@ public final class MercureLiveTransport: LiveTransportProtocol, @unchecked Senda
     /// Hands an event to the hub.
     func hand(_ channel: String, _ event: String, _ payload: LynValue) throws -> (event: LiveEvent, answer: Outbound.HTTPResult) {
         let now = Int64(Date().timeIntervalSince1970)
-        let id = cursorSeq.withLock { c -> Int64 in c = max(c + 1, Int64(Date().timeIntervalSince1970 * 1000)); return c }
+        let id = cursorSeq.withLock { c -> Int64 in c = LiveEvent.number(after: c); return c }
         let ev = LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: now)
         let topic = topicPrefix + channel
         let jwt = signHs256Jwt(claims: ["mercure": .object(["publish": .array([.string(topic)])]), "exp": .int(now + 60)], secret: publisherKey)

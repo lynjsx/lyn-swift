@@ -150,6 +150,7 @@ These rules became stricter. An app that relied on the old ones has to change so
 - When a middleware refuses a function that a handler calls, the message of the caller's error is the `error` of the middleware's JSON. It was the JSON as text.
 - `${NAME}` in `.env` is what the program was started with, or else the file's `NAME`, wherever it stands. The file's came first, and only from a line above.
 - With an empty `LYN_ENV`, `APP_ENV` says whether this is production. An empty one meant that it isn't.
+- `Live.useRedis` publishes and reads with scripts. A Redis user whose rights are limited (ACL) needs `+eval`.
 
 What else is new:
 
@@ -160,6 +161,8 @@ What else is new:
   `<select>` shows the state from the start.
 - An app with a task whose time can't be read starts, and says in its log that the task never runs. It didn't start before; `try Schedule.check()` at the end of the bootstrap brings that back.
   `.cron("…")` doesn't throw any more, and needs no `try`.
+- [Live events](live.md#where-events-are) are numbered from the clock's milliseconds up. They began at 1 in each process of an app without a database, and in a Redis without its data: pages that were open showed no change
+  until the numbers had passed those they had seen. A page also hears of a change that came while its first value was being read.
 - Studio's tab [Activity](studio.md#activity) shows sent mail and scheduled tasks. For that, the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio` while developing, and nothing in production
   ([what is kept](studio.md#what-is-kept-for-these-pages)).
 - `Request.isProxied` is gone. For the address of whoever asks, use `request.clientIp()`.

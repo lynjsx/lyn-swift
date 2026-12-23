@@ -29,9 +29,22 @@ function redis(args, c) {
     }
     case 'DEL': { let n = 0; for (const k of args.slice(1)) n += data.delete(k) ? 1 : 0; return `:${n}\r\n`; }
     case 'INCR': { const n = +(data.get(key)?.[0] ?? 0) + 1; data.set(key, [String(n), 0]); return `:${n}\r\n`; }
-    case 'ZADD': { const set = data.get(key)?.[0] ?? []; set.push([+args[2], args[3]]); set.sort((a, b) => a[0] - b[0]); data.set(key, [set, 0]); return ':1\r\n'; }
+    case 'EVAL': { // Live's two scripts, the only ones that this knows, step by step (the Linux job has a real Redis)
+      const [, script, count, ...rest] = args, keys = rest.slice(0, +count), argv = rest.slice(+count);
+      if (script.includes("redis.call('PUBLISH', KEYS[3], event)") && keys.length === 3 && argv.length === 4) {
+        const [json, most, seconds, clock] = argv, id = Math.max(+(data.get(keys[0])?.[0] ?? 0) + 1, +clock);
+        data.set(keys[0], [String(id), 0]);
+        data.set(keys[1], [[...(data.get(keys[1])?.[0] ?? []), [id, `{"id":${id},${json.slice(1)}`]].slice(-most), Date.now() + seconds * 1000]);
+        return `:${id}\r\n`;
+      }
+      if (script.includes("redis.call('ZRANGEBYSCORE', KEYS[i], '(' .. ARGV[1]") && argv.length === 2) {
+        const after = (k) => (data.get(k)?.[0] ?? []).filter((e) => e[0] > +argv[0]).slice(0, +argv[1]).map((e) => e[1]);
+        return `*${keys.length}\r\n${bulk(data.get(keys[0])?.[0])}${keys.slice(1).map((k) => list(after(k))).join('')}`;
+      }
+      return '-ERR unknown script\r\n';
+    }
     case 'ZREVRANGE': return list([...(data.get(key)?.[0] ?? [])].reverse().slice(+args[2], +args[3] + 1).map((e) => e[1]));
-    case 'ZREMRANGEBYRANK': case 'EXPIRE': case 'PUBLISH': return ':0\r\n';
+    case 'ZCARD': return `:${(data.get(key)?.[0] ?? []).length}\r\n`;
     case 'TTL': { const v = data.get(key); return `:${!v ? -2 : v[1] ? Math.ceil((v[1] - Date.now()) / 1000) : -1}\r\n`; }
     case 'STRLEN': return `:${Buffer.byteLength(data.get(key)?.[0] ?? '')}\r\n`;
     case 'SCAN': { // two steps; a name can come twice, as in Redis

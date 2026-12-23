@@ -149,14 +149,18 @@ remove old ones now and then.
 Schedule.call("prune live events") { Live.prune(olderThanSeconds: 3600) }.hourly()
 ```
 
-`Live.useRedis(url: "rediss://:password@redis.example.com:6379")` keeps them in Redis instead, for servers without a common database. `Live.useMercure(hubUrl:, publisherKey:, subscriberKey:)` sends them to a [Mercure](https://mercure.rocks) hub, which pushes them to the pages at once.
+`Live.useRedis(url: "rediss://:password@redis.example.com:6379")` keeps them in Redis instead, for servers without a common database: the last 500 of each channel, for an hour. It uses scripts, so a Redis user whose rights are limited (ACL) needs `+eval`. `Live.useMercure(hubUrl:, publisherKey:, subscriberKey:)` sends them to a [Mercure](https://mercure.rocks) hub, which pushes them to the pages at once.
+
+An app without a database keeps the last 2,000 in its memory, and each process has its own.
+
+Events are numbered from the clock's milliseconds up, wherever they are kept. So pages that are open go on when the app is started again, and when its database or Redis begins empty. In memory, what came before the start is gone: a page that is open then is told once that its channels changed, with the payload `null`.
 
 While developing, [Lyn Studio](studio.md#activity) shows the channels and the last events under Activity, Live Hub, and can send one.
 
 Other programs can ask too: `GET /_lyn/live?channels=news&since=0` answers
 
 ```json
-{"cursor":7,"events":[{"id":7,"channel":"news","event":"change","payload":{"id":3},"createdAt":1781712345}]}
+{"cursor":1781712345678,"events":[{"id":1781712345678,"channel":"news","event":"change","payload":{"id":3},"createdAt":1781712345}]}
 ```
 
-and with `since=7` only what came after it. With `&stream=1` the answer has the form of server-sent events, for an `EventSource`. It stays open with `Live.push()`, and ends at once without.
+and with `since=1781712345678` only what came after it. With `&stream=1` the answer has the form of server-sent events, for an `EventSource`. It stays open with `Live.push()`, and ends at once without.

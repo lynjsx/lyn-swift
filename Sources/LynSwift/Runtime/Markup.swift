@@ -205,9 +205,9 @@ extension ComponentContext {
         }
         var out: T?
         if let channel {
-            let v = try load()
+            let cursor = Live.currentCursor(), v = try load()
             out = v
-            _ = live(name, channel: channel, initial: try LynJson.encode(v), rpc: rpc, args: rpc == nil ? [] : try args())
+            _ = live(name, channel: channel, initial: try LynJson.encode(v), rpc: rpc, args: rpc == nil ? [] : try args(), cursor: cursor)
         } else {
             _ = try liveAuto(name, rpc: rpc, args: rpc == nil ? [] : try args()) {
                 let v = try load()
