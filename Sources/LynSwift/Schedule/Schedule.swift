@@ -129,8 +129,9 @@ public final class ScheduledTask: @unchecked Sendable {
     public private(set) var expression: String
     public private(set) var timeZone: TimeZone = TimeZone(identifier: "UTC")!
     public private(set) var withoutOverlappingFlag: Bool = false
-    /// What is wrong with its time: then it never runs, and the app doesn't start
-    public private(set) var problem: String?
+    /// What is wrong with its time: then it never runs. The app says so when it starts, and so do `schedule:run` and Lyn Studio
+    public var problem: String? { wrongTime ?? wrongZone }
+    private var wrongTime: String?, wrongZone: String?
     private var whenGuard: (@Sendable () -> Bool)?
     private let action: @Sendable () throws -> Void
     /// What this process knows of its runs, for Lyn Studio
@@ -141,19 +142,16 @@ public final class ScheduledTask: @unchecked Sendable {
         self.description = description
         self.action = action
         self.expression = expression
-        do { cron = try CronExpression(expression) } catch {
-            cron = try! CronExpression("0 0 31 2 *") // (never)
-            problem = error.localizedDescription
-        }
+        cron = try! CronExpression("0 0 31 2 *") // (never)
+        cron(expression)
     }
 
+    @discardableResult public func cron(_ expr: String) -> ScheduledTask { at(expr) }
     private func at(_ expression: String) -> ScheduledTask {
-        do { cron = try CronExpression(expression) } catch { problem = error.localizedDescription }
         self.expression = expression
+        do { cron = try CronExpression(expression); wrongTime = nil } catch { wrongTime = error.localizedDescription }
         return self
     }
-
-    @discardableResult public func cron(_ expr: String) throws -> ScheduledTask { cron = try CronExpression(expr); expression = expr; problem = nil; return self }
     @discardableResult public func everyMinute() -> ScheduledTask { at("* * * * *") }
     @discardableResult public func everyFiveMinutes() -> ScheduledTask { at("*/5 * * * *") }
     @discardableResult public func hourly() -> ScheduledTask { at("0 * * * *") }
@@ -162,7 +160,7 @@ public final class ScheduledTask: @unchecked Sendable {
     @discardableResult public func weeklyOn(_ dow: Int, hour: Int = 0, minute: Int = 0) -> ScheduledTask { at("\(minute) \(hour) * * \(dow)") }
     @discardableResult public func weekdays() -> ScheduledTask { at("0 9 * * 1-5") }
     @discardableResult public func timezone(_ id: String) -> ScheduledTask {
-        if let tz = TimeZone(identifier: id) { self.timeZone = tz } else { problem = "There is no time zone '\(id)': write it as Europe/Berlin" }
+        if let tz = TimeZone(identifier: id) { timeZone = tz; wrongZone = nil } else { wrongZone = "There is no time zone '\(id)': write it as Europe/Berlin" }
         return self
     }
     @discardableResult public func withoutOverlapping() -> ScheduledTask { self.withoutOverlappingFlag = true; return self }
@@ -220,7 +218,7 @@ public enum Schedule {
         state.withLock { $0.tasks }
     }
 
-    /// Throws what is wrong with the times of the tasks. The app asks before it starts.
+    /// Throws what is wrong with the times of the tasks: for a bootstrap whose app shouldn't start then.
     public static func check() throws {
         for t in list() { if let p = t.problem { throw LynFrameworkError("Scheduled task '\(t.name)': \(p)") } }
     }

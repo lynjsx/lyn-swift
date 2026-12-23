@@ -180,12 +180,12 @@ final class InputAndStorageTests: ServerTestCase {
     // MARK: Times, and text areas
 
     func testTheTimesOfTasks() throws {
-        func task(_ set: (ScheduledTask) throws -> ScheduledTask) rethrows -> String { let t = try set(Schedule.call("t") {}); return "\(t.expression)\(t.problem.map { ": " + $0 } ?? "")" }
-        XCTAssertEqual(try [
-            task { $0.everyMinute() }, task { $0.everyFiveMinutes() }, task { $0.hourly() }, task { $0.daily() }, task { $0.dailyAt(3, 30) }, task { $0.dailyAt(99, -1) }, task { $0.weeklyOn(1, hour: 8) }, task { $0.weekdays() }, task { try $0.cron("5 4 * * 7") }
+        func task(_ set: (ScheduledTask) -> ScheduledTask) -> String { let t = set(Schedule.call("t") {}); return "\(t.expression)\(t.problem.map { ": " + $0 } ?? "")" }
+        XCTAssertEqual([
+            task { $0.everyMinute() }, task { $0.everyFiveMinutes() }, task { $0.hourly() }, task { $0.daily() }, task { $0.dailyAt(3, 30) }, task { $0.dailyAt(99, -1) }, task { $0.weeklyOn(1, hour: 8) }, task { $0.weekdays() }, task { $0.cron("5 4 * * 7") }
         ], ["* * * * *", "*/5 * * * *", "0 * * * *", "0 0 * * *", "30 3 * * *", "0 23 * * *", "0 8 * * 1", "0 9 * * 1-5", "5 4 * * 7"])
         XCTAssertTrue(task { $0.weeklyOn(9) }.contains("0 0 * * 9: "), "a day that there isn't is a problem, not another day")
-        XCTAssertThrowsError(try task { try $0.cron("a b c d e") })
+        XCTAssertTrue(task { $0.cron("a b c d e") }.hasPrefix("a b c d e: Invalid cron"))
         let sunday = Date(timeIntervalSince1970: 1_798_344_240) // (Sunday, 27 December 2026, 4:04)
         XCTAssertTrue(try CronExpression("4 4 * * 7").isDue(at: sunday, timeZone: .gmt)); XCTAssertTrue(try CronExpression("4 4 * * 0").isDue(at: sunday, timeZone: .gmt)); XCTAssertFalse(try CronExpression("4 4 * * 1-6").isDue(at: sunday, timeZone: .gmt))
     }

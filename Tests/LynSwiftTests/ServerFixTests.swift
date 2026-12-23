@@ -214,8 +214,19 @@ final class ServerFixTests: ServerTestCase {
         let results = Schedule.runDue()
         XCTAssertEqual(ran.current, 0)
         XCTAssertEqual(results.map(\.status), Array(repeating: "failed", count: 4))
-        XCTAssertThrowsError(try LynApp().serve(port: 0, blocking: false)) { XCTAssertTrue($0.localizedDescription.contains("'typo': Invalid cron"), $0.localizedDescription) }
-        for text in ["* * * *", "/ * * * *", "*/0 * * * *", "5-1 * * * *", "60 * * * *", ""] { XCTAssertThrowsError(try Schedule.call("x") {}.cron(text), text) }
+        // The app says so, and starts: nobody is without a site because of one task's time
+        let said = Locked<[String]>([])
+        ErrorLog.use { error, place in said.withLock { $0.append("\(place): \(error.localizedDescription)") } }
+        defer { ErrorLog.use(nil) }
+        let app = LynApp(), server = try app.serve(port: 0, blocking: false)
+        XCTAssertEqual(AppTester(origin: "http://127.0.0.1:\(server.boundPort)").get("/none").status, 404); withExtendedLifetime(app) { server.stop() }
+        XCTAssertEqual(said.current.count, 4); XCTAssertTrue(said.current.first?.hasPrefix("schedule: Scheduled task 'typo' never runs: Invalid cron") ?? false, "\(said.current)")
+        XCTAssertThrowsError(try Schedule.check()) { XCTAssertTrue($0.localizedDescription.contains("'typo': Invalid cron"), $0.localizedDescription) }
+        for text in ["* * * *", "/ * * * *", "*/0 * * * *", "5-1 * * * *", "60 * * * *", ""] { XCTAssertNotNil(Schedule.call("x") {}.cron(text).problem, text) }
+        // The newest time counts, and a zone that there isn't stays wrong whatever the time
+        XCTAssertNil(Schedule.call("x", expression: "bad") {}.daily().problem); XCTAssertNil(Schedule.call("x") {}.timezone("Mars").timezone("UTC").problem)
+        XCTAssertTrue(Schedule.call("x") {}.timezone("Mars").cron("0 8 * * *").problem?.contains("time zone 'Mars'") ?? false)
+        XCTAssertNoThrow(try { Schedule.reset(); try Schedule.check() }())
     }
 
     func testTheMercureHubGetsTheEventAsItIs() throws {

@@ -143,8 +143,8 @@ Each step sends an event on the channel `job:<id>`, which the rule in the bootst
 Tasks that run at certain times go in the bootstrap file too:
 
 ```swift
-try Schedule.call("remove old carts") { try db("carts").where("updated_at", "<", "2026-01-01").delete() }.dailyAt(3, 30)
-try Schedule.call("report") { try Queue.dispatch("report") }.cron("0 8 * * 1-5").timezone("Europe/Berlin").withoutOverlapping()
+Schedule.call("remove old carts") { try db("carts").where("updated_at", "<", "2026-01-01").delete() }.dailyAt(3, 30)
+Schedule.call("report") { try Queue.dispatch("report") }.cron("0 8 * * 1-5").timezone("Europe/Berlin").withoutOverlapping()
 Schedule.call("sync") { print("sync") }.everyFiveMinutes().when { Env.isProduction() }
 ```
 
@@ -179,11 +179,12 @@ While developing, [Lyn Studio](studio.md#activity) lists the tasks under Activit
 | --- | --- |
 | `.everyMinute()`, `.everyFiveMinutes()`, `.hourly()`, `.daily()` | |
 | `.dailyAt(3, 30)`, `.weeklyOn(1, hour: 8)`, `.weekdays()` | 3:30; Mondays at 8:00 (0 is Sunday); Monday to Friday at 9:00 |
-| `try ….cron("*/15 * * * *")` | Minute, hour, day of the month, month, day of the week. Numbers, `a-b`, `a,b`, `*/n`, and `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` |
+| `.cron("*/15 * * * *")` | Minute, hour, day of the month, month, day of the week. Numbers, `a-b`, `a,b`, `*/n`, and `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` |
 | `.timezone("Europe/Berlin")` | Times are in UTC without it |
 | `.when { … }` | Only if it says yes |
 | `.withoutOverlapping()` | Not while it still runs, on this machine |
 
-The app doesn't start with a wrong time: `Scheduled task 'report': Invalid cron value 'mon'`. Days are numbers.
+A task with a wrong time never runs; the others do. The app says so when it starts (`Scheduled task 'report' never runs: Invalid cron value 'mon'`: days are numbers), `schedule:run`
+reports it as failed each time, and Lyn Studio shows it. If your app shouldn't start then, end the bootstrap with `try Schedule.check()`.
 
 Tasks run one after another in one process. Let a long one dispatch a job. `Schedule.job("nightly", jobName: "export", payload: [:], expression: "0 2 * * *")` is short for that.

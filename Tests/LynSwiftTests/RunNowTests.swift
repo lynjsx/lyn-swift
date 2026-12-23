@@ -31,7 +31,7 @@ final class RunNowTests: ServerTestCase {
         Schedule.call("leaves") {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = ["-c", "while [ ! -e stop ]; do sleep 0.05; done"]
+            p.arguments = ["-c", "while [ -e lyn.json ] && [ ! -e stop ]; do sleep 0.05; done"]
             try p.run()
             note("leaves")
             exit(3)

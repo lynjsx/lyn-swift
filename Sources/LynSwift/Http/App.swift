@@ -258,7 +258,7 @@ public final class LynApp: @unchecked Sendable {
     /// Starts the built-in concurrent HTTP/1.1 server.
     @discardableResult
     public func serve(host: String = "127.0.0.1", port: UInt16 = 8080, blocking: Bool = true) throws -> HttpServer {
-        try Schedule.check()
+        for task in Schedule.list() { if let why = task.problem { ErrorLog.report(LynFrameworkError("Scheduled task '\(task.name)' never runs: \(why)"), at: "schedule") } }
         if studio != nil, let project, !ActivityStore.isTestRun {
             if !ActivityStore.isKeeping { ActivityStore.keepIn(project.cacheDir) }
             let store = ActivityStore(cacheDir: project.cacheDir)

@@ -43,7 +43,7 @@ enum AppCommands {
             print("Retried \(try Queue.retryFailed(id: Int64(id))) failed job(s).")
         case "schedule:list":
             if Schedule.list().isEmpty { print("No scheduled tasks.") }
-            for t in Schedule.list() { print("  \(t.expression)  \(t.name)\(t.withoutOverlappingFlag ? " [no-overlap]" : "")") }
+            for t in Schedule.list() { print("  \(t.expression)  \(t.name)\(t.withoutOverlappingFlag ? " [no-overlap]" : "")\(t.problem.map { " [never runs: \($0)]" } ?? "")") }
         case "schedule:run": return due()
         case "schedule:work":
             if args.contains("--once") { return due() }
