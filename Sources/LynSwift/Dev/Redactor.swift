@@ -91,8 +91,8 @@ struct Redactor {
         for secret in secrets.filter({ $0.utf8.count >= 4 }).sorted(by: { $0.count > $1.count }) {
             let json = String(LynValue.string(secret).toJSONString().dropFirst().dropLast())
             let percent = secret.addingPercentEncoding(withAllowedCharacters: Self.unreserved) ?? secret
-            for form in Set([secret, percent, percent.replacingOccurrences(of: "%20", with: "+"), json, Html.escape(secret)]) where text.contains(form) {
-                text = text.replacingOccurrences(of: form, with: Self.mask)
+            for form in Set([secret, percent, percent.replacingOccurrences(of: "%20", with: "+"), json, Html.escape(secret)]) {
+                text = text.replacingOccurrences(of: form, with: Self.mask, options: .literal)
             }
         }
         return Mask.secrets(text, known: known)

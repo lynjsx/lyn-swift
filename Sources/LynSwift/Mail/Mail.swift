@@ -364,11 +364,11 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
     /// Normalizes CR, LF, CRLF to `\n`, dot-stuffs leading `.` lines to `..`, then joins with `\r\n` (H-28).
     public static func dataSection(_ rawMime: String) -> String {
         let normalized = rawMime
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
+            .replacingOccurrences(of: "\r", with: "\n", options: .literal)
         let stuffed = normalized.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
             let s = String(line)
-            return s.hasPrefix(".") ? "." + s : s
+            return s.utf8.first == UInt8(ascii: ".") ? "." + s : s
         }
         return stuffed.joined(separator: "\r\n") + "\r\n.\r\n"
     }

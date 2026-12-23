@@ -22,7 +22,7 @@ enum Mask {
     /// - known: what `known()` gave, for who asks many times
     static func secrets(_ given: String, known: [String]) -> String {
         var text = given
-        for secret in known where text.contains(secret) { text = text.replacingOccurrences(of: secret, with: Self.text) }
+        for secret in known { text = text.replacingOccurrences(of: secret, with: Self.text, options: .literal) }
         if text.utf8.contains(0x40) { text = addresses(text) }
         guard text.utf8.contains(0x3D) else { return text }
         let all = NSRange(text.startIndex..., in: text)

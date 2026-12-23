@@ -196,49 +196,40 @@ public final class ComponentContext: @unchecked Sendable {
     }
 
     private func inject(_ attrs: String, into html: String) -> String {
-        let trimmed = html.trimmingCharacters(in: .whitespacesAndNewlines)
+        // (by bytes: a > with a combining mark behind it, where a text begins with one, isn't Swift's character ">")
+        let trimmed = Array(html.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
         // Inject onto single root element if balanced, else wrap in display:contents div
-        if trimmed.hasPrefix("<"), !trimmed.hasPrefix("<!"), !trimmed.hasPrefix("</"),
+        if trimmed.count > 1, trimmed[0] == UInt8(ascii: "<"), trimmed[1] != UInt8(ascii: "!"), trimmed[1] != UInt8(ascii: "/"),
            let openEnd = findOpeningTagEnd(trimmed),
            isSingleRootElement(trimmed, openEnd: openEnd) {
-            let idx = trimmed.index(trimmed.startIndex, offsetBy: openEnd)
-            let isSelfClosing = openEnd > 0 && trimmed[trimmed.index(before: idx)] == "/"
-            let insertAt = isSelfClosing ? trimmed.index(before: idx) : idx
-            var copy = trimmed
-            copy.insert(contentsOf: attrs, at: insertAt)
-            return copy
+            let at = trimmed[openEnd - 1] == UInt8(ascii: "/") ? openEnd - 1 : openEnd
+            return String(decoding: trimmed[..<at] + Array(attrs.utf8) + trimmed[at...], as: UTF8.self)
         }
         return "<div\(attrs) style=\"display:contents\">\(html)</div>"
     }
 
-    private func findOpeningTagEnd(_ html: String) -> Int? {
-        var inSingle = false
-        var inDouble = false
-        let chars = Array(html)
-        for i in 1..<chars.count {
-            let c = chars[i]
-            if c == "'" && !inDouble { inSingle.toggle() }
-            else if c == "\"" && !inSingle { inDouble.toggle() }
-            else if c == ">" && !inSingle && !inDouble { return i }
+    private func findOpeningTagEnd(_ html: [UInt8]) -> Int? {
+        var quote: UInt8 = 0
+        for i in 1..<html.count {
+            let c = html[i]
+            if quote != 0 { if c == quote { quote = 0 } } else if c == UInt8(ascii: "'") || c == UInt8(ascii: "\"") { quote = c } else if c == UInt8(ascii: ">") { return i }
         }
         return nil
     }
 
-    private func isSingleRootElement(_ html: String, openEnd: Int) -> Bool {
+    private func isSingleRootElement(_ html: [UInt8], openEnd: Int) -> Bool {
         // Extract root tag name
-        let chars = Array(html)
-        var j = 1
-        while j < openEnd && (chars[j].isLetter || chars[j].isNumber || chars[j] == "-" || chars[j] == "_") { j += 1 }
-        guard j > 1 else { return false }
-        let rootTag = String(chars[1..<j]).lowercased()
-        if Html.voidElements.contains(rootTag) || (openEnd > 0 && chars[openEnd - 1] == "/") {
-            return openEnd == chars.count - 1
+        func lower(_ b: UInt8) -> UInt8 { (0x41...0x5A).contains(b) ? b | 0x20 : b }
+        let bytes = html.map(lower)
+        let name = bytes[1..<openEnd].prefix { (0x61...0x7A).contains($0) || (0x30...0x39).contains($0) || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_") || $0 >= 0x80 }
+        guard !name.isEmpty else { return false }
+        let rootTag = String(decoding: name, as: UTF8.self)
+        if Html.voidElements.contains(rootTag) || html[openEnd - 1] == UInt8(ascii: "/") {
+            return openEnd == html.count - 1
         }
-        let lower = html.lowercased()
         let closingTag = "</\(rootTag)>"
-        guard lower.hasSuffix(closingTag) else { return false }
+        guard bytes.suffix(closingTag.utf8.count).elementsEqual(closingTag.utf8) else { return false }
         // Verify tag depth never drops to 0 before the final closing tag
-        let bytes = Array(lower.utf8)
         let openPat = Array("<\(rootTag)".utf8)
         let closePat = Array(closingTag.utf8)
         var depth = 0

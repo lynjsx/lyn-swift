@@ -238,11 +238,11 @@ public final class HttpServer: @unchecked Sendable {
         // Decode up to twice to catch double-encoding traversal attempts
         let once = rawPath.removingPercentEncoding ?? rawPath
         let decoded = once.removingPercentEncoding ?? once
-        if decoded.contains("\0") || decoded.contains("\\") { return nil }
-        let normalized = decoded.replacingOccurrences(of: "\\", with: "/")
-        let segments = normalized.split(separator: "/", omittingEmptySubsequences: true)
+        let plain = Html.signs(decoded)
+        if plain.contains("\0") || plain.contains("\\") { return nil }
+        let segments = decoded.split(separator: "/", omittingEmptySubsequences: true)
         guard !segments.isEmpty else { return nil }
-        for (idx, seg) in segments.enumerated() {
+        for (idx, seg) in plain.split(separator: "/").enumerated() {
             if seg == "." || seg == ".." { return nil }
             if seg.hasPrefix(".") {
                 // Allow only top-level `.well-known/`

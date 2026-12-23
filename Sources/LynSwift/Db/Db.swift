@@ -642,10 +642,9 @@ public enum Db {
     }
 
     public static func isValidIdentSegment(_ s: String) -> Bool {
-        guard let first = s.first,
-              (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") || first == "_"
-        else { return false }
-        return s.allSatisfy { ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z") || ($0 >= "0" && $0 <= "9") || $0 == "_" }
+        func isLetter(_ c: UInt8) -> Bool { (0x61...0x7A).contains(c) || (0x41...0x5A).contains(c) || c == 0x5F }
+        guard let first = s.utf8.first, isLetter(first) else { return false }
+        return s.utf8.allSatisfy { isLetter($0) || (0x30...0x39).contains($0) }
     }
 
     public static func checkBindings(_ bindings: [LynValue]) throws {

@@ -269,7 +269,8 @@ final class GuardsAndServicesTests: ServerTestCase {
         for (env, peer, said) in [("development", "127.0.0.1", "no route to 10.0.0.7"), ("development", "192.0.2.7", "Remote service 'billing' unavailable"), ("production", "127.0.0.1", "Remote service 'billing' unavailable")] {
             Env.set("LYN_ENV", env); ServerRegistry.configure(debug: true)
             answers.current = Array(repeating: .failure(LynFrameworkError("no route to 10.0.0.7")), count: 2)
-            XCTAssertEqual(try RequestScope.run(Request(uri: "/", headers: ["host": "localhost"], remoteAddr: peer)) { try call() }, "502 \(said)", "\(env) \(peer)")
+            tester.fromIp(peer)
+            XCTAssertEqual(try call(), "502 \(said)", "\(env) \(peer)")
         }
     }
 

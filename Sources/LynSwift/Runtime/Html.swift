@@ -98,7 +98,7 @@ public indirect enum LynNode: Sendable {
                 inner = (tv.unicodeScalars.first.map { $0 == "\n" || $0 == "\r" } ?? false ? "\n" : "") + Html.escape(tv)
             } else if lowerTag == "style" {
                 inner = children.map { $0.renderRawText() }.joined()
-                    .replacingOccurrences(of: "</style", with: "<\\/style", options: .caseInsensitive)
+                    .replacingOccurrences(of: "</style", with: "<\\/style", options: [.caseInsensitive, .literal])
             } else if lowerTag == "script" {
                 inner = children.map { $0.renderRawText() }.joined()
                     .replacingOccurrences(of: "</script", with: "<\\/script", options: [.caseInsensitive, .literal])
@@ -179,6 +179,13 @@ public enum Html {
         return String(decoding: out, as: UTF8.self)
     }
 
+    /// A text in which to look for signs such as / : . and \. A sign with a mark behind it (U+0301, U+FE0F) is one of Swift's
+    /// characters and isn't that sign, while browsers and file systems see the sign. Here all that isn't ASCII is U+FFFD, which
+    /// joins nothing.
+    static func signs(_ s: String) -> String {
+        s.utf8.allSatisfy { $0 < 0x80 } ? s : String(String.UnicodeScalarView(s.unicodeScalars.map { $0.isASCII ? $0 : "\u{FFFD}" }))
+    }
+
     public static func normalizeAttrName(_ name: String) -> String {
         switch name {
         case "className": return "class"
@@ -197,7 +204,7 @@ public enum Html {
     public static func safeUrl(_ rawUrl: String, attr: String = "href") -> String {
         let lowerAttr = attr.lowercased()
         if lowerAttr == "srcset" {
-            let candidates = rawUrl.split(separator: ",", omittingEmptySubsequences: true)
+            let candidates = signs(rawUrl).split(separator: ",", omittingEmptySubsequences: true)
             for candidate in candidates {
                 let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
@@ -216,7 +223,7 @@ public enum Html {
         // Strip leading bytes <= 0x20 and remove \t, \n, \r anywhere
         var cleanedScalars: [UnicodeScalar] = []
         var skippingLeading = true
-        for scalar in rawUrl.unicodeScalars {
+        for scalar in signs(rawUrl).unicodeScalars {
             let v = scalar.value
             if v == 0x09 || v == 0x0A || v == 0x0D { continue }
             if skippingLeading && v <= 0x20 { continue }
@@ -282,9 +289,8 @@ public enum Html {
             if lower == "style", case .object(let map) = lv {
                 var cssParts: [String] = []
                 for (k, v) in map {
-                    if v.isNull { continue }
-                    let valStr = escapeCssValue(v.coercedString)
-                    cssParts.append("\(k):\(valStr);")
+                    if v.isNull || v == false { continue }
+                    cssParts.append("\(escapeCss(k)):\(escapeCss(v.coercedString));")
                 }
                 if cssParts.isEmpty { return nil }
                 return "style=\"\(escape(cssParts.joined()))\""
@@ -308,15 +314,15 @@ public enum Html {
         return "\(name)=\"\(escape(strVal))\""
     }
 
-    private static func escapeCssValue(_ s: String) -> String {
-        var out = String.UnicodeScalarView()
-        for ch in s.unicodeScalars { // (as in escape)
-            if ch == ";" || ch == "{" || ch == "}" {
-                out.append("\\")
-            }
+    /// Puts a backslash before ; { } and before a backslash that ends the text (it would escape the ; after it). Escapes that
+    /// are in it already (\201C, \;) stay as they are.
+    private static func escapeCss(_ s: String) -> String {
+        var out = String.UnicodeScalarView(), isEscape = false // (by code points, as in escape)
+        for ch in s.unicodeScalars {
+            if isEscape { isEscape = false } else if ch == "\\" { isEscape = true } else if ch == ";" || ch == "{" || ch == "}" { out.append("\\") }
             out.append(ch)
         }
-        if out.last == "\\" { out.append("\\") }
+        if isEscape { out.append("\\") }
         return String(out)
     }
 
