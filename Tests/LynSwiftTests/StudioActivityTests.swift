@@ -113,11 +113,24 @@ final class StudioActivityTests: ServerTestCase {
         XCTAssertEqual(try f.refused("live/send", #"{"channel": "news", "payload": "1"}"#), "500 The event wasn't published: The Mercure hub answered 401")
         Outbound.mock { _, _, _, _ in .init(status: 200) }
         XCTAssertEqual(try f.studio("live/send", ["channel": "news", "payload": "1"])["registered"], true)
+        // One whose error has a password in it
+        Live.useTransport(Refusing())
+        XCTAssertEqual(try f.studio("live")["error"]?.stringValue, "redis://\(Self.mask)@live.example is down")
         // The app's own
         Live.useTransport(Own())
         XCTAssertEqual(try f.studio("live")["transport"], "Own"); XCTAssertEqual(try f.studio("live")["events"], .null)
         XCTAssertEqual(try f.studio("live/send", ["channel": "news", "payload": "1"])["ok"], true)
         XCTAssertEqual(f.contract.check("studio", "live", try f.ask("live").json()), [])
+    }
+    private struct Refusing: LiveHistory {
+        var kind: String { "redis" }
+        var isShared: Bool { true }
+        func kept(_ limit: Int) throws -> (events: [KeptEvent], channels: [String]) { throw LynFrameworkError("redis://app:S3cr/et@1@live.example is down") }
+        func add(channel: String, event: String, payload: LynValue) throws -> LiveEvent { throw LynFrameworkError("no") }
+        func publish(channel: String, event: String, payload: LynValue) -> LiveEvent { LiveEvent(id: 1, channel: channel, event: event, payload: payload, createdAt: 0) }
+        func since(channels: [String], after: Int64, limit: Int) -> (cursor: Int64, events: [LiveEvent]) { (0, []) }
+        func currentCursor() -> Int64 { 0 }
+        func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?) { (nil, nil, nil) }
     }
     private struct Own: LiveTransportProtocol {
         func publish(channel: String, event: String, payload: LynValue) -> LiveEvent { LiveEvent(id: 1, channel: channel, event: event, payload: payload, createdAt: 0) }

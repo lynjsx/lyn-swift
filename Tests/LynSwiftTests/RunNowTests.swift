@@ -68,6 +68,12 @@ final class RunNowTests: ServerTestCase {
     }
     private func leftovers() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory()).filter { $0.range(of: "^lyn-run-now-\\w{6}$", options: .regularExpression) != nil }) }
 
+    /// (a folder of an app that isn't this test's comes and goes)
+    private func noRequestStaysBehind(_ before: Set<String>) throws {
+        let new = try leftovers().subtracting(before)
+        try waitUntil("no request stays behind") { try leftovers().isDisjoint(with: new) }
+    }
+
     func testInTheRealServer() throws {
         let dir = try makeApp(), log = dir + "/log.txt", before = try leftovers()
         let app = try RunningApp(dir, [], [:], log: log)
@@ -98,7 +104,7 @@ final class RunNowTests: ServerTestCase {
         // Somebody is signed in to the app, but not in the task
         try t.get("/signin").assertOk()
         XCTAssertEqual(try run(t, "who")["status"], "ran"); XCTAssertEqual(runs(dir).last, "nobody")
-        XCTAssertEqual(try leftovers().subtracting(before), [], "no request stays behind")
+        try noRequestStaysBehind(before)
 
         // A new server knows the mail and the last runs
         app.stop()
@@ -156,16 +162,34 @@ final class RunNowTests: ServerTestCase {
         try "".write(toFile: dir + "/go", atomically: true, encoding: .utf8)
         waitUntil("it ended") { last("slow") != nil }
         XCTAssertEqual(runs(dir), ["nobody", "slow began", "slow ended"]); XCTAssertEqual(last("slow")?.status, "ran")
-        try waitUntil("no request stays behind") { try leftovers().subtracting(before).isEmpty }
+        try noRequestStaysBehind(before)
+
+        // It runs in another process already: another server's, or the scheduler's
+        RunNow.seconds.current = 20
+        let release = try XCTUnwrap(store.once(ActivityStore.taskKeys(Self.names)[Self.names.firstIndex(of: "who")!]))
+        XCTAssertEqual(try start("who").status, "skipped"); release()
+        XCTAssertEqual(try start("who").status, "ran")
 
         // A task that the bootstrap doesn't know, and a program that isn't there
-        RunNow.seconds.current = 20
         let other = Schedule.call("made elsewhere") {}
         XCTAssertEqual(RunNow.start("\(Self.names.count):made elsewhere", other, store).error, "`schedule:run` doesn't know this task: register it in the bootstrap")
         RunNow.app.current = .init(program: dir + "/gone", root: dir, service: nil)
         XCTAssertTrue(try start("who").error?.contains("Can't start") ?? false)
         RunNow.app.current = .init(program: "/usr/bin/true", root: dir, service: nil)
         XCTAssertEqual(try start("who").error, "The app ended before it ran the task (exit code 0): the server's log may say why")
+    }
+
+    func testAProgramThatATaskStartsHasNoneOfItsLocks() throws {
+        let path = try folder() + "/a.lock"
+        guard case .taken(let lock) = FileLock.take(path) else { return XCTFail("not taken") }
+        var pid: pid_t = 0
+        let arguments = [strdup("sleep"), strdup("60"), nil]
+        XCTAssertEqual(posix_spawn(&pid, "/bin/sleep", nil, nil, arguments, nil), 0)
+        defer { for a in arguments { free(a) }; kill(pid, SIGKILL); var status: Int32 = 0; waitpid(pid, &status, 0) }
+        guard case .busy = FileLock.take(path) else { return XCTFail("taken twice") }
+        lock.release()
+        guard case .taken(let again) = FileLock.take(path) else { return XCTFail("the program holds it") }
+        again.release()
     }
 
     func testTheCommandIsForStudio() throws {

@@ -124,6 +124,32 @@ final class CompiledAppTests: XCTestCase {
         XCTAssertEqual(said, "fine\n")
     }
 
+    /// What a visitor typed or chose before the page's scripts ran stays, in the small DOM and in jsdom.
+    func testWhatWasTypedBeforeThePageStarted() throws {
+        var page = try request("/typed").body
+        XCTAssertTrue(page.contains("<input id=\"keep-text\" value=\"saved\""), page)
+        // (its scripts are put into it, instead of their addresses; without those for navigation and hot reload: the small DOM has no address)
+        let address = try NSRegularExpression(pattern: "<script[^>]*\\ssrc=\"([^\"]*)\"[^>]*></script>")
+        while let m = address.firstMatch(in: page, range: NSRange(page.startIndex..., in: page)), let all = Range(m.range, in: page), let src = Range(m.range(at: 1), in: page) {
+            if ["part=nav", "part=hmr"].contains(where: page[src].contains) { page.removeSubrange(all); continue }
+            page.replaceSubrange(all, with: "<script>" + (try request(String(page[src]).replacingOccurrences(of: "&amp;", with: "&")).body).replacingOccurrences(of: "</script", with: "<\\/script") + "</script>")
+        }
+        let file = try app().dir + "/typed.html"
+        try page.write(toFile: file, atomically: true, encoding: .utf8)
+        for dom in ["fake", "jsdom"] {
+            for name in ["inputs", "untouched", "typed", "reported", "chosen", "anotherState", "anotherChoice", "chosenFile"] {
+                let p = Process(), out = Pipe()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                p.arguments = ["node", Self.repo + "/test/typed-before.js", file, name, dom]
+                p.standardOutput = out; p.standardError = out
+                try p.run()
+                let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                p.waitUntilExit()
+                XCTAssertEqual(said, "\(name): ok\n", dom)
+            }
+        }
+    }
+
     // MARK: The server runs the app's own code
 
     func testTheServerRunsTheAppsOwnSwift() throws {

@@ -10,7 +10,7 @@ enum TestPages {
             "ui/guards.lyns": guards, "ui/pages/staff/layout.lyns": "import LynSwift\n\n@Auth\nfunc StaffLayout(children: LynNode) -> LynNode { return (<div class=\"staff\">{children}</div>) }\n",
             "ui/pages/staff/index.lyns": "import LynSwift\n\nfunc Staff() -> LynNode { return (<p>staff only</p>) }\n",
             "ui/rows.lyns": rows, "database/migrations/001_notes.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\n-- down\nDROP TABLE notes;\n", "ui/pages/home.lyns": home,
-            "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity, "ui/pages/filled.lyns": filled
+            "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity, "ui/pages/filled.lyns": filled, "ui/pages/typed.lyns": typed
         ]
         for (name, c) in conditions {
             out["ui/pages/\(name).lyns"] = "import LynSwift\n\n@Route(\"/\(name)\")\nfunc P\(name)() -> LynNode {\n    var n = state(0)\n\(c.body)\n}\n"
@@ -273,6 +273,60 @@ enum TestPages {
         )
     }
     """
+
+    /// Inputs in markup that the browser renders again: test/typed-before.js types into them before the scripts run. (lyn-php's
+    /// tests/TypedBeforeTest.php: `keep` and `copy` are the ones that it keeps and builds again. Here the browser keeps both.)
+    static let typed = """
+    import LynSwift
+
+    @Route("/typed")
+    func Typed() -> LynNode {
+        var n = state(0)
+        let open = state(true)
+        var text = state("saved")
+        let mail = state("saved@example.com")
+        var num = state(5)
+        let day = state("2026-01-02")
+        let none: String? = state(nil)
+        let no = state(false)
+        let zero = state(0)
+        var yes = state(true)
+        let pick = state("a")
+        let rows = state([1, 2, 3])
+        return (
+            <form>
+                <p id="n">{n}</p><button type="button" onClick={() => n += 1}>again</button>
+                <div>{open ? <section>{n}\(fields("keep"))<input id="both-keep" type="radio" name="both" checked={pick == "b"}/></section> : nil}</div>
+                <div>{open ? <section><b>x</b><i>{n}</i>{n >= 0 ? <u>\(fields("copy"))<input id="both-copy" type="radio" name="both" checked={pick == "a"}/></u> : nil}</section> : nil}</div>
+                <ul>{rows.map { r in <li key={r}><b>{n}</b>{r > 0 ? <u><input id={"row-\\(r)"} type="radio" name="row" checked={r == zero + 1}/></u> : nil}</li> }}</ul>
+            </form>
+        )
+    }
+    """
+    private static func fields(_ name: String) -> String {
+        """
+        <input id="{in}-text" value={text} onInput={e => text = e.target.value}/>
+        <input id="{in}-search" type="search" value={text}/>
+        <input id="{in}-email" type="email" value={mail}/>
+        <input id="{in}-number" type="number" value={num} onInput={e => num = Int(e.target.value) ?? 0}/>
+        <input id="{in}-range" type="range" value={num}/>
+        <input id="{in}-date" type="date" value={day}/>
+        <input id="{in}-null" value={none}/>
+        <input id="{in}-false" value={no}/>
+        <input id="{in}-zero" value={zero}/>
+        <input id="{in}-true" value={yes}/>
+        <input id="{in}-free" type="range"/>
+        <input id="{in}-hidden" type="hidden" value={text}/>
+        <input id="{in}-file" type="file"/>
+        <input id="{in}-on" type="checkbox" value={text} checked={yes} onChange={e => yes = e.target.checked}/>
+        <input id="{in}-off" type="checkbox" value={none} checked={no}/>
+        <input id="{in}-left" type="checkbox" checked={yes}/>
+        <input id="{in}-alone" type="radio" value={none} checked={yes}/>
+        <input id="{in}-a" type="radio" name="{in}" value="a" checked={pick == "a"}/>
+        <input id="{in}-b" type="radio" name="{in}" value="b" checked={pick == "b"}/>
+        <input id="{in}-c" type="radio" name="{in}" value="c" checked={pick == "c"}/>
+        """.replacingOccurrences(of: "{in}", with: name).replacingOccurrences(of: "\n", with: "")
+    }
 
     static let parts = """
     import LynSwift

@@ -359,6 +359,21 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return val === null || val === undefined || val === false ? '' : php.strval(val);
   }
 
+  /**
+   * Whether the server wrote this <input> for the same value (or checked) as val: then it stays as it is, with what
+   * a visitor typed or chose before this, or the browser filled in after a reload.
+   */
+  function servedInput(node, name, val) {
+    if (node.tagName !== 'INPUT') return false;
+    if (name === 'checked') return node.defaultChecked === php.bool(val);
+    return name === 'value' && !hasChoice(node) && node.defaultValue === valueText(val);
+  }
+
+  /** Whether an <input> is a checkbox or a radio button: a visitor changes its checked, not its value. */
+  function hasChoice(node) {
+    return node.type === 'checkbox' || node.type === 'radio';
+  }
+
   function create(v, mounts) {
     if (v.tag === null) return (v.el = document.createTextNode(v.text));
     if (v.tag === '#tpl') return createTpl(v, mounts);
@@ -464,7 +479,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       } else {
         // The server writes value and checked as attributes: keep those in step on later patches too
         if ((name === 'value' || name === 'checked') && node.hasAttribute(name)) node['__lynAttr_' + name] = true;
-        applyAttr(node, name, val);
+        if (!servedInput(node, name, val)) applyAttr(node, name, val);
       }
     }
     if (attrs.html === undefined && !filled && !VOID_TAGS.has(v.tag.toLowerCase())) {

@@ -346,6 +346,9 @@ A handler is written `() => …` or `(e) => …`, with one expression or a block
 `let`/`var`, `if`, `guard`, `for … in`, `do`/`catch`, assignments and calls. [Swift in the Browser](browser-stdlib.md) has the whole list.
 `e` is the browser's event: `e.target.value`, `e.target.checked`, `e.key`, `e.preventDefault()`.
 
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's script ran stays when it starts. The next time that markup is rendered it shows the state again, so give the field a handler
+that stores what it holds. A `<select>` shows the state from the start.
+
 `onclick={…}` in small letters is an error: `Lowercase event attribute 'onclick={...}' is forbidden; use 'onClick={...}'`.
 
 `onMount` runs once, with the element, when the component is ready in the page:

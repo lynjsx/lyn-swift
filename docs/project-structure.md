@@ -151,6 +151,9 @@ What else is new:
 
 - A `<textarea value={text}>` in markup that the browser renders again (behind a condition, in a row of a list) was empty as soon as the page had loaded. It keeps its text now, also what a visitor typed
   before the page's script ran, and the first line break of a value.
+- What a visitor typed or chose in an `<input>` (also a checkbox or a radio button) before the page's script ran, or what the browser filled in after a reload, stays in such markup too, when the server wrote the
+  field for the value that the state has. The state doesn't know it until an event reports it: the first handler that runs gets it from `e.target`, and markup that is rendered again before then shows the state. A
+  `<select>` shows the state from the start.
 - Studio's tab [Activity](studio.md#activity) shows sent mail and scheduled tasks. For that, the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio` while developing, and nothing in production
   ([what is kept](studio.md#what-is-kept-for-these-pages)).
 - `Request.isProxied` is gone. For the address of whoever asks, use `request.clientIp()`.

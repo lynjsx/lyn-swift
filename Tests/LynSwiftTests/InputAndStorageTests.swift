@@ -190,6 +190,32 @@ final class InputAndStorageTests: ServerTestCase {
         XCTAssertTrue(try CronExpression("4 4 * * 7").isDue(at: sunday, timeZone: .gmt)); XCTAssertTrue(try CronExpression("4 4 * * 0").isDue(at: sunday, timeZone: .gmt)); XCTAssertFalse(try CronExpression("4 4 * * 1-6").isDue(at: sunday, timeZone: .gmt))
     }
 
+    /// When the database took everything back itself, there is no savepoint and no transaction to roll back: that isn't the error.
+    func testTheErrorOfATransactionIsTheOneThatEndedIt() throws {
+        try Db.connect("sqlite::memory:")
+        try Db.execute("CREATE TABLE items (name TEXT)")
+        try Db.execute("CREATE TRIGGER no BEFORE INSERT ON items WHEN NEW.name = 'bad' BEGIN SELECT RAISE(ROLLBACK, 'all of it is taken back'); END")
+        func names() throws -> [String] { try Db.query("SELECT name FROM items ORDER BY rowid").compactMap { $0["name"]?.stringValue } }
+        for isNested in [false, true] {
+            XCTAssertThrowsError(try Db.transaction {
+                try Db.execute("INSERT INTO items VALUES ('first')")
+                if isNested { _ = try Db.transaction { try Db.execute("INSERT INTO items VALUES ('bad')") } } else { try Db.execute("INSERT INTO items VALUES ('bad')") }
+            }) { XCTAssertTrue($0.localizedDescription.contains("all of it is taken back"), "\($0)") }
+            XCTAssertEqual(try names(), []); XCTAssertFalse(try Db.connection().inTransaction(), "a transaction can begin again")
+        }
+        // Another program has the file: the whole transaction is tried again, not only the inner one
+        var tries = 0
+        XCTAssertEqual(try Db.transaction { () -> String in
+            tries += 1
+            try Db.execute("INSERT INTO items VALUES (?)", [.string("try \(tries)")])
+            return try Db.transaction { () -> String in
+                if tries == 1 { try Db.execute("ROLLBACK"); throw LynFrameworkError("database is locked") }
+                return "second"
+            }
+        }, "second")
+        XCTAssertEqual(try names(), ["try 2"])
+    }
+
     func testATextAreasFirstLineBreak() {
         let values: [(LynAttrValue, String)] = [
             (.string("a\n"), "a\n"), (.string("\na"), "\n\na"), (.string("\r\n<"), "\n\r\n&lt;"), (.string("\ra"), "\n\ra"), (.string(""), ""), (.value(.string("\nb")), "\n\nb"),
