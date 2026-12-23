@@ -177,7 +177,7 @@ public enum Validator {
             }
         case "uuid":
             guard case .string(let s) = value,
-                  matches(s, "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
+                  matches(s, "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\\z")
             else {
                 errors.append("The \(field) must be a valid UUID.")
                 return
@@ -188,17 +188,17 @@ public enum Validator {
                 return
             }
         case "alpha":
-            guard case .string(let s) = value, matches(s, "^[A-Za-z]+$") else {
+            guard case .string(let s) = value, matches(s, "^[A-Za-z]+\\z") else {
                 errors.append("The \(field) may only contain letters.")
                 return
             }
         case "alpha_num":
-            guard case .string(let s) = value, matches(s, "^[A-Za-z0-9]+$") else {
+            guard case .string(let s) = value, matches(s, "^[A-Za-z0-9]+\\z") else {
                 errors.append("The \(field) may only contain letters and numbers.")
                 return
             }
         case "slug":
-            guard case .string(let s) = value, matches(s, "^[a-z0-9]+(?:-[a-z0-9]+)*$") else {
+            guard case .string(let s) = value, matches(s, "^[a-z0-9]+(?:-[a-z0-9]+)*\\z") else {
                 errors.append("The \(field) must be a valid slug.")
                 return
             }
@@ -281,7 +281,7 @@ public enum Validator {
             if Db.isConnected() {
                 var q = Db.table(table).where(col, value)
                 if let exceptId { q = q.where(idCol, "!=", .string(exceptId)) }
-                if (try? q.count()) ?? 0 > 0 {
+                if try q.count() > 0 { // (a table that can't be read isn't "free")
                     errors.append("The \(field) has already been taken.")
                 }
             }
@@ -291,7 +291,7 @@ public enum Validator {
             let table = parts[0]
             let col = parts.count > 1 && !parts[1].isEmpty ? parts[1] : field
             if Db.isConnected() {
-                if ((try? Db.table(table).where(col, value).count()) ?? 0) == 0 {
+                if try Db.table(table).where(col, value).count() == 0 {
                     errors.append("The selected \(field) does not exist.")
                 }
             }
@@ -320,7 +320,7 @@ public enum Validator {
     private static func isIntegerValue(_ value: LynValue) -> Bool {
         switch value {
         case .int: return true
-        case .string(let s): return matches(s, "^-?\\d+$")
+        case .string(let s): return matches(s, "^-?[0-9]+\\z")
         default: return false
         }
     }
@@ -347,7 +347,7 @@ public enum Validator {
     }
 
     private static func isValidEmail(_ s: String) -> Bool {
-        matches(s, "^[^\\s@\"<>()\\[\\]\\\\,;:\\x00-\\x1F]+@[^\\s@\"<>()\\[\\]\\\\,;:\\x00-\\x1F]+\\.[^\\s@\"<>()\\[\\]\\\\,;:\\x00-\\x1F]{2,}$")
+        matches(s, "^[^\\s@\"<>()\\[\\]\\\\,;:\\x00-\\x1F]+@[^\\s@\"<>()\\[\\]\\\\,;:\\x00-\\x1F]+\\.[^\\s@\"<>()\\[\\]\\\\,;:\\x00-\\x1F]{2,}\\z")
     }
 
     private static func isValidDate(_ s: String) -> Bool {
@@ -362,6 +362,7 @@ public enum Validator {
         return false
     }
 
+    /// (\z, not $: that is also before a line break at the end, and "ann@x.example\n" is no address)
     private static func matches(_ s: String, _ pattern: String) -> Bool {
         guard let rx = try? NSRegularExpression(pattern: pattern) else { return false }
         return rx.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil

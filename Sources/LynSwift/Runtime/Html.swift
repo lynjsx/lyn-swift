@@ -49,7 +49,10 @@ public indirect enum LynNode: Sendable {
                     continue
                 }
                 if lowerTag == "textarea" && lowerName == "value" {
-                    textareaValue = val.stringRepresentation
+                    switch val {
+                    case .bool(let b), .value(.bool(let b)): textareaValue = b ? "1" : "" // (as the browser writes it)
+                    default: textareaValue = val.stringRepresentation
+                    }
                     continue
                 }
                 if lowerTag == "select" && lowerName == "value" {

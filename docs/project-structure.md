@@ -144,6 +144,8 @@ These rules became stricter. An app that relied on the old ones has to change so
   `Response.redirect(start.url, external: true)`. Without it the answer is a 500, and the log says why.
 - `Page.redirect` refuses an address that begins with a space.
 - An address given with `.header("Bcc", …)` gets the mail, and isn't written into it for everyone to see. `To`, `Cc` and the others given that way go to their fields too.
+- The validation rules `unique` and `exists` are an error when the table can't be read. `unique` said "free" then. `email`, `integer`, `uuid`, `slug`, `alpha` and `alpha_num` no longer
+  take a value with a line break at its end.
 
 What else is new:
 

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 const address = process.argv[2];
-const served = { value: 'saved text', lines: '\nsecond\nthird', empty: '', child: 'saved text', both: 'saved text', own: 'its own', row1: 'one', row2: 'two', outside: 'saved text' };
+const served = { value: 'saved text', lines: '\nsecond\nthird', empty: '', child: 'saved text', both: 'saved text', own: 'its own', row1: 'one', row2: 'two', outside: 'saved text', hole: 'saved text', holechild: 'saved text' };
 
 async function open(before = () => {}) {
   const errors = [], say = new VirtualConsole();
@@ -33,9 +33,9 @@ assert.equal(page.document.getElementById('n').textContent, '1', 'the page works
 assert.deepEqual(page.values(), served, 'rendered again');
 assert.equal(page.area('value'), field, 'the same element');
 await page.click('change');
-assert.deepEqual(page.values(), { ...served, value: 'new', lines: '', empty: 'x', child: 'new', both: 'new', own: 'also', outside: 'new' }, 'changed');
+assert.deepEqual(page.values(), { ...served, value: 'new', lines: '', empty: 'x', child: 'new', both: 'new', own: 'also', outside: 'new', hole: 'new', holechild: 'new' }, 'changed');
 page.document.querySelector('form').reset();
-assert.equal(field.value, 'new', 'what a reset brings back');
+assert.deepEqual([field.value, page.area('hole').value], ['new', 'new'], 'what a reset brings back');
 await page.click('none');
 assert.equal(page.area('own').value, 'child 1', 'without a value the children are its text');
 await page.click('again');
@@ -51,7 +51,7 @@ page.close();
 page = await open((document) => { for (const el of document.querySelectorAll('textarea')) el.value = 'typed'; });
 assert.deepEqual(page.values(), Object.fromEntries(Object.keys(served).map((name) => [name, 'typed'])));
 await page.type('value', 'typed on');
-assert.deepEqual([page.area('value').value, page.area('both').value], ['typed on', 'typed on']);
+assert.deepEqual(['value', 'both', 'hole'].map((name) => page.area(name).value), ['typed on', 'typed on', 'typed on']);
 assert.deepEqual(page.errors, []);
 page.close();
 console.log('fine');

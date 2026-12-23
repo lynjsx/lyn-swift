@@ -262,6 +262,7 @@ enum TestPages {
                 <p>{shown ? <b>{n}<textarea class="child">{t}</textarea><textarea class="both" value={t}>child {n}</textarea></b> : nil}</p>
                 <p>{own != nil ? <textarea class="own" value={own}></textarea> : <textarea class="own">child {n}</textarea>}</p>
                 <div>{rows.map { r in <p key={r.id}>{r.text}<textarea class={"row\\(r.id)"} value={r.text}></textarea></p> }}</div>
+                <div>{shown ? <section><b>x</b><i>{n}</i>{t != "" ? <u><textarea class="hole" value={t}></textarea><textarea class="holechild">{t}</textarea></u> : nil}</section> : nil}</div>
                 <textarea class="outside" value={t}></textarea>
                 <b id="n">{n}</b>
                 <button type="button" id="again" onClick={() => n += 1}>again</button>
