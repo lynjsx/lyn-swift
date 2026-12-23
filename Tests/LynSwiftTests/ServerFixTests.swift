@@ -73,7 +73,7 @@ final class ServerFixTests: ServerTestCase {
             }
             Env.set("LYN_ENV", ""); Env.set("APP_ENV", "staging")
             XCTAssertTrue(Env.isProduction())
-            for start in [{ _ = try app.enableStudio() }, { _ = try app.hot() }, { _ = try app.enableAdmin() }] {
+            for start in [{ _ = try app.enableStudio() }, { _ = try app.hot() }, { _ = try app.enableAdmin() }] as [() throws -> Void] {
                 XCTAssertThrowsError(try start()) { XCTAssertTrue($0.localizedDescription.hasSuffix(". APP_ENV=staging counts as production. Where you develop, write local, development or test"), $0.localizedDescription) }
             }
             Env.set("LYN_ENV", "development")

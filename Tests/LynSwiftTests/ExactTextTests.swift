@@ -108,6 +108,9 @@ final class ExactTextTests: ServerTestCase {
         let disk = try LocalDisk(root: try folder() + "/disk", signingKey: String(repeating: "k", count: 32))
         try disk.put("a/\u{301}b.txt", data: Data("x".utf8)); try disk.put("c.txt", data: Data("y".utf8))
         XCTAssertEqual(try disk.list("").map { $0.precomposedStringWithCanonicalMapping.unicodeScalars.count }, [8, 5]); XCTAssertEqual(try disk.list("a").count, 1)
+        // A link to a folder isn't followed, and one that leads out shows nothing
+        for (name, to) in [("in", "/a"), ("file", "/c.txt"), ("out", "/../keep")] { try FileManager.default.createSymbolicLink(atPath: disk.root + "/" + name, withDestinationPath: disk.root + to) }
+        XCTAssertEqual(try disk.list("").count, 3); XCTAssertEqual(try disk.list("none"), [])
         XCTAssertTrue(disk.url("a/\u{301}b.txt").hasSuffix("/a/%CC%81b.txt"), disk.url("a/\u{301}b.txt"))
     }
 }

@@ -260,7 +260,7 @@ public final class HttpServer: @unchecked Sendable {
 
         let fm = FileManager.default
         let rootReal = URL(fileURLWithPath: publicDir).standardizedFileURL.resolvingSymlinksInPath().path
-        let candidate = (rootReal as NSString).appendingPathComponent(segments.joined(separator: "/"))
+        let candidate = rootReal + "/" + segments.joined(separator: "/")
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: candidate, isDirectory: &isDir), !isDir.boolValue else {
             return nil

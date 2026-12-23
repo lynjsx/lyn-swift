@@ -43,7 +43,7 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
             throw LynFrameworkError("Path traversal refused in storage key '\(rawKey)'")
         }
         let cleanKey = segments.joined(separator: "/")
-        let target = (root as NSString).appendingPathComponent(cleanKey)
+        let target = root + "/" + cleanKey
 
         // Walk up to nearest existing ancestor and verify realpath containment (H-30 symlink check)
         var probe = target
@@ -105,14 +105,16 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
         } else {
             searchRoot = try resolve(prefix).fullPath
         }
-        let fm = FileManager.default
-        guard let en = fm.enumerator(atPath: searchRoot), let top = Self.real(root).map({ $0 + "/" }) else { return [] }
-        var out: [String] = []
-        while let rel = en.nextObject() as? String {
-            let full = (searchRoot as NSString).appendingPathComponent(rel)
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue {
-                if let real = Self.real(full), real.startsExactly(with: top) { out.append(String(decoding: real.utf8.dropFirst(top.utf8.count), as: UTF8.self)) }
+        guard let top = Self.real(root).map({ $0 + "/" }) else { return [] }
+        var out: [String] = [], folders = [searchRoot], info = stat()
+        // (not with an enumerator: on Linux it loses a combining mark at the beginning of a name)
+        while let folder = folders.popLast() {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] {
+                let full = folder + "/" + name
+                if lstat(full, &info) == 0, info.st_mode & S_IFMT == S_IFDIR { folders.append(full); continue }
+                // (a link to a folder isn't followed, and one that leads out of the storage folder isn't there)
+                guard stat(full, &info) == 0, info.st_mode & S_IFMT != S_IFDIR, let real = Self.real(full), real.startsExactly(with: top) else { continue }
+                out.append(String(decoding: real.utf8.dropFirst(top.utf8.count), as: UTF8.self))
             }
         }
         return out.sorted()

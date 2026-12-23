@@ -51,7 +51,7 @@ final class DatabaseRuleTests: ServerTestCase {
         XCTAssertThrowsError(try db.transaction {
             try db.execute("INSERT INTO t VALUES (2)")
             XCTAssertThrowsError(try db.execute("INSERT OR ROLLBACK INTO t VALUES (1)"))
-            for write in [{ _ = try db.execute("INSERT INTO t VALUES (3)") }, { try db.executeScript("INSERT INTO t VALUES (4)") }, { _ = try db.insertGetId("INSERT INTO t VALUES (5)") }, { _ = try db.query("INSERT INTO t VALUES (6) RETURNING a") }, { try db.transaction { try db.execute("INSERT INTO t VALUES (7)") } }] {
+            for write in [{ _ = try db.execute("INSERT INTO t VALUES (3)") }, { try db.executeScript("INSERT INTO t VALUES (4)") }, { _ = try db.insertGetId("INSERT INTO t VALUES (5)") }, { _ = try db.query("INSERT INTO t VALUES (6) RETURNING a") }, { try db.transaction { try db.execute("INSERT INTO t VALUES (7)") } }] as [() throws -> Void] {
                 XCTAssertThrowsError(try write())
             }
         }, "what is caught inside doesn't make it a success")
