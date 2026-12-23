@@ -101,7 +101,7 @@ public indirect enum LynNode: Sendable {
                     .replacingOccurrences(of: "</style", with: "<\\/style", options: .caseInsensitive)
             } else if lowerTag == "script" {
                 inner = children.map { $0.renderRawText() }.joined()
-                    .replacingOccurrences(of: "</script", with: "<\\/script", options: .caseInsensitive)
+                    .replacingOccurrences(of: "</script", with: "<\\/script", options: [.caseInsensitive, .literal])
             } else {
                 inner = children.map { $0.renderHtml(selectValues: childSelectValues) }.joined()
             }
@@ -150,7 +150,7 @@ public enum Html {
     ]
 
     public static let urlAttrs: Set<String> = [
-        "href", "xlink:href", "src", "action", "formaction", "poster", "cite", "srcset"
+        "href", "xlink:href", "src", "action", "formaction", "poster", "cite", "srcset", "data"
     ]
 
     public static let imageUrlAttrs: Set<String> = [
@@ -161,20 +161,22 @@ public enum Html {
         "http", "https", "mailto", "tel", "sms", "blob"
     ]
 
+    /// Text as it can stand in HTML, also in an attribute's quotes. By bytes, not by Swift's characters: a quote with a
+    /// combining mark behind it is one Character that isn't `"`, and a browser reads a quote.
     public static func escape(_ s: String) -> String {
-        var out = ""
-        out.reserveCapacity(s.count)
-        for ch in s {
-            switch ch {
-            case "&": out.append("&amp;")
-            case "<": out.append("&lt;")
-            case ">": out.append("&gt;")
-            case "\"": out.append("&quot;")
-            case "'": out.append("&#039;")
-            default: out.append(ch)
+        var out: [UInt8] = []
+        out.reserveCapacity(s.utf8.count)
+        for b in s.utf8 {
+            switch b {
+            case UInt8(ascii: "&"): out += "&amp;".utf8
+            case UInt8(ascii: "<"): out += "&lt;".utf8
+            case UInt8(ascii: ">"): out += "&gt;".utf8
+            case UInt8(ascii: "\""): out += "&quot;".utf8
+            case UInt8(ascii: "'"): out += "&#039;".utf8
+            default: out.append(b)
             }
         }
-        return out
+        return String(decoding: out, as: UTF8.self)
     }
 
     public static func normalizeAttrName(_ name: String) -> String {
@@ -307,20 +309,20 @@ public enum Html {
     }
 
     private static func escapeCssValue(_ s: String) -> String {
-        var out = ""
-        for ch in s {
+        var out = String.UnicodeScalarView()
+        for ch in s.unicodeScalars { // (as in escape)
             if ch == ";" || ch == "{" || ch == "}" {
                 out.append("\\")
             }
             out.append(ch)
         }
-        if out.hasSuffix("\\") { out.append("\\") }
-        return out
+        if out.last == "\\" { out.append("\\") }
+        return String(out)
     }
 
     /// Escapes inline JS for safe inclusion inside `<script>...</script>` (H-27).
     public static func safeInlineScript(_ js: String) -> String {
-        js.replacingOccurrences(of: "</script", with: "<\\/script", options: .caseInsensitive)
-            .replacingOccurrences(of: "<!--", with: "<\\!--")
+        js.replacingOccurrences(of: "</script", with: "<\\/script", options: [.caseInsensitive, .literal])
+            .replacingOccurrences(of: "<!--", with: "<\\!--", options: .literal)
     }
 }

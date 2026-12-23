@@ -298,8 +298,9 @@ extension ComponentCompiler {
         if !pageJs.isEmpty { parts.append("page:[\(pageJs.map { "{kind:\(js($0.kind)),fn:(s,p)=>(\($0.js))}" }.joined(separator: ","))]") }
         if !callJs.isEmpty { parts.append("calls:[\(callJs.joined(separator: ","))]") }
         if usesPath { parts.append("nav:true") }
-        let register = "window.__lyn&&window.__lyn.register(\(js(fn.name)),{\(parts.joined(separator: ","))});"
+        let register = "window.__lyn.register(\(js(fn.name)),{\(parts.joined(separator: ","))});"
         let consts = clientComponents.sorted { $0.key < $1.key }.map { "C_\($0.key)=\($0.value)" } + definitions.map { "\($0.name)=\($0.code)" }
-        return consts.isEmpty ? register : "(()=>{const \(consts.joined(separator: ","));\(register)})();"
+        // (in lyn.guard: an error in this component's code doesn't keep the ones after it from working)
+        return "window.__lyn&&window.__lyn.guard(\(js(fn.name)),()=>{\(consts.isEmpty ? "" : "const \(consts.joined(separator: ","));")\(register)});"
     }
 }

@@ -64,7 +64,7 @@ final class CompilerAndReactivityTests: LynTestCase {
         let compiled = try FileCompiler.compile(source: src, filePath: "ProductCard.lyns")
         XCTAssertEqual(compiled.components.count, 1)
         XCTAssertTrue(compiled.components[0].isInteractive)
-        XCTAssertTrue(compiled.jsCode.contains("window.__lyn&&window.__lyn.register(\"ProductCard\""))
+        XCTAssertTrue(compiled.jsCode.hasPrefix("window.__lyn&&window.__lyn.guard(\"ProductCard\",()=>{") && compiled.jsCode.contains("window.__lyn.register(\"ProductCard\""))
         XCTAssertTrue(compiled.jsCode.contains("await window.__lyn.callServer(\"save_cart\""))
         XCTAssertTrue(compiled.jsCode.contains("__pe.swift.formatNumber("))
         XCTAssertTrue(compiled.jsCode.contains("__pe.swift.max("))

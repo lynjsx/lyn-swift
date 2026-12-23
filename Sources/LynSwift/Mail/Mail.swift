@@ -491,7 +491,7 @@ public final class HttpApiMailTransport: MailTransportProtocol, @unchecked Senda
             var form = Data()
             for (name, value) in fields { form.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)) }
             for a in message.attachments {
-                form.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"\(a.filename.replacingOccurrences(of: "\"", with: "%22"))\"\r\nContent-Type: \(a.mimeType)\r\n\r\n".utf8))
+                form.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"\(a.filename.replacingOccurrences(of: "\"", with: "%22", options: .literal))\"\r\nContent-Type: \(a.mimeType)\r\n\r\n".utf8))
                 form.append(a.data)
                 form.append(Data("\r\n".utf8))
             }

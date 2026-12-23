@@ -131,7 +131,7 @@ extension DbConnection {
     }
 
     /// A name in quotes, whatever is in it: `order-items`, `select`, one with a quote.
-    static func quoted(_ name: String) -> String { "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+    static func quoted(_ name: String) -> String { "\"" + name.replacingOccurrences(of: "\"", with: "\"\"", options: .literal) + "\"" }
 
     /// A table's columns as Studio's API has them.
     func describe(_ table: String) throws -> [(name: String, type: String, nullable: Bool, fallback: LynValue, isKey: Bool)] {

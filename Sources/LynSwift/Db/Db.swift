@@ -1100,7 +1100,7 @@ public final class TableBuilder {
     }
     @discardableResult public func string(_ name: String, length: Int = 255, nullable: Bool = false, default defaultVal: String? = nil, unique: Bool = false) -> TableBuilder {
         var col = "\"\(name)\" VARCHAR(\(length))\(nullable ? "" : " NOT NULL")"
-        if let d = defaultVal { col += " DEFAULT '\(d.replacingOccurrences(of: "'", with: "''"))'" }
+        if let d = defaultVal { col += " DEFAULT '\(d.replacingOccurrences(of: "'", with: "''", options: .literal))'" }
         if unique { col += " UNIQUE" }
         definitions.append(col)
         return self

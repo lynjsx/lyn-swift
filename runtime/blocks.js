@@ -5,7 +5,7 @@
  * markers. A page brings this module with its components when one of them has such markup (see
  * Lyn\Runtime\BrowserRuntime).
  */
-__lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPlainObject, raw, writes, mount, unmount }) => {
+__lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPlainObject, raw, writes, mount, unmount, closestOf, parentElementOf }) => {
   const VOID_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
     'link', 'meta', 'param', 'source', 'track', 'wbr'
@@ -59,7 +59,40 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
   }
 
+  // Elements never made here, whatever gives their name, in any case and in SVG too: a <script> made and added
+  // runs its text as code, and a <base> sends the page's relative URLs (the RPC endpoint, the scripts navigation
+  // loads) to another site. The rest stay: what could run in them (srcdoc, on* attributes, javascript: and data:
+  // URLs) is already left out by applyAttr(), as the server does, and <style> text is CSS, which the server renders
+  // too. Compiled markup names its tags in its source, but a port could pass one from data: such an element renders
+  // nothing, and is reported once.
+  const REFUSED_TAGS = new Set(['script', 'base']);
+  const refusals = new Set();
+  const allowedTags = new Set(); // the names already checked and fine (h() is called for every element)
+
+  /** Whether tag is no element to make here (see REFUSED_TAGS, or not a tag name at all); reports it the first time. */
+  function refused(tag) {
+    if (allowedTags.has(tag)) return false;
+    const name = typeof tag === 'string' ? tag.toLowerCase() : '';
+    const local = name.slice(name.lastIndexOf(':') + 1); // svg:script is an SVG script
+    if (local !== '' && local.charAt(0) !== '#' && !REFUSED_TAGS.has(local)) {
+      allowedTags.add(tag);
+      return false;
+    }
+    const comp = activeContext ? activeContext.component : null;
+    const seen = (comp || '') + ' ' + name;
+    if (!refusals.has(seen)) {
+      refusals.add(seen);
+      const what = REFUSED_TAGS.has(local)
+        ? 'a <' + local + '> element made in the browser could run data as code, so it is not rendered'
+        : String(tag) + ' is not a tag name, so nothing is rendered for it';
+      report(new Error(what), comp, 'rendering <' + String(tag) + '>');
+    }
+    return true;
+  }
+
+  // The only maker of element VNodes: a refused tag gives none (null renders nothing)
   const h = function (tag, attrs) {
+    if (refused(tag)) return null;
     const children = [];
     for (let i = 2; i < arguments.length; i++) add(children, arguments[i]);
     const key = attrs && attrs.key !== undefined && attrs.key !== null ? attrs.key : undefined;
@@ -177,6 +210,12 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (typeof node === 'string') return document.createTextNode(node);
     if (node === 0) return document.createTextNode(''); // a hole
     const tag = node[0];
+    if (refused(tag)) {
+      // A <template> in its place keeps the template's shape (its parts' paths) and never renders or runs
+      const inert = document.createElement('template');
+      for (let i = 2; i < node.length; i++) inert.appendChild(build(node[i], false));
+      return inert;
+    }
     const ns = svg || tag === 'svg';
     const el = ns ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
     const attrs = node[1];
@@ -605,6 +644,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         if (name === 'key' || (b && own(b, name))) continue;
         if (isEvent(name, a[name])) dropHandler(el, name);
         else applyAttr(el, name, null);
+        if (name === 'html') el.removeAttribute('data-pe-html'); // its children are the component's again
       }
     }
     // With html={...} the string is the content; without it (again), the children are
@@ -649,7 +689,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       return;
     }
     if (hasKeys(oldCh) || hasKeys(newCh)) {
-      if (patchKeyed(parent, oldCh, newCh, start, before, mounts)) return;
+      if (keepingFocus(parent, () => patchKeyed(parent, oldCh, newCh, start, before, mounts))) return;
     }
     // By position
     const common = Math.min(oldCh.length, newCh.length);
@@ -702,6 +742,32 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       if (list[i].key !== undefined) return true;
     }
     return false;
+  }
+
+  /**
+   * Runs fn, which moves rows inside parent, keeping the focus where it was. A browser takes the focus away from an
+   * element that is moved (or that a moved row holds), and a keyed row keeps its focus and caret when it moves.
+   */
+  function keepingFocus(parent, fn) {
+    const active = document.activeElement;
+    if (!active || active === document.body || typeof parent.contains !== 'function' || !parent.contains(active)) return fn();
+    let caret = null;
+    try {
+      if (typeof active.selectionStart === 'number') caret = [active.selectionStart, active.selectionEnd, active.selectionDirection];
+    } catch (_) { /* (an input type without a caret) */ }
+    try {
+      return fn();
+    } finally {
+      // Not a row that went away: nothing else takes its focus
+      if (document.activeElement !== active && active.isConnected && typeof active.focus === 'function') {
+        active.focus({ preventScroll: true });
+        if (caret && typeof active.setSelectionRange === 'function') {
+          try {
+            active.setSelectionRange(caret[0], caret[1], caret[2] || undefined);
+          } catch (_) { /* (as above) */ }
+        }
+      }
+    }
   }
 
   /** key={...} lists: rows keep their elements and move with their data. False if keys repeat. */
@@ -933,11 +999,18 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     'scroll', 'load', 'error'
   ]);
 
-  // The listener is only added with its map, and an event's target and the nodes above it are elements
+  // The listener is only added with its map, and an event's target and the nodes above it are elements.
+  // data-pe-re inside html={...} content came with that HTML, which sanitizers keep, not from Lyn: the walk starts at
+  // the outermost element that holds such content, or a click there could run any handler of the row (its delete)
   function delegatedDispatch(e) {
     const parent = e.currentTarget;
     const map = parent.__lynDel.get(e.type);
     let cur = e.target;
+    for (let up = closestOf(cur, '[data-pe-html]'); up && up !== parent && parent.contains(up);) {
+      cur = up;
+      const above = parentElementOf(up);
+      up = above ? closestOf(above, '[data-pe-html]') : null;
+    }
     while (cur && cur !== parent && !e.cancelBubble) {
       const attr = cur.getAttribute('data-pe-re');
       if (attr) {
@@ -959,14 +1032,14 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
           }
         }
       }
-      cur = cur.parentNode;
+      cur = parentElementOf(cur);
     }
   }
 
   /** Runs the handler of the row targetEl is in: of the list (slots showing this template here) that has it. */
   function invokeRowHandler(parent, targetEl, slots, hIdx, e) {
     let rowEl = targetEl;
-    while (rowEl.parentNode !== parent) rowEl = rowEl.parentNode;
+    while (parentElementOf(rowEl) !== parent) rowEl = parentElementOf(rowEl);
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
       const idx = slot.els ? slot.els.indexOf(rowEl) : -1; // els is null once the block shows something else
@@ -1606,7 +1679,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
               slot.holes = null;
               slot.rowNodes = null;
             }
-            patchList(parent, slot, res, mounts);
+            keepingFocus(parent, () => patchList(parent, slot, res, mounts));
           }
         } else {
           if (slot.list) {
