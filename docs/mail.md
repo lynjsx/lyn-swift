@@ -49,7 +49,8 @@ headers.
 
 ## Where mail goes
 
-Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's folder for temporary files while developing (on Linux `/tmp/lyn-swift-mail-1000/mail.log`, with your user's number), and is an error in production:
+Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's folder for temporary files while developing (on Linux, or with a `TMPDIR` of your own, to
+`lyn-swift-mail-1000/mail.log`, with your user's number). At 5 MB a new file begins, and the one before is `mail.log.1`. In production it is an error:
 `Mailer transport is not configured in production`. Choose in the bootstrap file:
 
 | | |

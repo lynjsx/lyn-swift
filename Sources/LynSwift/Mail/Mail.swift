@@ -282,11 +282,15 @@ public final class ArrayMailTransport: MailTransportProtocol, @unchecked Sendabl
 public final class LogMailTransport: MailTransportProtocol, @unchecked Sendable {
     public let logPath: String
     public let summaryOnly: Bool
-    private let lock = NSRecursiveLock()
+    /// A file with more bytes becomes `<logPath>.1`, in place of the one that was there, and a new one begins.
+    let limit: Int?
 
-    public init(logPath: String, summaryOnly: Bool = false) {
+    public convenience init(logPath: String, summaryOnly: Bool = false) { self.init(logPath: logPath, summaryOnly: summaryOnly, limit: nil) }
+
+    init(logPath: String, summaryOnly: Bool, limit: Int?) {
         self.logPath = logPath
         self.summaryOnly = summaryOnly
+        self.limit = limit
     }
 
     public func send(_ message: MailMessage, defaultFrom: MailAddress?) throws {
@@ -297,13 +301,38 @@ public final class LogMailTransport: MailTransportProtocol, @unchecked Sendable 
         } else {
             entry = "=== \(ISO8601DateFormatter().string(from: Date())) ===\n\(mime)\n\n"
         }
-        lock.lock(); defer { lock.unlock() }
         let dir = (logPath as NSString).deletingLastPathComponent
         if !dir.isEmpty { try FilePermissions.ensurePrivateDirectory(dir) }
         guard FilePermissions.isOurs(dir) else { throw LynFrameworkError("\(dir) belongs to another user: choose a file with Mailer.useLog(path:)") }
-        var existing = (try? Data(contentsOf: URL(fileURLWithPath: logPath))) ?? Data()
-        existing.append(Data(entry.utf8))
-        try FilePermissions.writePrivateFile(existing, to: logPath)
+        var tries = 0
+        while try !append(Data(entry.utf8), limit: tries < 100 ? limit : nil) { tries += 1 }
+    }
+
+    /// Adds a mail at the end, under a lock: other requests and processes write there too. False when a new file has to begin first.
+    private func append(_ entry: Data, limit: Int?) throws -> Bool {
+        func failed() -> LynFrameworkError { LynFrameworkError("The mail can't be written to \(logPath): \(String(cString: strerror(errno)))") }
+        let fd = open(logPath, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw failed() }
+        defer { close(fd) }
+        _ = flock(fd, LOCK_EX)
+        if let limit {
+            var mine = stat(), there = stat()
+            guard fstat(fd, &mine) == 0 else { throw failed() }
+            if stat(logPath, &there) != 0 || there.st_ino != mine.st_ino { return false } // (somebody else has just begun one)
+            if mine.st_size > limit {
+                guard rename(logPath, logPath + ".1") == 0 else { throw failed() }
+                return false
+            }
+        }
+        fchmod(fd, 0o600)
+        try entry.withUnsafeBytes { bytes in
+            var at = 0
+            while at < bytes.count {
+                let n = write(fd, bytes.baseAddress! + at, bytes.count - at)
+                if n > 0 { at += n } else if errno != EINTR { throw failed() }
+            }
+        }
+        return true
     }
 }
 
@@ -565,6 +594,9 @@ public enum Mailer {
         }
     }
 
+    /// How many bytes the file of a developer who chose none may have.
+    static let logLimit = 5_000_000
+
     private static func hand(_ message: MailMessage, to transport: (any MailTransportProtocol)?, from defFrom: MailAddress?) throws {
         if let transport { return try transport.send(message, defaultFrom: defFrom) }
         // Fail closed in production when no mail transport is configured (H-02)
@@ -572,7 +604,7 @@ public enum Mailer {
             throw LynFrameworkError("Mailer transport is not configured in production")
         }
         let logFile = FilePermissions.temporary("lyn-swift-mail") + "/mail.log"
-        try LogMailTransport(logPath: logFile, summaryOnly: false).send(message, defaultFrom: defFrom)
+        try LogMailTransport(logPath: logFile, summaryOnly: false, limit: logLimit).send(message, defaultFrom: defFrom)
     }
 
     /// Sends through a transport of your own.

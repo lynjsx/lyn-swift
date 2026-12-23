@@ -11,6 +11,41 @@ final class MailTests: ServerTestCase {
             .subject("Tea & milk = 1+1").html("<h1>Hi &amp; bye</h1><p>Two<br>lines</p>").header("X-Kind", "a&b").attach(MailAttachment(filename: "Grüße \"1\".pdf", mimeType: "application/pdf", data: Data("PDF".utf8)))
     }
 
+    // MARK: The file of caught mail
+
+    private func subjects(_ files: String...) throws -> [String] {
+        try files.flatMap { try String(contentsOfFile: $0, encoding: .utf8).split(whereSeparator: \.isNewline).filter { $0.hasPrefix("Subject: ") || $0.contains(" subject=") }.map { String($0.split(whereSeparator: { $0 == " " || $0 == "=" }).last!) } }
+    }
+
+    func testMailsAtOnceAllStayInTheFile() throws {
+        let log = try folder() + "/mail/log.txt", failures = Locked<[String]>([])
+        DispatchQueue.concurrentPerform(iterations: 40) { i in
+            // (each its own, as in several processes)
+            do { try LogMailTransport(logPath: log, summaryOnly: false, limit: i % 2 == 0 ? nil : 1_000_000).send(MailMessage().from("a@b.example").to("c@d.example").subject("n\(i)").text(String(repeating: "x", count: 9000)), defaultFrom: nil) } catch { failures.withLock { $0.append("\(error)") } }
+        }
+        XCTAssertEqual(failures.current, []); XCTAssertEqual(Set(try subjects(log)), Set((0..<40).map { "n\($0)" })); XCTAssertEqual(try subjects(log).count, 40)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: log)[.posixPermissions] as? Int, 0o600, "there may be links in it that sign somebody in")
+        XCTAssertThrowsError(try LogMailTransport(logPath: try folder()).send(try full(), defaultFrom: nil)) { XCTAssertTrue($0.localizedDescription.hasPrefix("The mail can't be written to "), $0.localizedDescription) }
+    }
+
+    /// An app in development runs for months, and nobody empties the file.
+    func testTheFileOfCaughtMailDoesntGrowForEver() throws {
+        let dir = try folder() + "/mail", log = dir + "/log.txt", failures = Locked<[String]>([])
+        func send(_ i: Int) { do { try LogMailTransport(logPath: log, summaryOnly: true, limit: 2000).send(MailMessage().from("a@b.example").to("c@d.example").subject("n\(i)").text("t"), defaultFrom: nil) } catch { failures.withLock { $0.append("\(error)") } } }
+        for i in 0..<200 { send(i) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir).sorted(), ["log.txt", "log.txt.1"])
+        let kept = try subjects(log + ".1", log)
+        XCTAssertEqual(kept, (200 - kept.count..<200).map { "n\($0)" }, "the newest, in their order"); XCTAssertTrue((30...90).contains(kept.count), "\(kept.count)")
+        DispatchQueue.concurrentPerform(iterations: 200, execute: send)
+        XCTAssertEqual(failures.current, [])
+        for file in [log, log + ".1"] { XCTAssertLessThan(try Data(contentsOf: URL(fileURLWithPath: file)).count, 2100) }
+        // The one of an app that chose none
+        let own = FilePermissions.temporary("lyn-swift-mail") + "/mail.log"
+        try FilePermissions.writePrivateFile(Data(repeating: 0x2E, count: Mailer.logLimit + 1), to: own)
+        try Mailer.send(MailMessage().from("a@b.example").to("c@d.example").subject("new").text("Hi"))
+        XCTAssertEqual(try subjects(own), ["new"]); XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: own + ".1")).count, Mailer.logLimit + 1)
+    }
+
     /// A worker is another process: it knows the job without having made one, and gets all of the mail.
     func testAQueuedMailArrivesWhole() throws {
         try Db.connect("sqlite::memory:")

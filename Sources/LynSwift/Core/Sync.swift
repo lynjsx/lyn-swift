@@ -116,31 +116,36 @@ public enum FilePermissions {
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
     }
 
-    /// The system's folder for temporary files, unless the tests have one of their own.
-    static let temporaryFolder = Locked(NSTemporaryDirectory())
+    /// The folder for temporary files, with a slash at its end: TMPDIR, or the system's. (The tests have one of their own.)
+    static let temporaryFolder = Locked<String>({
+        var isFolder: ObjCBool = false
+        guard let own = ProcessInfo.processInfo.environment["TMPDIR"], own.hasPrefix("/"),
+              FileManager.default.fileExists(atPath: own, isDirectory: &isFolder), isFolder.boolValue else { return NSTemporaryDirectory() }
+        return own.hasSuffix("/") ? own : own + "/"
+    }())
 
-    /// A folder for the app in the system's folder for temporary files.
-    ///
-    /// On macOS each user has a temporary folder of their own. On Linux it is /tmp, for all users: there the name has the
-    /// user's number in it, and `isOurs` says whether someone else made the folder first.
-    static func temporary(_ name: String) -> String {
-        let all = temporaryFolder.current as NSString
+    /// On macOS each user has a temporary folder of their own. Any other, such as Linux's /tmp, may be for all users.
+    private static func isForAll(_ folder: String) -> Bool {
         #if canImport(Darwin)
-        return all.appendingPathComponent(name)
+        return folder != NSTemporaryDirectory()
         #else
-        return all.appendingPathComponent("\(name)-\(geteuid())")
+        return true
         #endif
+    }
+
+    /// A folder for the app in the folder for temporary files. Where all users have that one, its name has the user's
+    /// number in it, and `isOurs` says whether someone else made it first.
+    static func temporary(_ name: String) -> String {
+        let all = temporaryFolder.current
+        return all + (isForAll(all) ? "\(name)-\(geteuid())" : name)
     }
 
     /// Whether nobody else can change what is in a folder that `temporary` named. (Yes for any other folder: the app chose it.)
     static func isOurs(_ path: String) -> Bool {
-        #if canImport(Darwin)
-        return true
-        #else
-        guard path.hasPrefix(temporaryFolder.current) else { return true }
+        let all = temporaryFolder.current
+        guard isForAll(all) && path.hasPrefix(all) else { return true }
         var info = stat()
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == geteuid() && info.st_mode & 0o022 == 0
-        #endif
     }
 
     public static func writePrivateFile(_ data: Data, to path: String) throws {

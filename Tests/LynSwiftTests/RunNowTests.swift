@@ -68,7 +68,7 @@ final class RunNowTests: ServerTestCase {
     }
     /// (those of an app that runs, and those of this process)
     private func leftovers() throws -> Set<String> {
-        Set(try [NSTemporaryDirectory(), TestFolders.all].flatMap { try FileManager.default.contentsOfDirectory(atPath: $0) }.filter { $0.range(of: "^lyn-run-now-\\w{6}$", options: .regularExpression) != nil })
+        Set(try [TestFolders.system, TestFolders.all].flatMap { try FileManager.default.contentsOfDirectory(atPath: $0) }.filter { $0.range(of: "^lyn-run-now-\\w{6}$", options: .regularExpression) != nil })
     }
 
     /// (a folder of an app that isn't this test's comes and goes)
