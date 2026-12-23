@@ -159,7 +159,7 @@ What else is new:
   field for the value that the state has. The state doesn't know it until an event reports it: the first handler that runs gets it from `e.target`, and markup that is rendered again before then shows the state. A
   `<select>` shows the state from the start.
 - An app with a task whose time can't be read starts, and says in its log that the task never runs. It didn't start before; `try Schedule.check()` at the end of the bootstrap brings that back.
-  `.cron("…")` doesn't throw any more: leave out the `try` (the compiler warns of it).
+  `.cron("…")` doesn't throw any more, and needs no `try`.
 - Studio's tab [Activity](studio.md#activity) shows sent mail and scheduled tasks. For that, the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio` while developing, and nothing in production
   ([what is kept](studio.md#what-is-kept-for-these-pages)).
 - `Request.isProxied` is gone. For the address of whoever asks, use `request.clientIp()`.
