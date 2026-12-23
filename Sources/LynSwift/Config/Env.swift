@@ -247,13 +247,44 @@ public enum Env {
         }
         return combined.keys.sorted().map { key in
             let val = combined[key] ?? ""
-            let upper = key.uppercased()
-            let sensitive = sensitiveSubstrings.contains { upper.contains($0) }
+            let sensitive = isSecretKey(key)
             if val.isEmpty {
                 return (key, "(empty)", sensitive)
             }
             return (key, sensitive ? "••••••••" : val, sensitive)
         }
+    }
+
+    /// The same variables as `masked()` for Studio's `.env` view, but a secret's value has only its middle hidden
+    /// (`sk_l••••••••3f9a`) and `masked` says so. The full value is only sent when asked for, through `loaded(_:)`.
+    public static func partlyMasked() -> [(key: String, value: String, masked: Bool)] {
+        masked().map { item in
+            let full = get(item.key) ?? ""
+            guard isSecretKey(item.key) && !full.isEmpty else { return (item.key, item.value, false) }
+            return (item.key, maskMiddle(full), true)
+        }
+    }
+
+    /// Hides the middle of a value, keeping a few characters at each end so two values can be told apart. Values
+    /// under 8 characters are hidden whole, so the ends never give most of them away. Counts characters, not bytes.
+    public static func maskMiddle(_ value: String) -> String {
+        let chars = Array(value)
+        if chars.count < 8 { return "••••••••" }
+        let keep = chars.count >= 16 ? 4 : 2
+        return String(chars.prefix(keep)) + "••••••••" + String(chars.suffix(keep))
+    }
+
+    /// The value Studio shows for a variable that was loaded from a `.env` file (or set in-process), or nil for one
+    /// that only the process environment has.
+    public static func loaded(_ key: String) -> String? {
+        let known = state.withLock { st in st.loaded[key] != nil || (st.overrides[key] ?? nil) != nil }
+        return known ? get(key) : nil
+    }
+
+    /// Whether Studio hides the value of this key.
+    public static func isSecretKey(_ key: String) -> Bool {
+        let upper = key.uppercased()
+        return sensitiveSubstrings.contains { upper.contains($0) }
     }
 }
 

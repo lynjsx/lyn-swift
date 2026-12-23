@@ -5,7 +5,7 @@ on your `PATH`.
 
 | The language server does | |
 | --- | --- |
-| Errors | What `lyns check` finds, as you type. The Swift compiler's own errors only show in a build |
+| Errors | What `lyns check` finds, as you type. When it finds nothing, the Swift compiler's errors too: see [below](#swift-errors) |
 | Completion | HTML elements and components after `<`, guards after `@`, `Page.` and its calls, events, Lyn's functions, and what Swift has in the browser |
 | Hover | Lyn's functions, and the components and functions of your app |
 | Go to definition | Components and functions, also in other files |
@@ -94,13 +94,24 @@ For colors, put a file `~/.config/helix/runtime/queries/lyns/highlights.scm` wit
 Xcode opens `.lyns` files as plain text. Choose Editor > Syntax Coloring > Swift for an open file. The plain `.swift` files in `app/` have no project of their own, so Xcode colors them but doesn't
 complete names of Lyn.
 
+## Swift errors
+
+When Lyn finds nothing wrong in a file, the language server has `swiftc` type-check the project's Swift a moment after you
+stop typing, with the text in the editor, and shows its errors at their line of the `.lyns` file: names that aren't
+declared, types that don't fit, Swift that doesn't parse. The project's other files are checked as they are saved, and
+their errors are shown when you open them. It checks, and builds nothing, against the LynSwift module that
+`lyns` was built with: two to four seconds for an app like `examples/coop`. The files it checks are in `.lyn-cache/lsp`. Without
+`swiftc` or that module the server says so once in its log and shows Lyn's errors only. `LYN_LSP_SWIFTC=0` turns it off.
+
+The code of event handlers runs in the browser and isn't Swift that `swiftc` sees: Lyn's own errors are about it.
+
 ## Is the language server running?
 
 ```bash
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lyns lsp
 # Content-Length: 327
 #
-# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-swift-lsp","version":"0.3.0"}}}
+# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-swift-lsp","version":"0.5.0"}}}
 ```
 
 ## Checks elsewhere
