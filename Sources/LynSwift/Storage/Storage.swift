@@ -53,7 +53,7 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
             if parent == probe || parent.isEmpty { break }
             probe = parent
         }
-        func real(_ path: String) -> String? { realpath(path, nil).map { defer { free($0) }; return String(cString: $0) } }
+        func real(_ path: String) -> String? { realpath(path, nil).map { found in defer { free(found) }; return String(cString: found) } }
         guard let there = real(probe), let top = real(root), (there + "/").utf8.starts(with: (top + "/").utf8) else {
             throw LynFrameworkError("Storage path '\(rawKey)' escapes root via symlink")
         }
