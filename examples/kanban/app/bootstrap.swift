@@ -62,8 +62,8 @@ private func seedRoles() throws {
 }
 
 private func registerBackgroundWork() {
-    // live() pages follow the tables they read; this says who may listen
-    for table in ["projects", "columns", "sprints", "tasks", "users", "task_comments", "task_attachments", "activities", "_lyn_job_progress"] {
+    // live() pages follow the tables they read, and the row of who is signed in (users:2); this says who may listen
+    for table in ["projects", "columns", "sprints", "tasks", "users", "users:{id}", "task_comments", "task_attachments", "activities", "_lyn_job_progress"] {
         Live.channel(table) { user, _ in user != nil }
     }
 

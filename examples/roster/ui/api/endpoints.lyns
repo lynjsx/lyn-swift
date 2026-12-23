@@ -14,10 +14,10 @@ func holidays(year: Int = 0, country: String = "US") -> LynValue {
 @Route("GET", "/api/roster/forecast")
 @Auth
 func roster_forecast(week: String = "") -> [String: LynValue] {
-    return Roster.forecastData(week: week, withCost: Auth.can("manage_roster"))
+    return Roster.forecastData(week: week, isManager: Auth.can("manage_roster"))
 }
 
-/// Only who ran the export gets it: for anyone else it is not found, like one that doesn't exist.
+/// Only who ran the export gets it, while they are a manager or a lead: for anyone else it is not found, like one that doesn't exist.
 @Route("GET", "/api/payroll/{jobId}/download")
 @Auth
 func download_payroll(jobId: Int) throws -> Response {

@@ -10,8 +10,8 @@ func bootstrap(_ app: LynApp) throws {
 
     configureAuth()
 
-    // live() pages follow the tables they read; this says who may listen
-    for table in ["shifts", "swap_requests", "time_off", "employees", "departments", "audit_logs", "_lyn_job_progress"] {
+    // live() pages follow the tables they read, and the row of who is signed in (employees:3); this says who may listen
+    for table in ["shifts", "swap_requests", "time_off", "employees", "employees:{id}", "departments", "audit_logs", "_lyn_job_progress"] {
         Live.channel(table) { user, _ in user != nil }
     }
 

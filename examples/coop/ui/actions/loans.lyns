@@ -7,7 +7,7 @@ private func peers(of me: Member) throws -> [Person] { return try Store.all(Memb
 func loadLoans() throws -> LoansData {
     let me = try activeMember()
     return try LoansData(
-        configs: Store.all(LoanConfig.self).filter { !$0.isAppliance && $0.active }, loans: Store.all(Loan.self).filter { $0.memberId == me.id },
+        configs: Store.all(LoanConfig.self).filter { !$0.isAppliance && $0.active }, loans: Store.all(Loan.self).filter { $0.memberId == me.id }.map { $0.seen(by: me) },
         requests: Store.all(CoMakerRequest.self).filter { $0.coMakerId == me.id }, peers: peers(of: me)
     )
 }
@@ -90,7 +90,7 @@ func loansCoMakerDecision(requestId: Int, decision: String, note: String = "") t
 func loadAppliances() throws -> AppliancesData {
     let me = try activeMember()
     return try AppliancesData(
-        products: Store.all(Product.self).filter(\.applianceEligible), loans: Store.all(Loan.self).filter { $0.isAppliance && (me.isStaff || $0.memberId == me.id) },
+        products: Store.all(Product.self).filter(\.applianceEligible), loans: Store.all(Loan.self).filter { $0.isAppliance && (me.isStaff || $0.memberId == me.id) }.map { $0.seen(by: me) },
         peers: peers(of: me), rate: Store.all(LoanConfig.self).first { $0.isAppliance }?.annualRate ?? 10
     )
 }

@@ -2,7 +2,7 @@ import LynSwift
 
 @Route("/petty-cash")
 func PettyCashPage() -> LynNode {
-    let me = try viewer()
+    _ = try viewer()
     var data = live(loadPettyCash())
     var flash = state("")
     var problem = state("")
@@ -49,7 +49,7 @@ func PettyCashPage() -> LynNode {
         } catch { failed(error.localizedDescription) }
     }
 
-    if !me.isStaff { return <StaffOnly what="the petty cash" /> }
+    if !data.isStaff { return <StaffOnly what="the petty cash" /> }
 
     return (
         <div>

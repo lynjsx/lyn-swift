@@ -39,7 +39,7 @@ func Board() -> LynNode {
         } catch { failed(error.localizedDescription) }
     }
 
-    if !me.isStaff { return <StaffOnly what="the board's resolutions and the treasury" /> }
+    if !data.isStaff { return <StaffOnly what="the board's resolutions and the treasury" /> }
 
     return (
         <div>

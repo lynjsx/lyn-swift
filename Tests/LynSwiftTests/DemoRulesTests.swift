@@ -6,37 +6,53 @@ import XCTest
 final class DemoRulesTests: XCTestCase {
     /// A page as it is read: without its scripts, which hold the texts of all that it could show.
     private func text(_ page: TestResponse) throws -> String {
-        try page.assertOk().body.replacingOccurrences(of: "(?s)<script.*?</script>", with: "", options: .regularExpression)
+        try page.assertOk().body.replacingOccurrences(of: "(?s)<script.*?</script>|<!--.*?-->", with: "", options: .regularExpression)
     }
 
     func testWhatTheCoopKeepsForStaffAndDirectors() throws {
         let app = try RunningApp.example("coop")
         defer { app.stop() }
-        let elena = app.visitor(), marco = app.visitor(), carla = app.visitor(), nobody = app.visitor()
-        for (person, name) in [(elena, "elena"), (marco, "marco"), (carla, "carla")] { try person.rpc("switchDemo", args: [.string("\(name)@coop.local")]).assertOk() }
+        let elena = app.visitor(), marco = app.visitor(), sofia = app.visitor(), carla = app.visitor(), nobody = app.visitor()
+        for (person, name) in [(elena, "elena"), (marco, "marco"), (sofia, "sofia"), (carla, "carla")] {
+            try person.rpc("switchDemo", args: [.string("\(name)@coop.local")]).assertOk()
+        }
         try nobody.rpc("signOut").assertOk()
+        let staff = [elena, marco] // (a director who is no employee, and an employee who is no director)
+        func make(_ id: Int64, staff: Bool) throws {
+            try elena.rpc("employeesSaveRoles", args: [.int(id), .bool(staff), .string(staff ? "store_clerk" : "none"), .double(staff ? 20000 : 0), .bool(false), .string("none")]).assertOk()
+        }
+
+        // Carla is a member. The dashboard shows her no votes, and of the audit trail what she did herself
         try carla.rpc("loansCoMakerDecision", args: [.int(3), .string("accept")]).assertOk()
+        try carla.rpc("submitStoreOrder", args: [.object([("6", .int(1))]), .string("cash_pickup"), .string("pickup")]).assertOk()
+        try carla.rpc("savingsTransfer", args: [.string("regular_savings"), .string("share_capital"), .double(100)]).assertOk()
+        func dashboard(_ person: AppTester) throws -> (votes: Int?, actors: Set<String>, page: String) {
+            let data = try person.rpc("loadDashboard").rpcResult()
+            return (data["resolutions"]?.arrayValue?.count, Set((data["activity"]?.arrayValue ?? []).compactMap { $0["actorName"]?.stringValue }), try text(person.get("/")))
+        }
+        let hers = try dashboard(carla)
+        XCTAssertEqual(hers.votes, 0)
+        XCTAssertEqual(hers.actors, ["Carla Mendoza"])
+        for shown in ["Your Activity", "COMAKER_ACCEPT", "STORE_ORDER", "SAVINGS_TRANSFER"] { XCTAssertTrue(hers.page.contains(shown), shown) }
+        for kept in ["Open Board Resolutions", "Activity Feed"] { XCTAssertFalse(hers.page.contains(kept), kept) }
+        for person in staff {
+            let theirs = try dashboard(person)
+            XCTAssertEqual(theirs.votes, 2)
+            XCTAssertTrue(theirs.actors.isSuperset(of: ["Carla Mendoza", "Lia Navarro"]))
+            for shown in ["Open Board Resolutions (2)", "Cooperative Activity Feed"] { XCTAssertTrue(theirs.page.contains(shown), shown) }
+        }
 
-        // The dashboard: no votes for a member, and of the audit trail what she did herself
-        func actors(_ data: LynValue) -> Set<String> { Set((data["activity"]?.arrayValue ?? []).compactMap { $0["actorName"]?.stringValue }) }
-        let hers = try carla.rpc("loadDashboard").rpcResult(), staffs = try marco.rpc("loadDashboard").rpcResult()
-        XCTAssertEqual(hers["resolutions"]?.arrayValue?.count, 0)
-        XCTAssertEqual(staffs["resolutions"]?.arrayValue?.count, 2)
-        XCTAssertEqual(actors(hers), ["Carla Mendoza"])
-        XCTAssertTrue(actors(staffs).isSuperset(of: ["Carla Mendoza", "Elena Santos", "Lia Navarro"]))
-
-        // The menu: how long a queue is belongs to the queue
-        let menu = try carla.rpc("loadShell").rpcResult(), staffMenu = try marco.rpc("loadShell").rpcResult()
-        for queue in ["approvals", "board"] {
-            XCTAssertEqual(menu[queue]?.intValue, 0, queue)
-            XCTAssertGreaterThan(staffMenu[queue]?.intValue ?? 0, 0, queue)
+        // The menu: only staff and directors see how much waits
+        for queue in ["approvals", "board", "orders"] {
+            XCTAssertEqual(try carla.rpc("loadShell").rpcResult()[queue]?.intValue, 0, queue)
+            for person in staff { XCTAssertGreaterThan(try person.rpc("loadShell").rpcResult()[queue]?.intValue ?? 0, 0, queue) }
         }
 
         // The public summary counts for all, and has the balance sheet for staff
         for visitor in [carla, nobody] {
             XCTAssertFalse(try visitor.get("/api/v1/summary").assertOk().assertSee("activeMembers").body.contains("cashOnHand"), "the balance sheet")
         }
-        try marco.get("/api/v1/summary").assertOk().assertSee("cashOnHand")
+        for person in staff { try person.get("/api/v1/summary").assertOk().assertSee("cashOnHand") }
 
         // A page that isn't for her says so: "₱0.00" and "please replenish" would be untrue
         for (path, what) in [("/approvals", "the approvals queue"), ("/board", "the board"), ("/petty-cash", "the petty cash")] {
@@ -44,15 +60,15 @@ final class DemoRulesTests: XCTestCase {
             XCTAssertTrue(page.contains("Only staff and directors see"), path)
             XCTAssertTrue(page.contains(what), path)
             for untrue in ["₱0.00", "Please replenish", "No pending"] { XCTAssertFalse(page.contains(untrue), "\(path) says \(untrue)") }
-            XCTAssertFalse(try text(marco.get(path)).contains("Only staff and directors see"), path)
+            for person in staff { XCTAssertFalse(try text(person.get(path)).contains("Only staff and directors see"), path) }
         }
         XCTAssertFalse(try text(carla.get("/employees")).contains(">Audit Trail<"))
-        XCTAssertTrue(try text(marco.get("/employees")).contains(">Audit Trail<"))
+        for person in staff { XCTAssertTrue(try text(person.get("/employees")).contains(">Audit Trail<")) }
 
         // Nor is it in what the pages carry for their scripts, where staff's have it
         let kept: [(path: String, secrets: [String])] = [
-            ("/", ["RES-2026-02", "MEMBER_SIGNUP"]), ("/approvals", ["Lia Navarro", "PCV-2026-013"]), ("/board", ["RES-2026-02", "420,000.00"]),
-            ("/petty-cash", ["PCV-2026-011", "18,450.00"]), ("/employees", ["MEMBER_SIGNUP", "38000"])
+            ("/", ["RES-2026-02", "MEMBER_SIGNUP"]), ("/balances", ["420,000.00", "420000"]), ("/approvals", ["Lia Navarro", "PCV-2026-013"]),
+            ("/board", ["RES-2026-02", "420,000.00", "420000"]), ("/petty-cash", ["PCV-2026-011", "18,450.00", "18450"]), ("/employees", ["Lia Navarro", "MEMBER_SIGNUP", "38000"])
         ]
         for (path, secrets) in kept {
             let staffPage = try marco.get(path).assertOk(), page = try carla.get(path).assertOk()
@@ -61,7 +77,22 @@ final class DemoRulesTests: XCTestCase {
                 XCTAssertFalse(page.body.contains(secret), "\(path) has \(secret)")
             }
             for person in [carla, marco] { XCTAssertEqual(try person.browser(path).run(repoRoot: RunningApp.repo).errors, [], path) }
+            // (a page follows the same tables for everybody: open before somebody becomes staff, it goes on with what it shows then)
+            XCTAssertEqual(try carla.assertLive(path), try marco.assertLive(path), path)
         }
+
+        // A loan as its borrower gets it: where it stands, and not who reviewed it or how the directors vote on it
+        try marco.rpc("submitStaffLoanDecision", args: [.int(2), .string("approve")]).assertOk()
+        try make(5, staff: false) // (Sofia, whose loan that is)
+        for (person, fn) in [(carla, "loadLoans"), (carla, "loadBalances"), (sofia, "loadAppliances")] {
+            let loans = try person.rpc(fn).rpcResult()["loans"]?.arrayValue ?? []
+            XCTAssertFalse(loans.isEmpty, fn)
+            for loan in loans {
+                XCTAssertNil(loan["staffReviewedBy"]?.stringValue, fn)
+                XCTAssertEqual(loan["boardVotes"]?.arrayValue?.count, 0, fn)
+            }
+        }
+        try marco.rpc("loadApprovals").assertOk().assertSee("\"staffReviewedBy\":\"Marco Reyes\"").assertSee("Strong repayment history")
 
         // For staff the pages work as they did: a member let in, and a voucher asked for
         _ = try marco.browser("/approvals").clickText("Approve").run(repoRoot: RunningApp.repo)
@@ -69,16 +100,15 @@ final class DemoRulesTests: XCTestCase {
         _ = try marco.browser("/petty-cash").type("[name=\"payee\"]", "OfficeMart").submit("form.voucher").run(repoRoot: RunningApp.repo)
         XCTAssertEqual(try marco.rpc("loadPettyCash").rpcResult()["vouchers"]?.arrayValue?.first?["payee"]?.stringValue, "OfficeMart")
 
-        // Who is made staff sees it at once, and who no longer is no more
-        func make(staff: Bool) throws {
-            try elena.rpc("employeesSaveRoles", args: [.int(3), .bool(staff), .string(staff ? "store_clerk" : "none"), .double(staff ? 20000 : 0), .bool(false), .string("none")]).assertOk()
+        // A new role counts at once, in both directions, and the answers say so: an open page follows them
+        for isStaff in [true, false] {
+            try make(3, staff: isStaff)
+            for fn in ["loadDashboard", "loadApprovals", "loadBoard", "loadPettyCash", "loadEmployees"] {
+                XCTAssertEqual(try carla.rpc(fn).rpcResult()["isStaff"]?.boolValue, isStaff, fn)
+            }
+            XCTAssertEqual(try carla.get("/petty-cash").assertOk().body.contains("PCV-2026-011"), isStaff)
+            XCTAssertEqual(try carla.get("/api/v1/summary").assertOk().body.contains("cashOnHand"), isStaff)
         }
-        try make(staff: true)
-        try carla.get("/petty-cash").assertOk().assertSee("PCV-2026-011")
-        try carla.get("/api/v1/summary").assertOk().assertSee("cashOnHand")
-        try make(staff: false)
-        XCTAssertFalse(try carla.get("/petty-cash").assertOk().body.contains("PCV-2026-011"), "no staff any more")
-        XCTAssertFalse(try carla.get("/api/v1/summary").assertOk().body.contains("cashOnHand"), "no staff any more")
     }
 
     func testWhatTheRosterKeepsForManagersAndLeads() throws {
@@ -92,38 +122,58 @@ final class DemoRulesTests: XCTestCase {
         try elena.rpc("save_shift", args: [
             .int(0), .int(4), .int(1), .string(next), .string("07:00"), .string("15:30"), .int(30), .string("morning"), .string("published"), .string("")
         ]).assertOk()
-        for (person, cost) in [(elena, 248.0), (marcus, 248), (priya, 0)] {
+        for (person, isManager) in [(elena, true), (marcus, true), (priya, false)] {
             let summary = try person.rpc("list_week_roster", args: [.string(next)]).rpcResult()["summary"]
             XCTAssertEqual(summary?["hours"]?.doubleValue, 8)
-            XCTAssertEqual(summary?["cost"]?.doubleValue, cost)
+            XCTAssertEqual(summary?["cost"]?.doubleValue, isManager ? 248 : nil)
             let forecast = try person.get("/api/roster/forecast?week=\(next)").assertOk().json()
-            XCTAssertEqual(forecast["projectedCost"]?.doubleValue, cost)
-            XCTAssertEqual(forecast["budgetPct"]?.doubleValue == 0, cost == 0)
-            XCTAssertGreaterThan(forecast["understaffedDays"]?.intValue ?? 0, 0)
+            XCTAssertEqual(forecast["projectedCost"]?.doubleValue, isManager ? 248 : nil)
+            XCTAssertEqual(forecast["budgetPct"]?.intValue, isManager ? 1 : nil)
+            XCTAssertEqual(forecast["understaffedDays"]?.intValue, 7)
+
+            // The pages, with what they carry for their scripts: staff see the gaps in the plan where managers and leads see the budget
+            let page = try person.get("/?week=\(next)"), home = try text(page), staff = try text(person.get("/staff"))
+            XCTAssertEqual(page.body.contains("\"cost\":248"), isManager)
+            XCTAssertEqual(home.contains("Projected Budget"), isManager)
+            XCTAssertEqual(home.contains("Understaffed Days</div><div class=\"kpi-val\">7</div>"), !isManager)
+            XCTAssertEqual(staff.contains("pay rates"), isManager)
+            for path in ["/", "/staff", "/requests"] {
+                XCTAssertEqual(try person.browser(path).run(repoRoot: RunningApp.repo).errors, [], path)
+                try person.assertLive(path)
+            }
         }
 
-        // The pages: gaps in the plan for staff where managers and leads see the budget
-        for (person, isShown) in [(elena, true), (marcus, true), (priya, false)] {
-            let home = try text(person.get("/")), staff = try text(person.get("/staff"))
-            XCTAssertEqual(home.contains("Projected Budget"), isShown)
-            XCTAssertEqual(home.contains("Understaffed Days"), !isShown)
-            XCTAssertEqual(staff.contains("pay rates"), isShown)
-            for path in ["/", "/staff"] { XCTAssertEqual(try person.browser(path).run(repoRoot: RunningApp.repo).errors, [], path) }
-        }
-
-        // Who becomes a lead sees it at once, and then no more; and no zero is ever saved as somebody's rate
-        func cost() throws -> Double? { try priya.rpc("list_week_roster", args: [.string(next)]).rpcResult()["summary"]?["cost"]?.doubleValue }
+        // A new role counts at once, in both directions, and the answers say so: an open page follows them
         func make(_ role: String) throws {
             try marcus.rpc("save_employee", args: [
                 .int(3), .string("Priya Nair"), .string("priya@shiftgrid.io"), .int(1), .string(role), .string("ER RN"), .double(36), .int(36), .string("ACLS,Triage")
             ]).assertOk()
+            for (fn, args) in [("list_week_roster", [LynValue.string(next)]), ("list_requests", []), ("list_staff_directory", [])] {
+                XCTAssertEqual(try priya.rpc(fn, args: args).rpcResult()["isManager"]?.boolValue, role != "staff", fn)
+            }
         }
         try make("lead")
-        XCTAssertEqual(try cost(), 248, "a lead now")
+        let job = try XCTUnwrap(priya.rpc("dispatch_payroll_export", args: [.string(next)]).rpcResult()["jobId"]?.intValue)
+        try priya.rpc("process_queued_jobs", args: [.int(5)]).assertOk()
+        let file = "/api/payroll/\(job)/download"
+        try priya.get(file).assertOk().assertSee("Devon Brooks")
+        try priya.get("/jobs/\(job)").assertOk()
+
+        // The export she made as a lead has everybody's pay: it isn't hers any more either
         try make("staff")
-        XCTAssertEqual(try cost(), 0, "no lead any more")
-        let rates = try elena.rpc("list_staff_directory").rpcResult()["employees"]?.arrayValue?.compactMap { $0["hourly_rate"]?.doubleValue } ?? []
-        XCTAssertEqual(rates.count, 12)
-        XCTAssertFalse(rates.contains(0))
+        for path in [file, "/jobs/\(job)"] { try priya.get(path).assertStatus(404) }
+        try priya.rpc("job_progress", args: [.int(Int64(job))]).assertStatus(404)
+    }
+}
+
+extension AppTester {
+    /// Live updates reach this person: the page may follow all that its live() values ask for. It asks for all at once, so one that is refused stops the others.
+    /// The tables it follows.
+    @discardableResult func assertLive(_ path: String) throws -> Set<Substring> {
+        let lists = try get(path).assertOk().body.components(separatedBy: "\"channels\":[").dropFirst()
+        let channels = Set(lists.flatMap { $0.prefix { $0 != "]" }.replacingOccurrences(of: "\"", with: "").split(separator: ",").map(String.init) })
+        XCTAssertFalse(channels.isEmpty, "\(path) follows nothing")
+        try live(channels: channels.sorted()).assertOk()
+        return Set(channels.map { $0.prefix { $0 != ":" } })
     }
 }

@@ -16,7 +16,7 @@ func Employees() -> LynNode {
     Page.title("Employees & Config — BayaniCoop")
 
     let config = data.configs.first { $0.id == editing }
-    let tabs = [["loans", "Configurable Loan Products"], ["roles", "Employees & Roles"], ["inventory", "Store Inventory"]] + (me.isStaff ? [["audit", "Audit Trail"]] : [])
+    let tabs = [["loans", "Configurable Loan Products"], ["roles", "Employees & Roles"], ["inventory", "Store Inventory"]] + (data.isStaff ? [["audit", "Audit Trail"]] : [])
 
     func done(message: String) {
         data = try loadEmployees()
@@ -78,7 +78,7 @@ func Employees() -> LynNode {
                                     <tr key={c.id}>
                                         <td class="mono">{c.code}</td><td>{c.name}{c.active ? "" : " (not offered)"}</td><td>{c.annualRate}% {c.interestMethod}</td><td class="num">₱{formatNumber(c.maxAmount, 2)}</td>
                                         <td>{c.requiredCoMakers}</td><td class="num">₱{formatNumber(c.boardApprovalAbove, 2)}</td>
-                                        <td>{me.isStaff ? <button type="button" class="btn btn-sm" onClick={() => edit(c)}>Edit</button> : <span>—</span>}</td>
+                                        <td>{data.isStaff ? <button type="button" class="btn btn-sm" onClick={() => edit(c)}>Edit</button> : <span>—</span>}</td>
                                     </tr>
                                 }}
                             </tbody>
@@ -126,14 +126,14 @@ func Employees() -> LynNode {
                                 {data.products.map { p in
                                     <tr key={p.id}>
                                         <td class="mono">{p.sku}</td><td>{p.name}</td><td>{p.category}</td><td class="num">₱{formatNumber(p.memberPrice, 2)}</td><td class="num">{p.stock}</td>
-                                        <td>{me.isStaff ? <button type="button" class="btn btn-sm" onClick={() => restock(p)}>+5 Stock</button> : <span>—</span>}</td>
+                                        <td>{data.isStaff ? <button type="button" class="btn btn-sm" onClick={() => restock(p)}>+5 Stock</button> : <span>—</span>}</td>
                                     </tr>
                                 }}
                             </tbody>
                         </table>
                     </div>
                 </div>
-            ) : (
+            ) : !data.isStaff ? <StaffOnly what="the audit trail" /> : (
                 <div class="card">
                     <h2 class="card-title">Audit Trail (Latest 25)</h2>
                     <div class="table-wrap">

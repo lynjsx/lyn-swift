@@ -2,8 +2,8 @@ import LynSwift
 
 @Auth
 func Staff(dept: String = "ALL", q: String = "") -> LynNode {
-    let isManager = Auth.can("manage_roster")
     var dir = live(list_staff_directory())
+    let isManager = dir.isManager
     var toast = context("toast", "")
     var department = state(dept.isEmpty ? "ALL" : dept.uppercased())
     var search = state(q)

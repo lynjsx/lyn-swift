@@ -49,7 +49,7 @@ func Approvals() -> LynNode {
         } catch { failed(error.localizedDescription) }
     }
 
-    if !me.isStaff { return <StaffOnly what="the approvals queue" /> }
+    if !data.isStaff { return <StaffOnly what="the approvals queue" /> }
 
     return (
         <div>

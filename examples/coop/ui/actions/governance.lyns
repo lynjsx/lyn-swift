@@ -1,20 +1,19 @@
 import Foundation
 import LynSwift
 
-// MARK: - Approvals: staff and directors decide, members may look
+// MARK: - Approvals: for staff and directors
 
 @Auth
 func loadApprovals() throws -> ApprovalsData {
-    let me = try activeMember()
-    // F-3: a member may open the queue read-only, but must not read other members'
-    // applications, loans, or vouchers. Non-staff get empty queues; only staff and
+    let me = try activeMember(), loans: [Loan] = try Store.all(), vouchers: [Voucher] = try Store.all()
+    // F-3: a member must not read other members' applications, loans, or vouchers.
+    // Non-staff get empty queues, and the page says whom they are for; only staff and
     // directors (who alone may act, below) see the real pipeline.
-    guard me.isStaff else { return ApprovalsData(applicants: [], staffLoans: [], boardLoans: [], vouchers: [], awaitingCoMakers: 0) }
-    let loans: [Loan] = try Store.all()
+    guard me.isStaff else { return ApprovalsData(isStaff: false, applicants: [], staffLoans: [], boardLoans: [], vouchers: [], awaitingCoMakers: 0) }
     return try ApprovalsData(
-        applicants: Store.all(Member.self).filter { $0.status == "pending" }.map { Applicant(id: $0.id, memberCode: $0.memberCode, name: $0.name, department: $0.department, pledgedShareCapital: $0.pledgedShareCapital) },
+        isStaff: true, applicants: Store.all(Member.self).filter { $0.status == "pending" }.map { Applicant(id: $0.id, memberCode: $0.memberCode, name: $0.name, department: $0.department, pledgedShareCapital: $0.pledgedShareCapital) },
         staffLoans: loans.filter { ["pending_staff", "approved"].contains($0.status) }, boardLoans: loans.filter { $0.status == "pending_board" },
-        vouchers: Store.all(Voucher.self).filter { ["requested", "approved"].contains($0.status) }, awaitingCoMakers: loans.filter { $0.status == "awaiting_comakers" }.count
+        vouchers: vouchers.filter { ["requested", "approved"].contains($0.status) }, awaitingCoMakers: loans.filter { $0.status == "awaiting_comakers" }.count
     )
 }
 
@@ -88,14 +87,13 @@ func submitDisburseLoan(loanId: Int) throws -> Bool {
 
 @Auth
 func loadBoard() throws -> BoardPage {
-    let me = try activeMember()
+    let me = try activeMember(), resolutions: [Resolution] = try Store.all(), loans: [Loan] = try Store.all(), treasury: Treasury = try Store.get()
     // F-3: board votes and treasury cash-on-hand are management-only. A non-staff
-    // member opening the page sees an empty board, never the votes or the cash.
-    guard me.isStaff else { return BoardPage(directors: 0, quorum: 0, resolutions: [], loans: [], cashOnHand: 0) }
-    let treasury: Treasury = try Store.get()
+    // member never gets them, and the page says whom it is for.
+    guard me.isStaff else { return BoardPage(isStaff: false, directors: 0, quorum: 0, resolutions: [], loans: [], cashOnHand: 0) }
     return try BoardPage(
-        directors: Store.all(Member.self).filter { $0.isActive && $0.isDirector }.count, quorum: quorum(), resolutions: Store.all(),
-        loans: Store.all(Loan.self).filter { $0.status == "pending_board" }, cashOnHand: treasury.cashOnHand
+        isStaff: true, directors: Store.all(Member.self).filter { $0.isActive && $0.isDirector }.count, quorum: quorum(), resolutions: resolutions,
+        loans: loans.filter { $0.status == "pending_board" }, cashOnHand: treasury.cashOnHand
     )
 }
 
@@ -134,11 +132,11 @@ func submitResolutionVote(resolutionId: Int, vote: String, note: String = "") th
 
 @Auth
 func loadPettyCash() throws -> PettyCashData {
-    let me = try activeMember()
+    let me = try activeMember(), fund: PettyCash = try Store.get(), vouchers: [Voucher] = try Store.all()
     // F-3: the custodian fund balance and vouchers are management-only. A non-staff
-    // member sees an empty box, never the balance or who was paid.
-    guard me.isStaff else { return PettyCashData(fund: PettyCash(fundLimit: 0, balance: 0, lowThreshold: 0, custodianName: ""), vouchers: []) }
-    return try PettyCashData(fund: Store.get(), vouchers: Store.all())
+    // member never gets them, and the page says whom it is for.
+    guard me.isStaff else { return PettyCashData(isStaff: false, fund: PettyCash(fundLimit: 0, balance: 0, lowThreshold: 0, custodianName: ""), vouchers: []) }
+    return PettyCashData(isStaff: true, fund: fund, vouchers: vouchers)
 }
 
 @Auth

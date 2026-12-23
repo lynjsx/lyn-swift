@@ -2,8 +2,8 @@ import LynSwift
 
 @Auth
 func Requests(tab: String = "pending") -> LynNode {
-    let isManager = Auth.can("manage_roster")
     var data = live(list_requests())
+    let isManager = data.isManager
     var toast = context("toast", "")
     var active = state(["pending", "all", "swaps", "timeoff"].contains(tab) ? tab : "pending")
     Page.title((data.pendingCount > 0 ? "(\(data.pendingCount)) " : "") + "Swaps & Time Off — ShiftGrid")

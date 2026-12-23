@@ -9,5 +9,5 @@ func admin_health() throws -> [String: LynValue] {
 
 @Admin(group: "Roster Overview", type: "stats", title: "Weekly Budget Forecast", description: "A week's labor cost against its budget, by any date in it.", order: 2)
 func admin_forecast(week: String = "") -> [String: LynValue] {
-    return Roster.forecastData(week: week)
+    return Roster.forecastData(week: week, isManager: true)
 }
