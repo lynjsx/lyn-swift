@@ -35,7 +35,7 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
         if plain.contains("\0") || plain.contains("\\") {
             throw LynFrameworkError("Invalid storage path '\(rawKey)'")
         }
-        let segments = rawKey.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let segments = rawKey.parts(at: "/")
         guard !segments.isEmpty else {
             throw LynFrameworkError("Storage path cannot be empty")
         }
@@ -53,11 +53,16 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
             if parent == probe || parent.isEmpty { break }
             probe = parent
         }
-        func real(_ path: String) -> String? { realpath(path, nil).map { defer { free($0) }; return String(cString: $0) } }
-        guard let there = real(probe), let top = real(root), (there + "/").utf8.starts(with: (top + "/").utf8) else {
+        guard let there = Self.real(probe), let top = Self.real(root), (there + "/").startsExactly(with: top + "/") else {
             throw LynFrameworkError("Storage path '\(rawKey)' escapes root via symlink")
         }
         return (cleanKey, target)
+    }
+
+    private static func real(_ path: String) -> String? {
+        guard let found = realpath(path, nil) else { return nil }
+        defer { free(found) }
+        return String(cString: found)
     }
 
     public func put(_ path: String, data: Data) throws {
@@ -101,16 +106,13 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
             searchRoot = try resolve(prefix).fullPath
         }
         let fm = FileManager.default
-        guard let en = fm.enumerator(atPath: searchRoot) else { return [] }
+        guard let en = fm.enumerator(atPath: searchRoot), let top = Self.real(root).map({ $0 + "/" }) else { return [] }
         var out: [String] = []
         while let rel = en.nextObject() as? String {
             let full = (searchRoot as NSString).appendingPathComponent(rel)
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue {
-                let real = URL(fileURLWithPath: full).standardizedFileURL.resolvingSymlinksInPath().path
-                if real.hasPrefix(root + "/") {
-                    out.append(String(real.dropFirst(root.count + 1)))
-                }
+                if let real = Self.real(full), real.startsExactly(with: top) { out.append(String(decoding: real.utf8.dropFirst(top.utf8.count), as: UTF8.self)) }
             }
         }
         return out.sorted()
@@ -118,7 +120,7 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
 
     public func url(_ path: String) -> String {
         guard let (clean, _) = try? resolve(path) else { return "" }
-        let encoded = clean.split(separator: "/").map { percentEncode(String($0)) }.joined(separator: "/")
+        let encoded = clean.parts(at: "/").map(percentEncode).joined(separator: "/")
         return "\(baseUrl)/\(encoded)"
     }
 
@@ -134,7 +136,7 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
         let verb = method.uppercased()
         let exp = Int64(Date().timeIntervalSince1970) + Int64(max(1, ttlSeconds))
         let sig = LynCrypto.hmacSHA256Hex("\(verb):\(clean):\(exp)", key: key)
-        let encoded = clean.split(separator: "/").map { percentEncode(String($0)) }.joined(separator: "/")
+        let encoded = clean.parts(at: "/").map(percentEncode).joined(separator: "/")
         return "\(baseUrl)/\(encoded)?expires=\(exp)&method=\(verb)&signature=\(sig)"
     }
 
@@ -185,7 +187,7 @@ public final class S3Disk: DiskProtocol, @unchecked Sendable {
         if plain.contains("\0") || plain.contains("\\") {
             throw LynFrameworkError("Invalid S3 key '\(raw)'")
         }
-        let segs = raw.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let segs = raw.parts(at: "/")
         guard !segs.isEmpty else { throw LynFrameworkError("S3 key cannot be empty") }
         for seg in plain.split(separator: "/") where seg == "." || seg == ".." {
             throw LynFrameworkError("S3 key traversal refused '\(raw)'")
@@ -196,8 +198,8 @@ public final class S3Disk: DiskProtocol, @unchecked Sendable {
     private func encodedKey(_ cleanKey: String) -> String {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
-        return cleanKey.split(separator: "/").map {
-            String($0).addingPercentEncoding(withAllowedCharacters: allowed) ?? String($0)
+        return cleanKey.parts(at: "/").map {
+            $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? $0
         }.joined(separator: "/")
     }
 
