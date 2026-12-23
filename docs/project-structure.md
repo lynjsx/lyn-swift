@@ -195,7 +195,7 @@ What else is new:
 - **Update for this one**, whatever else you use. In Swift, a sign with a combining mark behind it is one character that isn't the sign, so text of a visitor could get past a check: a quote with U+0301 behind it wasn't
   escaped in markup and could end an attribute, `//` with U+FE0F passed as an address of your own site in a redirect, `javascript:` with U+FF9E as a safe link, and `../` with U+0301 as a name in a
   storage folder. Every code point is looked at now, also in CSV files, styles and mail. In a `style` value, a `;` after two backslashes can't begin another declaration any more.
-- The app's database file may be replaced while the app runs: the next statement opens the new one.
+- The app's database file may be replaced while the app runs: the next statement opens the new one. To put a backup back, remove the file with its `-wal` and `-shm`, then move the backup to its place: a file that is copied there slowly may be opened half written.
 - One [island's](components.md#static-and-interactive) error in the browser leaves the others on the page alone, and a row that moves in a list keeps the focus and the selection of its field.
 - The next run of a task is right at midnight and when the clocks change.
 - An error names the file and the line of the statement in your `.lyns` file, also within a component and after markup of several lines.

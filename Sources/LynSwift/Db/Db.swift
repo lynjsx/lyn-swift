@@ -33,13 +33,15 @@ public struct SqlQueryLog: Sendable {
 
 /// A file, whatever its name is by now.
 private struct FileIdentity: Equatable {
-    let device: Int64, number: UInt64
+    let device: Int64, number: UInt64, isEmpty: Bool
     init?(_ path: String) {
         var s = stat()
         guard stat(path, &s) == 0 else { return nil }
         device = Int64(s.st_dev)
         number = UInt64(s.st_ino)
+        isEmpty = s.st_size == 0
     }
+    static func == (a: Self, b: Self) -> Bool { a.device == b.device && a.number == b.number }
 }
 
 /// Thread-safe SQLite3 database connection with WAL mode, prepared statements,
@@ -105,37 +107,29 @@ public final class DbConnection: @unchecked Sendable {
     }
 
     /// Runs statements on the connection. Inside a transaction that SQLite itself has rolled back (`INSERT OR ROLLBACK`, a
-    /// full disk) nothing more runs: it would be written at once, outside of any. When the database's file was replaced
-    /// (a backup put back), the new one is opened.
-    /// - again: whether `body` may run once more then
-    private func statements<T>(again: Bool = true, _ body: (OpaquePointer) throws -> T) throws -> T {
+    /// full disk) nothing more runs: it would be written at once, outside of any.
+    private func statements<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         defer { runEndHooks() }
         lock.lock(); defer { lock.unlock() }
+        try openIfReplaced()
         guard let h = handle else { throw LynFrameworkError("Database connection closed") }
         if txDepth > 0 && sqlite3_get_autocommit(h) != 0 { throw Self.hasEnded }
-        do { return try body(h) } catch {
-            guard openedAnew(after: error), again, let h = handle else { throw error }
-            return try body(h)
-        }
+        return try body(h)
     }
 
     private static let hasEnded = LynFrameworkError("SQLite has ended this transaction because of an earlier error: nothing more is written in it")
 
-    /// Opens the database's file anew when an error comes from its having been replaced.
-    private func openedAnew(after error: any Error) -> Bool {
-        guard let code = (error as? LynFrameworkError)?.sqliteCode, let h = handle, let file, txDepth == 0, sqlite3_get_autocommit(h) != 0 else { return false }
-        guard [SQLITE_IOERR, SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_CANTOPEN].contains(code & 0xff) || code == Self.readOnlyMoved, let now = FileIdentity(path), now != file else { return false }
-        // (the last connection to a file removes the `-wal` beside it by its name: that is the new one's now)
-        var keep: Int32 = 1
-        sqlite3_file_control(h, nil, SQLITE_FCNTL_PERSIST_WAL, &keep)
-        sqlite3_close_v2(h)
-        handle = nil
-        do { try open(); return true } catch {
-            ErrorLog.report(error, at: "opening \(path) again, which was replaced")
-            return false
+    /// Opens the database's file anew when it was replaced (a backup put back). SQLite doesn't always say so: on Linux it goes
+    /// on in the file that was removed, where what is written is lost. (An empty one is still being copied.)
+    private func openIfReplaced() throws {
+        guard let file, let old = handle, txDepth == 0, sqlite3_get_autocommit(old) != 0, let now = FileIdentity(path), now != file, !now.isEmpty else { return }
+        do { try open() } catch {
+            if let handle, handle != old { sqlite3_close_v2(handle) }
+            handle = old; self.file = file // the next statement tries again
+            throw error
         }
+        sqlite3_close_v2(old)
     }
-    private static let readOnlyMoved = SQLITE_READONLY | (4 << 8) // SQLITE_READONLY_DBMOVED
 
     private static func failure(_ what: String, _ h: OpaquePointer, _ sql: String? = nil) -> LynFrameworkError {
         LynFrameworkError("\(what.isEmpty ? "" : what + ": ")\(String(cString: sqlite3_errmsg(h)))\(sql.map { " [SQL: \($0)]" } ?? "")", sqlite: sqlite3_extended_errcode(h))
@@ -146,6 +140,7 @@ public final class DbConnection: @unchecked Sendable {
     /// Stops what `body` runs on this connection when it takes longer: a query without an end would keep every request waiting.
     func within<T>(seconds: Double, _ body: () throws -> T) throws -> T {
         lock.lock(); defer { lock.unlock() }
+        try openIfReplaced()
         guard let h = handle else { return try body() }
         var end = ContinuousClock.now + .seconds(seconds)
         return try withUnsafeMutablePointer(to: &end) { end in
@@ -276,8 +271,7 @@ public final class DbConnection: @unchecked Sendable {
 
     /// Runs all statements of a script. SQLite finds where each ends: a `;` can be in a text, a comment or a trigger.
     public func executeScript(_ sql: String) throws {
-        // (its first statements may be done: they don't run twice)
-        try statements(again: false) { try executeScript(sql, $0) }
+        try statements { try executeScript(sql, $0) }
     }
 
     private func executeScript(_ sql: String, _ h: OpaquePointer) throws {
@@ -368,7 +362,8 @@ public final class DbConnection: @unchecked Sendable {
         if txDepth == 0 {
             savepoint = nil
             let begin = immediate ? "BEGIN IMMEDIATE" : "BEGIN"
-            do { try executeRaw(begin) } catch { if openedAnew(after: error) { try executeRaw(begin) } else { throw error } }
+            try openIfReplaced()
+            try executeRaw(begin)
         } else {
             if let handle, sqlite3_get_autocommit(handle) != 0 { throw Self.hasEnded } // (a savepoint would begin a transaction of its own)
             savepointCounter += 1
@@ -397,7 +392,6 @@ public final class DbConnection: @unchecked Sendable {
                 _ = try? executeRaw("RELEASE SAVEPOINT \(savepoint)")
             } else {
                 _ = try? executeRaw("ROLLBACK")
-                _ = openedAnew(after: error)
             }
             throw error
         }

@@ -82,6 +82,23 @@ final class DatabaseRuleTests: ServerTestCase {
         }
     }
 
+    /// While a backup is being copied, its file is empty at first: SQLite would make a new database of it.
+    func testABackupThatIsStillCopied() throws {
+        let db = try file(), fm = FileManager.default
+        try db.execute("INSERT INTO t VALUES (1)")
+        try fm.moveItem(atPath: db.path, toPath: db.path + ".old")
+        XCTAssertTrue(fm.createFile(atPath: db.path, contents: Data()))
+        _ = try? rows(db) // (an error on macOS, the old file's rows on Linux)
+        XCTAssertEqual(fm.contents(atPath: db.path)?.count, 0, "it is left alone")
+        // One that isn't a database: every statement says so, until there is one
+        for end in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: db.path + end) }
+        try "no database, ".padding(toLength: 5000, withPad: "text ", startingAt: 0).write(toFile: db.path, atomically: false, encoding: .utf8)
+        for _ in 1...2 { XCTAssertThrowsError(try rows(db)) }
+        for end in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: db.path + end) }
+        try DbConnection(name: "new", path: db.path).executeScript("CREATE TABLE t (a); INSERT INTO t VALUES (5)")
+        XCTAssertEqual(try rows(db), [5])
+    }
+
     // MARK: Studio's SQL Runner
 
     func testAQueryWithoutAnEndIsStopped() throws {
