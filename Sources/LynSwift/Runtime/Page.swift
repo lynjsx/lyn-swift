@@ -213,11 +213,11 @@ public enum PageRenderer {
         if let hmr = opts.hmrPath {
             headParts.append("<meta name=\"lyn-hmr\" content=\"\(Html.escape(hmr))\">")
         }
-        let csrf = Session.csrfToken()
-        if !csrf.isEmpty {
+        if let csrf = Session.csrfTokenOfActive {
             headParts.append("<meta name=\"csrf-token\" content=\"\(Html.escape(csrf))\">")
         }
-        if Permissions.isActive() {
+        // (only browser code that asks for a permission reads the list, which takes the visitor's user and their roles)
+        if opts.componentScript.contains("is_allowed") && Permissions.isActive() {
             let perms = Permissions.effectivePermissions()
             let permsJson = LynValue.array(perms.map { .string($0) }).toJSONString()
             headParts.append("<meta name=\"lyn-permissions\" content=\"\(Html.escape(permsJson))\">")

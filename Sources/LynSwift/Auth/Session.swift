@@ -23,6 +23,7 @@ public enum Session {
         var cookie: Cookie?
         /// The store failed: what the request puts in the session isn't kept, and the visitor's cookie stays as it is
         var isLost = false
+        var secure: Bool?
     }
 
     private static let settings = Locked(Settings())
@@ -98,29 +99,36 @@ public enum Session {
     /// Loads or starts a session from an incoming HTTP request cookie.
     @discardableResult
     public static func start(from request: Request) -> String {
+        read(from: request)
+        return ensureActiveId()
+    }
+
+    /// Loads the session that the request's cookie names. A visitor without one gets it when something is kept in it: `put`, `flash`,
+    /// `csrfToken()`, `id()` or signing in.
+    static func read(from request: Request) {
         mine.clear()
         let secure = isSecureCookie(for: request)
+        mine.current.secure = secure
         if let id = request.cookie(cookieName), !id.isEmpty {
             do {
                 if var found = try store.load(key(id)) {
                     let at = now, ttl = Double(self.ttl)
                     // The session goes on with its use, and so does the browser's cookie: written now and then, not at every request
                     if at - found.cookieAt > ttl / 12 || found.expiresAt - at > ttl {
-                        guard let renewed = try store.change(key(id), { $0.expiresAt = at + ttl; $0.cookieAt = at }) else { return begin([:], secure: secure) }
+                        guard let renewed = try store.change(key(id), { $0.expiresAt = at + ttl; $0.cookieAt = at }) else { return }
                         found = renewed
                         mine.current.cookie = cookie(id, secure: secure)
                     }
                     mine.current.id = id
                     mine.current.session = found
-                    return id
                 }
             } catch {
                 // Not a new session: its cookie would sign the visitor out for good
                 ErrorLog.reportNowAndThen(error, at: "reading a session")
                 mine.current.isLost = true
+                _ = begin([:], secure: secure)
             }
         }
-        return begin([:], secure: secure)
     }
 
     /// A new session for this request, with a new id.
@@ -142,16 +150,22 @@ public enum Session {
     }
 
     private static func ensureActiveId() -> String {
-        if let id = mine.current.id {
-            // A request keeps what it read; other code (a test, a job) sees what is there now
-            if RequestScope.isActive || mine.current.isLost { return id }
-            if let there = try? store.load(key(id)) {
-                mine.current.session = there
-                return id
-            }
-        }
-        return begin([:], secure: isSecureCookie())
+        if active() != nil, let id = mine.current.id { return id }
+        return begin([:], secure: mine.current.secure ?? isSecureCookie())
     }
+
+    /// The visitor's session, if there is one.
+    private static func active() -> SessionData? {
+        guard let id = mine.current.id else { return nil }
+        // A request keeps what it read; other code (a test, a job) sees what is there now
+        if RequestScope.isActive || mine.current.isLost { return mine.current.session }
+        guard let there = try? store.load(key(id)) else { return nil }
+        mine.current.session = there
+        return there
+    }
+
+    /// The token of the session that the visitor has: a page that only shows something starts none.
+    static var csrfTokenOfActive: String? { active()?.csrfToken }
 
     private static func change(_ body: (inout SessionData) -> Void) {
         let id = ensureActiveId()
@@ -178,8 +192,7 @@ public enum Session {
     }
 
     public static func get(_ key: String) -> LynValue? {
-        _ = ensureActiveId()
-        return mine.current.session?.data[key]
+        active()?.data[key]
     }
 
     public static func forget(_ key: String) {
@@ -191,8 +204,7 @@ public enum Session {
     }
 
     public static func pullFlash(_ key: String) -> LynValue? {
-        _ = ensureActiveId()
-        guard mine.current.session?.flash[key] != nil else { return nil }
+        guard active()?.flash[key] != nil else { return nil }
         let pulled = Locked<LynValue?>(nil)
         change { s in pulled.current = s.flash.removeValue(forKey: key) }
         return pulled.current
@@ -211,7 +223,7 @@ public enum Session {
     /// Rotates session ID and CSRF token (called on login & privilege changes, H-11).
     @discardableResult
     public static func regenerate(request: Request? = nil) -> String {
-        let data = { _ = ensureActiveId(); return mine.current.session?.data ?? [:] }()
+        let data = active()?.data ?? [:]
         end()
         let secure = isSecureCookie(for: request)
         mine.current.isLost = false // (what the visitor had before is over)

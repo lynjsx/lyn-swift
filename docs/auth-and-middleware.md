@@ -274,7 +274,7 @@ ErrorLog.use { error, place in
 
 ## Sessions
 
-Every visitor has a session, signed in or not:
+Every visitor can have a session, signed in or not. It begins, with its cookie, when something is kept in it; reading starts none:
 
 ```swift
 Session.put("theme", "dark")

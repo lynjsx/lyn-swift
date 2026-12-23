@@ -101,21 +101,22 @@ final class StoresTests: ServerTestCase {
         app.routes.addEndpoint(EndpointRoute(pattern: "/who", name: "who") { _, _ in
             Response.text("\(Auth.user()?["name"]?.stringValue ?? "nobody") \(Auth.user()?["score"]?.doubleValue ?? 0) \(Session.pullFlash("note")?.stringValue ?? "-")")
         })
+        app.routes.addEndpoint(EndpointRoute(pattern: "/keep", name: "keep") { _, _ in Session.put("seen", 1); return Response.text("kept") })
         func ask(_ path: String, _ cookie: String? = nil) -> (body: String, cookie: String?) {
             let r = app.handle(Request(uri: path, headers: cookie.map { ["cookie": "lyn_session=\($0)"] } ?? [:]))
             let set = r.header("Set-Cookie").flatMap { $0.components(separatedBy: ";").first }.map { String($0.dropFirst("lyn_session=".count)) }
             return (r.bodyString, set)
         }
-        let guest = try XCTUnwrap(ask("/who").cookie, line: line)
-        XCTAssertNil(ask("/who", guest).cookie, "the guest's session is there", line: line)
+        let guest = try XCTUnwrap(ask("/keep").cookie, line: line)
+        XCTAssertNil(ask("/keep", guest).cookie, "the guest's session is there", line: line)
         let user = try XCTUnwrap(ask("/in", guest).cookie, line: line)
         XCTAssertNotEqual(user, guest, line: line)
         XCTAssertEqual(ask("/who", user).body, "Änn 1.5 Hi", line: line)
         XCTAssertEqual(ask("/who", user).body, "Änn 1.5 -", "a flash is read once", line: line)
         XCTAssertEqual(ask("/who", guest).body, "nobody 0.0 -", "the id from before signing in is worth nothing", line: line)
         let made = String(repeating: "a", count: 64)
-        XCTAssertNotEqual(ask("/who", made).cookie, nil, "an id the visitor made up isn't taken", line: line)
-        XCTAssertNotEqual(ask("/who", made).cookie, made, line: line)
+        XCTAssertNotEqual(ask("/keep", made).cookie, nil, "an id the visitor made up isn't taken", line: line)
+        XCTAssertNotEqual(ask("/keep", made).cookie, made, line: line)
         // The store never sees an id that a cookie would be accepted with
         XCTAssertNil(try store.load(user), line: line)
         XCTAssertNotNil(try store.load(LynCrypto.sha256Hex(user)), line: line)
@@ -175,6 +176,62 @@ final class StoresTests: ServerTestCase {
         let r = app.handle(Request(uri: "/who", headers: ["cookie": "lyn_session=abc"]))
         XCTAssertEqual(r.bodyString, "1 nobody")
         XCTAssertNil(r.header("Set-Cookie"), "their cookie stays, for when the store is back")
+    }
+
+    func testASessionBeginsWhenSomethingIsKeptInIt() throws {
+        try Db.connect("sqlite::memory:")
+        try Session.use(DatabaseSessions())
+        let app = LynApp()
+        func add(_ path: String, _ body: @escaping @Sendable () -> String) { app.routes.addEndpoint(EndpointRoute(pattern: path, name: path) { _, _ in Response.text(body()) }) }
+        add("/plain") { "hi" }
+        add("/reads") { "\(Session.get("theme") ?? "none") \(Session.pullFlash("note") ?? "none") \(Auth.id() ?? "nobody") \(Session.verifyCsrf(nil))" }
+        add("/keeps") { Session.put("theme", "dark"); return "kept" }
+        add("/form") { Session.csrfToken() }
+        add("/in") { Auth.login(["id": 7]); return "in" }
+        func sessions() throws -> Int { try Db.connection().tables().contains("_lyn_sessions") ? try db("_lyn_sessions").count() : 0 }
+
+        for (path, text) in [("/plain", "hi"), ("/reads", "none none nobody false")] {
+            for headers in [[:], ["cookie": "lyn_session=of-long-ago"]] {
+                let r = app.handle(Request(uri: path, headers: headers))
+                XCTAssertEqual(r.bodyString, text)
+                XCTAssertNil(r.header("Set-Cookie"), path)
+            }
+        }
+        XCTAssertEqual(try sessions(), 0, "nothing was kept")
+        for (n, path) in ["/keeps", "/form", "/in"].enumerated() {
+            let r = app.handle(Request(uri: path, headers: ["cookie": "lyn_session=mine"]))
+            let cookie = try XCTUnwrap(r.header("Set-Cookie")?.split(separator: ";").first.map(String.init), path)
+            XCTAssertNotEqual(cookie, "lyn_session=mine", "an id that the visitor made up isn't taken")
+            XCTAssertEqual(try sessions(), n + 1)
+            let again = app.handle(Request(uri: path == "/form" ? path : "/reads", headers: ["cookie": cookie]))
+            XCTAssertEqual(again.bodyString, ["dark none nobody false", r.bodyString, "none none 7 false"][n])
+            XCTAssertNil(again.header("Set-Cookie"))
+        }
+        XCTAssertEqual(try sessions(), 3)
+    }
+
+    func testAPageHasTheTokenOfASessionAndThePermissionsOnlyWhereTheyAreUsed() throws {
+        let asked = Locked(0)
+        Permissions.resolveUsing { _ in asked.withLock { $0 += 1 }; return ["notes.edit"] }
+        defer { Permissions.reset() }
+        let app = LynApp()
+        func add(_ path: String, _ script: String) {
+            app.routes.addEndpoint(EndpointRoute(pattern: path, name: path) { _, _ in
+                Response.html(PageRenderer.renderDocument(.init(title: "T", bodyHtml: "<p>x</p>", componentScript: script, hasInteractiveIslands: !script.isEmpty)))
+            })
+        }
+        add("/still", ""); add("/counts", "s.n = s.n + 1"); add("/asks", "__pe.swift.is_allowed(\"notes.edit\")")
+        app.routes.addEndpoint(EndpointRoute(pattern: "/in", name: "in") { _, _ in Auth.login(["id": 7]); return Response.text("in") })
+        for path in ["/still", "/counts"] {
+            let page = app.handle(Request(uri: path))
+            XCTAssertFalse(page.bodyString.contains("lyn-permissions") || page.bodyString.contains("csrf-token"), path)
+            XCTAssertNil(page.header("Set-Cookie"))
+        }
+        XCTAssertEqual(asked.current, 0)
+        XCTAssertTrue(app.handle(Request(uri: "/asks")).bodyString.contains("<meta name=\"lyn-permissions\" content=\"[&quot;notes.edit&quot;]\">"))
+        XCTAssertEqual(asked.current, 1)
+        let cookie = try XCTUnwrap(app.handle(Request(uri: "/in")).header("Set-Cookie")?.split(separator: ";").first.map(String.init))
+        XCTAssertTrue(app.handle(Request(uri: "/still", headers: ["cookie": cookie])).bodyString.contains("<meta name=\"csrf-token\" content=\""))
     }
 
     func testQueriesWithGroupsAndSums() throws {

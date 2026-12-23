@@ -183,6 +183,11 @@ These rules became stricter. An app that relied on the old ones has to change so
 - While its database doesn't answer, `queue:work` tries again for 30 seconds before it ends. It ended at once before.
 - A CRUD page that an earlier version made from a table with `role`, `is_admin` or `permissions` lets whoever may use the page change them, and one with `salt` or `otp` shows it. Pages made now leave them out, and nothing changes a page that
   is there: make it again with `lyns make:crud User --force`, or take those columns out of its rules, its query and its form.
+- A CRUD page answered with an error 500 when a row had a whole number beyond 9007199254740991. Pages made now send such numbers as text, take ids as text, and say when a row wasn't deleted or the table didn't take a new one.
+- A visitor's session begins when something is kept in it: `Session.put`, `flash`, `csrfToken()`, `id()` or signing in. Every request without a cookie wrote one into the database before, those of programs and health checks too.
+  So a page for a visitor without a session has no `<meta name="csrf-token">`. A form of your own that needs the token calls `Session.csrfToken()`.
+- `<meta name="lyn-permissions">` is only in pages whose browser code calls `isAllowed`.
+- `insert` and `insertGetId` return 0 when the table took no row (`INSERT OR IGNORE`, a trigger that leaves it out). They returned the id of the row added last.
 - `Live.useRedis` publishes and reads with scripts. A Redis user whose rights are limited (ACL) needs `+eval`.
 
 What else is new:

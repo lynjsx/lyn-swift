@@ -32,7 +32,7 @@ What Lyn Swift does by itself, what you must do, and where this version has gaps
 | Headers | Line breaks in values are removed, and headers with an invalid name are left out |
 | Static files | Only files really inside `public/`. Names that start with a dot are hidden, except `.well-known` |
 
-The page has a token in `<meta name="csrf-token">`, and the browser sends it along, but the server doesn't check it: the checks above are what stops forged requests. `Session.verifyCsrf(token)` is there for forms of your
+The page of a visitor who has a session has its token in `<meta name="csrf-token">`, and the browser sends it along, but the server doesn't check it: the checks above are what stops forged requests. `Session.verifyCsrf(token)` is there for forms of your
 own.
 
 ## Response headers

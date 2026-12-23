@@ -76,7 +76,7 @@ final class GeneratedAppTests: ServerTestCase {
         try t.rpc("saveCode", args: ["b", false, ["label": "Gone"]]).assertStatus(404)
         try t.browser("/codes").assertSee("Changed").clickText("New").assertSee("Cancel").assertNoErrors().run(repoRoot: RunningApp.repo)
         // The table that is there, and not `people`
-        XCTAssertEqual(try t.rpc("savePerson", args: [0, ["name": "Ada", "is_member": "1"]]).rpcResult(), 1)
+        XCTAssertEqual(try t.rpc("savePerson", args: ["new", ["name": "Ada", "is_member": "1"]]).rpcResult(), "1")
         try t.get("/person").assertOk().assertSee("Ada").assertSee("Yes")
         // Columns whose names are Swift's words, in a list that scrolls
         for i in 1...60 { try Db.table("Order_Lines").insert(["class": .string("c\(i)"), "func": .int(Int64(i))]) }

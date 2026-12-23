@@ -297,10 +297,10 @@ public final class DbConnection: @unchecked Sendable {
         }
     }
 
+    /// The new row's id, or 0 when the table took none (`INSERT OR IGNORE`, a trigger with `RAISE(IGNORE)`).
     public func insertGetId(_ sql: String, _ bindings: [LynValue] = []) throws -> Int {
         lock.lock(); defer { lock.unlock() }
-        _ = try execute(sql, bindings)
-        guard let h = handle else { return 0 }
+        guard try execute(sql, bindings) > 0, let h = handle else { return 0 }
         return Int(sqlite3_last_insert_rowid(h))
     }
 

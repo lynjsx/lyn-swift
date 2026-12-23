@@ -114,7 +114,7 @@ public final class LynApp: @unchecked Sendable {
     private func handleInScope(_ request: Request) -> Response {
         let start = Date()
         Mesh.bootFromEnvIfNeeded()
-        _ = Session.start(from: request)
+        Session.read(from: request)
         Auth.authenticateFromRequest(request)
         AdminPanel.serving.current = adminPanel
 

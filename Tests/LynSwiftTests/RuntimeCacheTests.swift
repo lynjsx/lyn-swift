@@ -50,7 +50,8 @@ final class RuntimeCacheTests: LynTestCase {
 
     func testScriptsThatMayBeKeptCarryNoCookie() throws {
         let app = try makeApp()
-        // A visitor without a session: a page starts one, a script that caches may keep doesn't
+        // An app that keeps something about every visitor: its page starts a session, a script that caches may keep brings no cookie
+        app.use(ClosureMiddleware { request, next in Session.put("seen", 1); return try next(request) })
         XCTAssertFalse(app.handle(Request(method: "GET", uri: "/")).allHeaders("Set-Cookie").isEmpty, "a page should start a session")
         for part in ["", "part=nav&", "part=hmr&"] {
             let kept = app.handle(Request(method: "GET", uri: "/_lyn/lyn.js?\(part)v=\(BrowserRuntime.version)"))

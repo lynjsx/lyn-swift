@@ -76,12 +76,12 @@ struct CrudPage {
         let texts = all.filter { $0.kind == .text || $0.kind == .long }
         let rules = name.prefix(1).lowercased() + name.dropFirst() + "Rules"
         let search = texts.isEmpty ? "query.where(\"id\", search)" : texts.enumerated().map { "\($0.offset == 0 ? "query.where" : ".orWhere")(\"\($0.element.name)\", \"LIKE\", \"%\\(search)%\")" }.joined()
-        let idType = isText ? "String" : "Int", rowId = isText ? "row[\"id\"]?.coercedString ?? \"\"" : "row[\"id\"]?.intValue ?? 0"
+        // (as text also when it is a number: beyond 2^53 a browser would round it to the id of another row)
+        let rowId = "row[\"id\"]?.coercedString ?? \"\"", key = isText ? "id" : "number"
         let stamp = { (new: Bool) in stamps.filter { ($0.column == "updated_at") != new }.map { "    " + $0.code + "\n" }.joined() }
         let shown = all.filter { $0.kind != .long }
         let cell = { (f: Field) in f.kind == .flag ? "[\"1\", \"true\"].contains(row[\"\(f.name)\"]?.coercedString ?? \"\") ? \"Yes\" : \"No\"" : "row[\"\(f.name)\"]" }
-        let isNew = isText ? "adding" : "editing == 0"
-
+        
         let list = virtual ? """
                     <div class="crud-head">\(shown.isEmpty ? "" : "<b>Id</b>")\(shown.map { "<b>\($0.label)</b>" }.joined())</div>
                     <div class="crud-list" style="height:480px;overflow-y:auto" onScroll={(e) => top = Int(e.target.scrollTop)}>
@@ -142,28 +142,42 @@ struct CrudPage {
             let query = try db("\(table)").select(\((["id"] + all.map(\.name)).map { "\"\($0)\"" }.joined(separator: ", ")))
             if !search.isEmpty { \(search) }
             let found = try query.orderBy("id", "\(isText ? "ASC" : "DESC")").paginate(page: page, perPage: \(virtual ? 500 : 20))
-            return try LynJson.decode(["rows": found["data"] ?? [], "total": found["total"] ?? 0, "page": found["page"] ?? 1, "last": found["lastPage"] ?? 1])
+            // (a browser rounds whole numbers beyond 9007199254740991: they go as text)
+            let rows = (found["data"]?.arrayValue ?? []).map { row in
+                LynValue.object((row.dictionaryValue ?? [:]).mapValues { value -> LynValue in
+                    if case .int(let n) = value, n.magnitude > 9_007_199_254_740_991 { return .string(String(n)) }
+                    return value
+                })
+            }
+            return try LynJson.decode(["rows": .array(rows), "total": found["total"] ?? 0, "page": found["page"] ?? 1, "last": found["lastPage"] ?? 1])
         }
 
-        \(isText ? "" : "/// With id 0 it adds a row.\n")\(auth)func save\(name)(id: \(idType), \(isText ? "isNew: Bool, " : "")fields: [String: String]) throws -> \(idType) {
+        \(isText ? "" : "/// With the id \"new\" it adds a row.\n")\(auth)func save\(name)(id: String, \(isText ? "isNew: Bool, " : "")fields: [String: String]) throws -> String {
             var given: [String: LynValue] = [:]
             for name in \(rules).keys { given[name] = fields[name].flatMap { $0.isEmpty ? nil : .string($0) } ?? .null }
             \(stamps.isEmpty && !isText ? "let" : "var") clean = try validate(given, \(rules))
-        \(stamp(false))    if \(isText ? "!isNew" : "id > 0") {
-                guard try db("\(table)").where("id", id).update(clean) > 0 else { throw RpcError("This row is gone", status: 404) }
+        \(stamp(false))    if \(isText ? "!isNew" : "id != \"new\"") {
+                guard \(isText ? "" : "let number = Int(id), ")try db("\(table)").where("id", \(key)).update(clean) > 0 else { throw RpcError("This row is gone", status: 404) }
                 return id
             }
         \(stamp(true))\(isText ? """
             guard !id.isEmpty else { throw RpcError("The new row needs an id", status: 422) }
             guard try !db("\(table)").where("id", id).exists() else { throw RpcError("There is a row with this id", status: 409) }
             clean["id"] = .string(id)
-            _ = try db("\(table)").insert(clean)
+            try db("\(table)").insert(clean)
+            guard try db("\(table)").where("id", id).exists() else { throw RpcError("The table didn't take this row", status: 422) }
             return id
-        """ : "    return try db(\"\(table)\").insert(clean)")
+        """ : """
+            let made = try db("\(table)").insert(clean)
+            guard made != 0 else { throw RpcError("The table didn't take this row", status: 422) }
+            return String(made)
+        """)
         }
 
-        \(auth)func delete\(name)(id: \(idType)) throws {
-            try db("\(table)").where("id", id).delete()
+        \(auth)func delete\(name)(id: String) throws {
+            guard \(isText ? "" : "let number = Int(id), ")try db("\(table)").where("id", \(key)).delete() > 0 else {
+                throw RpcError("This row wasn't deleted: it isn't there any more, or the table keeps it", status: 404)
+            }
         }
 
         @Route("\(path)")
@@ -171,7 +185,7 @@ struct CrudPage {
             Page.title("\(Field.label(table))")
             var list = state(try list\(plural)(search: "", page: 1))
             var search = state("")
-            \(isText ? "var editing = state(\"\")\n    var isOpen = state(false)\n    var adding = state(false)" : "var editing = state(-1) // 0: a new one")
+            \(isText ? "var editing = state(\"\")\n    var isOpen = state(false)\n    var adding = state(false)" : "var editing = state(\"\") // the id in the form, or \"new\"")
             var draft: [String: String] = state([:])
             var problem = state("")\(virtual ? """
 
@@ -185,7 +199,7 @@ struct CrudPage {
             }
             func add() {
                 draft = [\(all.filter { $0.kind == .flag }.map { "\"\($0.name)\": \"0\"" }.joined(separator: ", ").nilIfEmpty ?? ":")]
-                \(isText ? "editing = \"\"\n        adding = true\n        isOpen = true" : "editing = 0")
+                \(isText ? "editing = \"\"\n        adding = true\n        isOpen = true" : "editing = \"new\"")
                 problem = ""
             }
             func edit(_ row: [String: LynValue]) {
@@ -199,12 +213,12 @@ struct CrudPage {
                 e.preventDefault()
                 do {
                     _ = try save\(name)(id: editing, \(isText ? "isNew: adding, " : "")fields: draft)
-                    \(isText ? "isOpen = false" : "editing = -1")
+                    \(isText ? "isOpen = false" : "editing = \"\"")
                     list = try list\(plural)(search: search, page: list.page)
                     problem = ""
                 } catch { problem = error.localizedDescription }
             }
-            func remove(_ id: \(idType)) {
+            func remove(_ id: String) {
                 guard confirm("Delete this row?") else { return }
                 do {
                     try delete\(name)(id: id)
@@ -224,11 +238,11 @@ struct CrudPage {
                         <button type="button" onClick={add}>New</button>
                     </header>
                     {!problem.isEmpty ? <p role="alert">{problem}</p> : nil}
-                    {\(isText ? "isOpen" : "editing >= 0") ? (
-                        <form class="crud-form" onSubmit={save}>\(isText ? "\n                    <label>Id <input value={editing} disabled={!\(isNew)} onInput={(e) => editing = e.target.value} required /></label>" : "")
+                    {\(isText ? "isOpen" : "!editing.isEmpty") ? (
+                        <form class="crud-form" onSubmit={save}>\(isText ? "\n                    <label>Id <input value={editing} disabled={!adding} onInput={(e) => editing = e.target.value} required /></label>" : "")
                             \(lines(all, 20) { $0.input })
                             <button>Save</button>
-                            <button type="button" onClick={() => \(isText ? "isOpen = false" : "editing = -1")}>Cancel</button>
+                            <button type="button" onClick={() => \(isText ? "isOpen = false" : "editing = \"\"")}>Cancel</button>
                         </form>
                     ) : nil}
         \(list)
