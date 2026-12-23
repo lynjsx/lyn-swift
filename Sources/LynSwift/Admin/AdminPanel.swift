@@ -200,6 +200,14 @@ public final class AdminPanel: @unchecked Sendable {
             return config.builtInLogin ? Response.html(signInPage(request)) : Response.redirect(Auth.loginRedirectPath, status: 302, external: true)
         }
         if let guardFn = config.guardFn { return guardFn(request) ? nil : forbidden("Your request was rejected by the configured admin guard.", isApi: isApi) }
+        // Whether people have to sign in, and who somebody is, stands in the database: when that can't be read, nobody comes in
+        let isOpen = isDevelopersOnly && config.requireLogin == false
+        if session == nil, ability == nil ? !isOpen : user == nil, !Self.hasPassword, config.authenticate == nil {
+            do { try Auth.checkedTable() } catch {
+                let why = ErrorLog.text(error, at: "admin: who is signed in")
+                return isApi || request.expectsJson ? self.error(why, 500) : Response.text(Mask.message(why), status: 500)
+            }
+        }
         if let ability {
             guard let user else { return signInFirst() }
             return Auth.can(ability, user: user) ? nil : forbidden("Signed-in account lacks the required '\(ability)' permission.", isApi: isApi)

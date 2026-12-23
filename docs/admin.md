@@ -156,6 +156,7 @@ With a password from the environment, the name is `LYN_ADMIN_USER`, or `admin`. 
 it contains `$`. More than 10 attempts a minute from one address get 429, and so do more than 20 in five minutes at one account. An address that signed in to the account before isn't held up by the others.
 
 Who signed in stays signed in until the password changes, or the account is gone or no admin any more: the next click then asks again.
+When the database with the accounts can't be read, the answer is an error (500): nobody comes in, also not at this computer, and who was signed in still is once it is back.
 
 While developing, on this machine:
 

@@ -247,17 +247,19 @@ final class AdminContractTests: ServerTestCase {
         XCTAssertEqual(try admin(f, "rbac")["roles"]?[0]?["groupIds"], .array(two))
         try admin(f, "rbac/groups", ["id": two[0]], method: "DELETE")
         XCTAssertEqual(try admin(f, "rbac")["roles"]?[0]?["groupIds"], [two[1]])
-        XCTAssertEqual(try admin(f, "rbac/inspect?userId=2")["groups"]?.arrayValue?.compactMap { $0["name"] }, ["Two"])
+        XCTAssertEqual(try admin(f, "rbac/inspect?userId=2")["groups"]?.arrayValue?.compactMap { $0["name"] }, ["Left over", "Two"])
     }
 
     /// Who may come in can't be known then: an error, and nobody is let in as if the app had no accounts.
     func testWhenTheDatabaseIsDown() throws {
-        let f = try full(), signedIn = f.tester
+        let f = try FullApp(self, FullApp.files, connected: false), signedIn = f.tester, was = f.dir + "/app.sqlite"
+        Db.register(dsn: "sqlite:" + was)
+        try Migrator.migrate(directory: f.dir + "/database/migrations")
+        try FullApp.fill()
         try admin(f, "dev-login", ["id": 1])
         let role = try XCTUnwrap(try admin(f, "rbac/roles", ["name": "Desk", "permissions": ["a.b"]])["role"]?["id"])
         let file = f.dir + "/data/down.sqlite"
         try FileManager.default.createDirectory(atPath: file, withIntermediateDirectories: true)
-        let was = try XCTUnwrap(Db.connection().path)
         Db.reset(); Db.register(dsn: "sqlite:" + file)
         for t in [signedIn, AppTester(f.app)] {
             for (action, body) in [("schema", nil), ("rbac", nil), ("login", #"{"email": "ada@example.com", "password": "Ada knows"}"#), ("dev-login", #"{"id": 1}"#), ("rbac/roles", #"{"name": "x"}"#)] {
@@ -274,11 +276,11 @@ final class AdminContractTests: ServerTestCase {
     /// An endpoint that the app puts into the console itself.
     func testAnEndpointThatTheAppRegisters() throws {
         let f = try full()
-        Admin.registerEndpoint(id: "endpoint:PUT:/api/price", method: "put", path: "/api/price/{id}", fn: "setPrice", spec: AdminSpec(group: "Shop", title: "Set the price", type: .form), params: [RpcParamSpec("id", type: .int), RpcParamSpec("cents", type: .int)], fields: [AdminFieldSpec(name: "cents", label: "Cents", type: .number)], isPublic: true)
+        Admin.registerEndpoint(id: "endpoint:PUT:/api/price", method: "put", path: "/api/price/{id}", fn: "setPrice", spec: AdminSpec(group: "Shop", type: .form, title: "Set the price"), params: [RpcParamSpec("id", type: .int), RpcParamSpec("cents", type: .int)], fields: [AdminFieldSpec(name: "cents", label: "Cents", input: "number")], isPublic: true)
         try admin(f, "dev-login", ["id": 1])
         let i = try item(try admin(f, "schema"), "Set the price")
         XCTAssertEqual(i["kind"], "endpoint"); XCTAssertEqual(i["method"], "PUT"); XCTAssertEqual(i["path"], "/api/price/{id}"); XCTAssertEqual(i["fn"], "setPrice")
-        XCTAssertEqual(i["fields"]?.arrayValue?.map { $0["name"] }, ["id", "cents"]); XCTAssertEqual(i["fields"]?[1]?["label"], "Cents")
+        XCTAssertEqual(i["params"]?.arrayValue?.map { $0["name"] }, ["id", "cents"]); XCTAssertEqual(i["params"]?[1]?["label"], "Cents")
         XCTAssertTrue(try refused(f.tester, "invoke", #"{"id": "endpoint:PUT:/api/price", "args": {}}"#).hasPrefix("4"), "the page calls an endpoint at its own address")
     }
 

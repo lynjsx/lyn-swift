@@ -108,7 +108,8 @@ final class RunNowTests: ServerTestCase {
         defer { app.stop(); try? "".write(toFile: dir + "/stop", atomically: true, encoding: .utf8) }
         let t = app.visitor(), first = Locked<LynValue?>(nil), ended = DispatchSemaphore(value: 0)
         let origin = app.origin
-        Thread.detachNewThread { [self] in first.current = try? run(AppTester(origin: origin), "slow"); ended.signal() }
+        let headers = [Studio.headerName: "1", "Content-Type": "application/json"], body = LynValue.object(["id": Self.id("slow")]).toJSONString()
+        Thread.detachNewThread { first.current = try? AppTester(origin: origin).post("/_lyn/studio/api/schedules/run", body: body, headers: headers).json(); ended.signal() }
         try waitUntil("it began") { runs(dir) == ["slow began"] }
         XCTAssertEqual(try task(t, "slow")["running"], true)
         XCTAssertEqual(try run(t, "slow"), ["ok": false, "status": "skipped", "durationMs": .null, "error": "Not run: it is still running"])

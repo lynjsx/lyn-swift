@@ -362,7 +362,10 @@ public enum Auth {
     static var isFromTable: Bool { mine.current.propagatedUser == nil && state.withLock { $0.userLoader == nil && $0.sessionUserResolver == nil } }
 
     /// Whether the database has the table of accounts.
-    static var hasTable: Bool { Db.isConnected() && Schema.hasTable(tableName) }
+    static var hasTable: Bool { (try? checkedTable()) ?? false }
+    /// The same, for who has to know that the database can't be read: that isn't an app without accounts.
+    @discardableResult
+    static func checkedTable() throws -> Bool { try Db.isConnected() && Db.connection().hasTable(tableName) }
 
     static func account(email: String) -> [String: LynValue]? {
         let (loader, column) = state.withLock { ($0.userLoader, $0.identifierColumn) }

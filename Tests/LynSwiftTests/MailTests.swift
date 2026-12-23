@@ -58,6 +58,7 @@ final class MailTests: ServerTestCase {
 
     /// Who is named in a header gets the mail, and a Bcc stays hidden, whichever way it is sent.
     func testPeopleGivenAsAHeader() throws {
+        XCTAssertEqual(try MailAddress.list("\"Jo <other@y.example>\" <me@x.example>").map(\.email), ["me@x.example"], "a name isn't an address")
         let m = try MailMessage().from("shop@example.com").to("ann@example.com").subject("Hi").text("t").header("BCC", "hidden@example.com, \"Bo \\\"B\\\", jr\" <bo@example.com>").header("cc", "Cy <cy@example.com>").header("Reply-To", "help@example.com").header("X-Kind", "a")
         let mime = try m.buildMime()
         XCTAssertFalse(mime.contains("hidden@example.com") || mime.lowercased().contains("bcc:"), mime)

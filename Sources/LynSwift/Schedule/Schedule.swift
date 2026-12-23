@@ -257,7 +257,6 @@ public enum Schedule {
             case .impossible(let why): return .noLock("Not run: its lock can't be made in \(dir) (\(why))")
             }
         }
-        defer { lock?.release() }
         started()
 
         let keys = ActivityStore.taskKeys(list().map(\.name)), mine = list().firstIndex { $0 === task }.map { keys[$0] }
@@ -271,6 +270,7 @@ public enum Schedule {
         for db in Db.opened() where !before.contains(ObjectIdentifier(db)) { db.rollBackWhatIsOpen() }
         let took = clock.duration(to: .now).components
         let last = ActivityStore.LastRun.ended(startedAt: startedAt, durationMs: Double(took.seconds) * 1000 + Double(took.attoseconds) / 1e15, failed: failure)
+        lock?.release() // (first: who sees that it has ended can start it again)
         task.known.withLock { $0.going -= 1; $0.last = last }
         mark?.ended(last, among: keys)
         return .ended(last, failure)

@@ -98,11 +98,11 @@ public final class Studio: @unchecked Sendable {
                 return Response.json(try run(JsonBody(request)))
             }
             switch action {
-            // These get code from GitHub, and the demo runs it: an <img> or <script> on any page can send a GET to 127.0.0.1
-            // These hold what the app sent to people
+            // An <img> or <script> on any page can send a GET to 127.0.0.1. These hold what the app sent to people:
             case "live": return try refuseCall(request) ?? Response.json(live())
             case "mail": return try refuseCall(request) ?? Response.json(mail())
             case "mail/message": return try refuseCall(request) ?? Response.json(mailMessage(request))
+            // These get code from GitHub, and the demo runs it:
             case "ui/remote": return try refuseCall(request) ?? Response.json(remote(request))
             case "ui/remote/preview": return try refuseCall(request) ?? Response.json(remotePreview(request))
             case "ui/remote/demo": return remoteDemo(request)

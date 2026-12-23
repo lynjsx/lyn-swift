@@ -221,14 +221,14 @@ final class StudioActivityTests: ServerTestCase {
         try f.studio("schedules") // (somebody looks: from now on runs are kept)
         Schedule.call("alone") { began.signal(); go.wait() }.withoutOverlapping()
         let scheduler = Thread { Schedule.runDue(forceAll: true) }
-        scheduler.start(); began.wait()
+        scheduler.start(); XCTAssertEqual(began.wait(timeout: .now() + 20), .success)
         XCTAssertEqual(try task(f, "alone")["running"], true)
         XCTAssertEqual(try run(f, "alone")["status"], "skipped", "the scheduler runs it in this minute")
         go.signal()
         try waitUntil("the scheduler is done") { try task(f, "alone")["lastRun"]?["status"] == "ran" }
         // The other way round
         RunNow.seconds.current = 0.05
-        XCTAssertEqual(try run(f, "alone")["status"], "running"); began.wait()
+        XCTAssertEqual(try run(f, "alone")["status"], "running"); XCTAssertEqual(began.wait(timeout: .now() + 20), .success)
         XCTAssertEqual(Schedule.runDue(forceAll: true).map(\.status), ["skipped_lock"])
         go.signal()
         try waitUntil("Studio's run is done") { try task(f, "alone")["running"] == false }
