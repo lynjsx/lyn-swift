@@ -124,7 +124,7 @@ final class DatabaseRuleTests: ServerTestCase {
         _ = try Db.execute("CREATE TABLE typed (a INTEGER PRIMARY KEY)"); _ = try Db.execute("INSERT INTO typed VALUES (1)")
         let other = try DbConnection(name: "other", path: Db.connection().path)
         let endless = "INSERT INTO typed WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n WHERE x < 0"
-        for (number, (sql, why)) in [("BEGIN", "it was rolled back"), ("BEGIN IMMEDIATE", "it was rolled back"), ("SAVEPOINT s", "it was rolled back"), (endless, "Stopped"), ("INSERT INTO typed VALUES (1)", "UNIQUE")].enumerated() {
+        for (number, (sql, why)) in [("BEGIN", "what it did since then was rolled back"), ("BEGIN IMMEDIATE", "what it did since then was rolled back"), ("SAVEPOINT s", "what it did since then was rolled back"), (endless, "Stopped"), ("INSERT INTO typed VALUES (1)", "UNIQUE")].enumerated() {
             let said = try f.refused("db/query", LynValue.object(["sql": .string(sql), "allowWrite": true]).toJSONString())
             XCTAssertTrue(said.contains(why), "\(sql): \(said)")
             _ = try Db.execute("INSERT INTO typed VALUES (?)", [.int(Int64(100 + number))])
