@@ -28,6 +28,9 @@ jobs:
         with:
           node-version: 22
 
+      # (jsdom, for the tests' pages)
+      - run: npm ci --ignore-scripts
+
       - run: swift --version
 
       - run: swift build
@@ -63,6 +66,9 @@ jobs:
         with:
           node-version: 22
 
+      # (jsdom, for the tests' pages)
+      - run: npm ci --ignore-scripts
+
       - run: swift --version
 
       - run: swift build
@@ -85,6 +91,21 @@ jobs:
           curl --silent --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8745/products | grep -q "Green tea"
           kill $app
 
+  # The sandbox of Studio's demos is written for each processor
+  linux-arm:
+    name: swift 6 / linux arm (demos)
+    runs-on: ubuntu-24.04-arm
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    timeout-minutes: 25
+    steps:
+      - run: apt-get update -q && apt-get install -qy libssl-dev libsqlite3-dev openssl
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - run: swift test --filter 'RemoteDemoTests|RunNowTests'
+
   runtime:
     name: browser runtime (dist up to date)
     runs-on: ubuntu-latest
@@ -99,7 +120,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       - run: npm audit --audit-level=high
 
