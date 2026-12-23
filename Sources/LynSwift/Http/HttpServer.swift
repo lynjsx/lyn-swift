@@ -136,7 +136,7 @@ public final class HttpServer: @unchecked Sendable {
         for line in lines {
             guard let colon = line.firstIndex(of: ":"), colon != line.startIndex, !line.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else { return nil }
             let name = String(line[..<colon])
-            guard !name.contains(where: \.isWhitespace) else { return nil }
+            guard name.utf8.allSatisfy(isToken) else { return nil }
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             sent.append((name: name, value: value))
             let key = name.lowercased()
@@ -149,6 +149,12 @@ public final class HttpServer: @unchecked Sendable {
         }
         return (byName, sent)
     }
+
+    /// What a header's name consists of (RFC 9110). Swift makes a "k" of the Kelvin sign in lowercased(): `Coo\u{212A}ie` isn't Cookie
+    private static func isToken(_ c: UInt8) -> Bool {
+        (0x61...0x7A).contains(c) || (0x41...0x5A).contains(c) || (0x30...0x39).contains(c) || tokenSigns.contains(c)
+    }
+    private static let tokenSigns = Set("!#$%&'*+-.^_`|~".utf8)
 
     private func handleClient(fd: Int32, peerIp: String) {
         var streams = false

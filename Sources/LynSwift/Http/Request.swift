@@ -152,8 +152,8 @@ public struct Request: Sendable {
         var out: [String: String] = [:]
         for pair in qs.split(separator: "&", omittingEmptySubsequences: true) {
             let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            let rawKey = String(parts[0]).replacingOccurrences(of: "+", with: " ")
-            let rawVal = parts.count > 1 ? String(parts[1]).replacingOccurrences(of: "+", with: " ") : ""
+            let rawKey = String(parts[0]).replacingOccurrences(of: "+", with: " ", options: .literal)
+            let rawVal = parts.count > 1 ? String(parts[1]).replacingOccurrences(of: "+", with: " ", options: .literal) : ""
             let k = rawKey.removingPercentEncoding ?? rawKey
             let v = rawVal.removingPercentEncoding ?? rawVal
             out[k] = v

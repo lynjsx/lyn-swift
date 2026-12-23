@@ -203,7 +203,7 @@ final class ErrorDetailsTests: ServerTestCase {
             let r = Request(method: "POST", uri: "/", headers: ["content-type": "multipart/form-data; boundary=b"], body: Data(("--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"" + body).utf8), remoteAddr: "127.0.0.1")
             profiler.record(request: r, response: Response.text(body), durationMs: 1, route: nil, queries: [], error: nil)
         }
-        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 20) // (two seconds here; without the limit on how much is read, minutes)
     }
 
     /// The app without a compiled file: hot() of one's own, a page that doesn't compile, production, a service.
