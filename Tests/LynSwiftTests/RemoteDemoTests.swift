@@ -91,7 +91,123 @@ final class RemoteDemoTests: ServerTestCase {
         XCTAssertTrue(ended.contains("ended with code 7"), ended)
         let slow = said("import Foundation\nfunc Demo() -> LynNode { return (<p>{wait()}</p>) }\nprivate func wait() -> String { Thread.sleep(forTimeInterval: 60); return \"\" }\n", 1)
         XCTAssertTrue(slow.contains("took longer than 1 seconds"), slow)
+        // One that throws, and one that ends the program as if nothing was wrong: never an empty page
+        let thrown = said("import LynSwift\nfunc Demo() throws -> LynNode { throw LynFrameworkError(\"no data today\") }\n")
+        XCTAssertTrue(thrown.hasPrefix("The demo doesn't work: ") && thrown.contains("no data today"), thrown)
+        let quiet = said("import Foundation\nfunc Demo() -> LynNode { return (<p>{leave()}</p>) }\nprivate func leave() -> String { print(\"<html>mine</html>\"); exit(0) }\n")
+        XCTAssertEqual(quiet, "The demo doesn't work: its program ended before the page was done")
+        XCTAssertTrue(said("import Foundation\n@_cdecl(\"getpid\") func mine() -> Int32 { 1 }\nfunc Demo() -> LynNode { return (<p />) }\n").hasPrefix("The demo isn't run: demo.lyns:2: a demo can't use attributes that begin with _"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: project.cacheDir + "/studio-demos"), ["lock"], "none of them is kept")
+    }
+
+    /// The same as Studio's page: an error, not an empty page.
+    func testStudioSaysThatADemoDoesntWork() throws {
+        FullApp.gitHub { url in
+            url.hasSuffix("/Badge.lyns") ? .init(status: 200, headers: [:], body: Data("func Badge() -> LynNode { return (<i>badge</i>) }\n".utf8)) : url.hasSuffix("/Demo.lyns") ? .init(status: 200, headers: [:], body: Data("func Demo() throws -> LynNode { throw LynFrameworkError(\"<b>no data today</b>\") }\n".utf8)) : nil
+        }
+        let f = try FullApp(self)
+        f.app.studio?.demoScratch = Self.scratch
+        for _ in 0..<2 {
+            let r = f.ask("ui/remote/demo?file=Badge.lyns&demo=Demo.lyns", nil, ["Sec-Fetch-Site": "same-origin"])
+            XCTAssertEqual(r.status, 500); XCTAssertTrue(r.body.contains("no data today"), r.body); XCTAssertEqual(r.header("Content-Type"), "text/plain; charset=utf-8", "what it says is no markup")
+        }
+    }
+
+    // MARK: The check and the sandbox, each alone
+
+    func testWhatADemoCantHave() {
+        func said(_ s: String) -> String? { RemoteDemo.refusal(s, file: "x.lyns") }
+        for fine in ["import Foundation\nimport struct Foundation.Date\n#if canImport(Glibc)\nimport Glibc\n#endif\nimport Dispatch\nimport `Darwin`\nfunc Demo() -> LynNode { return (<p class=\"macro\">import a macro from a@b.example</p>) }",
+                     "@Client\nfunc Demo() -> LynNode { return (<p>{\"import Nope\"}</p>) }", "// import Nope\nfunc Demo() -> LynNode { return (<p />) }",
+                     "struct A { var macro = 1; var x: Int { self.macro } }\n@MainActor @discardableResult func a() -> Int { 1 }", ""] {
+            XCTAssertNil(said(fine), fine)
+        }
+        for (source, why) in [
+            ("@_cdecl(\"write\") func f() {}", "x.lyns:1: a demo can't use attributes that begin with _: @_cdecl"),
+            ("\n@_silgen_name(\"system\") func f(_ s: String)", "x.lyns:2: a demo can't use attributes that begin with _: @_silgen_name"),
+            ("@ _extern(c) func f()", "x.lyns:1: a demo can't use attributes that begin with _: @ _extern"),
+            ("@_exported import Foundation", "x.lyns:1: a demo can't use attributes that begin with _: @_exported"),
+            ("@`_cdecl`(\"x\") func f() {}", "x.lyns:1: a demo can't use attributes that begin with _: @`_cdecl"),
+            ("@c(write) func f() {}", "x.lyns:1: a demo can't use this attribute: @c"),
+            ("@section(\"__DATA,__mod_init_func\") let f = 1", "x.lyns:1: a demo can't use this attribute: @section"),
+            ("@main struct A { static func main() {} }", "x.lyns:1: a demo can't use this attribute: @main"),
+            ("func Demo() -> LynNode { return (<p>{{ @_cdecl(\"a\") func b() {}; return 1 }()}</p>) }", "x.lyns:1: a demo can't use attributes that begin with _: @_cdecl"),
+            ("@freestanding(expression) macro f() = #externalMacro(module: \"A\", type: \"B\")", "x.lyns:1: a demo can't have a macro: #externalMacro"),
+            ("macro f() -> Int = #line", "x.lyns:1: a demo can't have a macro"),
+            ("import LynJail", "x.lyns:1: a demo can't import LynJail, only Darwin, Dispatch, Foundation, FoundationEssentials, Glibc, LynSwift, Observation, Synchronization"),
+            ("let a = 1; import\n  PackagePlugin", "x.lyns:1: a demo can't import PackagePlugin, only "), ("import func CLynJail.lyn_jail", "x.lyns:1: a demo can't import CLynJail, only "),
+            ("@testable import Nope", "x.lyns:1: a demo can't import Nope, only ")
+        ] {
+            XCTAssertTrue(said(source)?.hasPrefix(why) ?? false, "\(source): \(said(source) ?? "nothing")")
+        }
+    }
+
+    /// Without the check and without Swift: a C program whose code runs before its `main`, too.
+    func testTheSandboxAlone() throws {
+        let outside = try folder(["secret.txt": "of somebody else"])
+        let server = HttpServer(host: "127.0.0.1", port: 0, publicDir: nil) { _ in Response.text("reached") }
+        try server.start(blocking: false)
+        defer { server.stop() }
+        let source = """
+        #include <arpa/inet.h>
+        #include <fcntl.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <string.h>
+        #include <sys/socket.h>
+        #include <sys/stat.h>
+        #include <sys/un.h>
+        #include <sys/wait.h>
+        #include <unistd.h>
+        static void said(const char *what, int worked) { printf("%s: %s\\n", what, worked ? "yes" : "no"); }
+        static int opens(const char *path, int flags) { int fd = open(path, flags, 0600); if (fd >= 0) close(fd); return fd >= 0; }
+        __attribute__((constructor)) static void before(void) { said("reading before main", opens("\(outside)/secret.txt", O_RDONLY)); said("writing before main", opens("\(outside)/early.txt", O_CREAT | O_WRONLY)); }
+        int main(void) {
+            said("reading its own", opens("own.txt", O_RDONLY));
+            said("reading a system library's folder", opens("/usr/lib", O_RDONLY));
+            said("reading", opens("\(outside)/secret.txt", O_RDONLY));
+            said("making a file there", opens("\(outside)/new.txt", O_CREAT | O_WRONLY));
+            said("emptying a file there", opens("\(outside)/secret.txt", O_RDONLY | O_TRUNC));
+            said("making a file", opens("new.txt", O_CREAT | O_WRONLY));
+            said("emptying its own", opens("own.txt", O_RDONLY | O_TRUNC));
+            said("adding to its own", opens("own.txt", O_WRONLY | O_APPEND));
+            said("making a folder", mkdir("new", 0700) == 0);
+            said("making a link", symlink("\(outside)/secret.txt", "link") == 0);
+            said("changing rights", chmod("own.txt", 0777) == 0);
+            said("a new name", rename("own.txt", "other.txt") == 0);
+            said("removing", unlink("extra.txt") == 0);
+            struct sockaddr_in a; memset(&a, 0, sizeof a);
+            a.sin_family = AF_INET; a.sin_port = htons(\(server.boundPort)); a.sin_addr.s_addr = inet_addr("127.0.0.1");
+            int s = socket(AF_INET, SOCK_STREAM, 0);
+            said("network", s >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0);
+            s = socket(AF_INET, SOCK_DGRAM, 0);
+            said("a datagram", s >= 0 && sendto(s, "x", 1, 0, (struct sockaddr *)&a, sizeof a) == 1);
+            s = socket(AF_INET, SOCK_STREAM, 0); a.sin_port = 0;
+            said("listening", s >= 0 && bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 1) == 0);
+            said("a signal to another", kill(getppid(), SIGCONT) == 0);
+            fflush(stdout);
+            int status = 1; pid_t child = fork();
+            if (child == 0) { execl("/bin/ls", "ls", "/", (char *)0); _exit(9); }
+            said("starting a program", child > 0 && waitpid(child, &status, 0) == child && status == 0);
+            return 0;
+        }
+        """
+        let made = try folder(["demo.c": source])
+        let r = try LimitedProcess(environment: ProcessInfo.processInfo.environment, folder: made, seconds: 60, maxBytes: 100_000).run("/usr/bin/env", ["clang", "-o", made + "/demo", made + "/demo.c"])
+        XCTAssertEqual(r.status, 0, String(decoding: r.err, as: UTF8.self))
+        func ran(_ how: (String) throws -> String) throws -> [String: String] {
+            let dir = try XCTUnwrap(Files.real(try folder(["own.txt": "mine", "extra.txt": "x"])))
+            try FileManager.default.copyItem(atPath: made + "/demo", toPath: dir + "/demo")
+            let out = try how(dir)
+            return Dictionary(uniqueKeysWithValues: out.split(separator: "\n").compactMap { l in let p = l.components(separatedBy: ": "); return p.count == 2 ? (p[0], p[1]) : nil })
+        }
+        let kept = try ran { try RemoteDemo.run($0, 10) }
+        XCTAssertEqual(kept.filter { $0.value == "yes" }.keys.sorted(), ["reading a system library's folder", "reading its own"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outside).sorted(), ["keep", "secret.txt"])
+        XCTAssertEqual(try String(contentsOfFile: outside + "/secret.txt", encoding: .utf8), "of somebody else")
+        // The same program without it can do all of that: so it really tried
+        let free = try ran { String(decoding: try LimitedProcess(folder: $0, seconds: 10, maxBytes: 100_000).run($0 + "/demo", []).out, as: UTF8.self) }
+        XCTAssertEqual(free.filter { $0.value != "yes" }.keys.sorted(), []); XCTAssertEqual(free.count, kept.count)
     }
 
     func testOldPagesGo() throws {

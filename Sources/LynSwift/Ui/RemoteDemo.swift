@@ -9,7 +9,9 @@ import CLynJail
 /// The page of a demo in Studio's Online Explorer: a component and its example, from a repository, as an app of their own.
 /// That is somebody else's code, so nothing of it runs in this program or gets into the project:
 ///
-/// - it is compiled and run in a folder of its own, which is removed afterwards;
+/// - it is compiled and run in a folder of its own, which is removed afterwards. Only the demo's functions are compiled, with
+///   the package and the build settings of Lyn: it brings no plugin, no macro and no C module, which would run in the build;
+/// - what reaches under Swift's rules is refused before that (`refusal`);
 /// - `swift build` gets only what it needs of the environment, and the program nothing: no `.env`, no keys, no tokens;
 /// - the program can read its folder and the system's libraries, and print. It can't reach the network, write a file or start
 ///   a program: macOS's sandbox sees to that, and on Linux Landlock and seccomp. Where there is neither, it isn't run;
@@ -56,7 +58,35 @@ enum RemoteDemo {
         }
     }
 
+    /// What a component and its example have no use for. The sandbox holds without this too: it keeps a demo from getting ready
+    /// something that happens before its page, or in place of a function of Swift or C.
+    private static let modules: Set<String> = ["Foundation", "FoundationEssentials", "Glibc", "Darwin", "Dispatch", "LynSwift", "Observation", "Synchronization"]
+    static func refusal(_ source: String, file: String) -> String? {
+        let src = Src(source, file: file)
+        guard let toks = try? Lexer.tokens(src, 0..<src.chars.count) else { return nil } // (then it doesn't build either)
+        func no(_ what: String, _ t: Tok) -> String { "\(file):\(src.line(t.range.lowerBound)): \(what)" }
+        // Attributes and macros are looked for in the whole text, also between tags and in a string's \( ): nobody needs to write them there
+        for (pattern, what) in [
+            ("@\\s*`?_[A-Za-z]\\w*", "a demo can't use attributes that begin with _"),
+            ("@\\s*`?(c|cdecl|section|used|main|implementation)\\b", "a demo can't use this attribute"),
+            ("#\\s*externalMacro\\b", "a demo can't have a macro")
+        ] {
+            guard let r = src.text.range(of: pattern, options: .regularExpression) else { continue }
+            return "\(file):\(src.line(src.text.distance(from: src.text.startIndex, to: r.lowerBound))): \(what): \(src.text[r])"
+        }
+        for (i, t) in toks.enumerated() where t.kind == .ident {
+            if t.text == "macro", toks[i + 1].kind == .ident, !toks[i + 1].newline { return no("a demo can't have a macro", t) }
+            guard t.text == "import", i == 0 || toks[i - 1].text != "." else { continue }
+            var name = toks[i + 1]
+            if ["struct", "class", "enum", "protocol", "typealias", "func", "let", "var"].contains(name.text), i + 2 < toks.count { name = toks[i + 2] }
+            let module = name.text.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+            if !modules.contains(module) { return no("a demo can't import \(module.isEmpty ? "this" : module), only \(modules.sorted().joined(separator: ", "))", t) }
+        }
+        return nil
+    }
+
     private static func make(_ component: String, _ demo: String, _ title: String, _ scratch: String, _ seconds: Double) throws -> String {
+        for (source, file) in [(component, "component.lyns"), (demo, "demo.lyns")] { if let why = refusal(source, file: file) { throw LynFrameworkError("The demo isn't run: \(why)") } }
         var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-demo-XXXXXX").utf8CString)
         guard let made = mkdtemp(&template), let folder = Files.real(String(cString: made)) else { throw LynFrameworkError("There is no folder for the demo") }
         defer { try? FileManager.default.removeItem(atPath: folder) }
@@ -78,6 +108,8 @@ enum RemoteDemo {
             let html = try run(path("run"), seconds)
             // The runtime comes with the page: its frame has another origin, and nothing of the app to ask
             let linked = "<script src=\"\(BrowserRuntime.defaultPath)?v=\(BrowserRuntime.version)\" data-lyn-runtime></script>"
+            // (its code can end the program, with nothing wrong as far as that says)
+            guard html.contains(linked) else { throw LynFrameworkError("The demo doesn't work: its program ended before the page was done") }
             let runtime = "<script data-lyn-runtime>\((LynResources.text("runtime/lyn.js") ?? "").replacingOccurrences(of: "</script", with: "<\\/script"))</script>"
             return html.replacingOccurrences(of: linked, with: runtime)
                 .replacingOccurrences(of: "<body>", with: "<body style=\"margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif\">")

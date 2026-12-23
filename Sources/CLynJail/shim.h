@@ -26,11 +26,15 @@
 #endif
 
 // Landlock's interface, which older headers don't have. The numbers are the same on every processor.
+// (`files` alone is what the first version took; a newer kernel takes the shorter struct too)
 struct lyn_landlock_rules { uint64_t files; };
 struct lyn_landlock_path { uint64_t allowed; int32_t fd; } __attribute__((packed));
 #define LYN_LANDLOCK_EXECUTE 1ull
 #define LYN_LANDLOCK_READ (4ull | 8ull)
 #define LYN_LANDLOCK_ALL 0x1fffull
+#define LYN_LANDLOCK_REFER (1ull << 13)    // from version 2
+#define LYN_LANDLOCK_TRUNCATE (1ull << 14) // 3
+#define LYN_LANDLOCK_IOCTL_DEV (1ull << 15) // 5
 
 static inline int lyn_jail_path(int rules, const char *path, uint64_t allowed) {
     int fd = open(path, O_PATH | O_CLOEXEC);
@@ -43,7 +47,12 @@ static inline int lyn_jail_path(int rules, const char *path, uint64_t allowed) {
 
 // Only what is under `folder` and the system's libraries can be read, only what is there can be run, nothing written.
 static inline int lyn_jail_files(const char *folder) {
+    int version = (int)syscall(444, NULL, 0, 1);
+    if (version < 1) return -1;
     struct lyn_landlock_rules all = {LYN_LANDLOCK_ALL};
+    if (version >= 2) all.files |= LYN_LANDLOCK_REFER;
+    if (version >= 3) all.files |= LYN_LANDLOCK_TRUNCATE;
+    if (version >= 5) all.files |= LYN_LANDLOCK_IOCTL_DEV;
     int rules = (int)syscall(444, &all, sizeof all, 0);
     if (rules < 0) return -1;
     static const char *const libraries[] = {"/usr/lib", "/usr/lib64", "/lib", "/lib64"};
@@ -58,6 +67,28 @@ static inline int lyn_jail_files(const char *folder) {
     return r;
 }
 
+// Adds to a filter: `call` is allowed when its argument has none of `bits` (the kernel takes its lower half only)
+static inline unsigned short lyn_jail_none_of(struct sock_filter *code, unsigned short n, unsigned call, unsigned argument, unsigned bits) {
+    code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, call, 0, 4);
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (unsigned)(offsetof(struct seccomp_data, args) + 8 * argument));
+    code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, bits, 0, 1);
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    return n;
+}
+
+// The same, when its argument is one of `known`
+static inline unsigned short lyn_jail_one_of(struct sock_filter *code, unsigned short n, unsigned call, unsigned argument, const unsigned *known, unsigned some) {
+    code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, call, 0, (unsigned char)(some * 2 + 2));
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (unsigned)(offsetof(struct seccomp_data, args) + 8 * argument));
+    for (unsigned i = 0; i < some; i++) {
+        code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, known[i], 0, 1);
+        code[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    }
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
+    return n;
+}
+
 // The system calls that a program needs to compute and print. Any other fails: there is no network, for one.
 static inline int lyn_jail_calls(void) {
 #ifndef LYN_JAIL_ARCH
@@ -65,9 +96,9 @@ static inline int lyn_jail_calls(void) {
     return -1;
 #else
     static const int allowed[] = {
-        __NR_read, __NR_write, __NR_readv, __NR_writev, __NR_pread64, __NR_close, __NR_fstat, __NR_newfstatat, __NR_lseek, __NR_openat, __NR_readlinkat,
-        __NR_faccessat, __NR_getdents64, __NR_getcwd, __NR_chdir, __NR_fcntl, __NR_dup, __NR_dup3, __NR_ioctl, __NR_pipe2, __NR_ppoll,
-        __NR_mmap, __NR_mprotect, __NR_munmap, __NR_mremap, __NR_madvise, __NR_brk, __NR_execve, __NR_exit, __NR_exit_group, __NR_clone, __NR_futex,
+        __NR_read, __NR_write, __NR_readv, __NR_writev, __NR_pread64, __NR_close, __NR_fstat, __NR_newfstatat, __NR_lseek, __NR_readlinkat,
+        __NR_faccessat, __NR_getdents64, __NR_getcwd, __NR_chdir, __NR_dup, __NR_dup3, __NR_pipe2, __NR_ppoll,
+        __NR_mmap, __NR_mprotect, __NR_munmap, __NR_mremap, __NR_madvise, __NR_brk, __NR_execve, __NR_exit, __NR_exit_group, __NR_futex,
         __NR_set_tid_address, __NR_set_robust_list, __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigreturn, __NR_sigaltstack,
         __NR_getpid, __NR_gettid, __NR_getppid, __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid, __NR_uname, __NR_sysinfo, __NR_getrlimit, __NR_getrusage,
         __NR_sched_yield, __NR_sched_getaffinity, __NR_sched_getparam, __NR_sched_getscheduler, __NR_clock_gettime, __NR_clock_getres, __NR_clock_nanosleep, __NR_nanosleep, __NR_gettimeofday,
@@ -76,7 +107,7 @@ static inline int lyn_jail_calls(void) {
         __NR_arch_prctl,
 #endif
 #ifdef __NR_open
-        __NR_open, __NR_stat, __NR_lstat, __NR_access, __NR_readlink, __NR_poll, __NR_epoll_wait, __NR_pipe, __NR_dup2,
+        __NR_stat, __NR_lstat, __NR_access, __NR_readlink, __NR_poll, __NR_epoll_wait, __NR_pipe, __NR_dup2,
 #endif
 #ifdef __NR_statx
         __NR_statx,
@@ -87,15 +118,12 @@ static inline int lyn_jail_calls(void) {
 #ifdef __NR_rseq
         __NR_rseq,
 #endif
-#ifdef __NR_clone3
-        __NR_clone3,
-#endif
 #ifdef __NR_faccessat2
         __NR_faccessat2,
 #endif
     };
     enum { count = sizeof allowed / sizeof allowed[0] };
-    struct sock_filter code[count * 2 + 12];
+    struct sock_filter code[count * 2 + 80];
     unsigned short n = 0;
     const struct sock_filter no = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), yes = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     code[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
@@ -106,6 +134,24 @@ static inline int lyn_jail_calls(void) {
         code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned)allowed[i], 0, 1);
         code[n++] = yes;
     }
+    // Files are opened for reading only. (The first versions of Landlock let O_TRUNC empty a file that may be read)
+    enum { writes = O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND };
+    n = lyn_jail_none_of(code, n, __NR_openat, 2, writes);
+#ifdef __NR_open
+    n = lyn_jail_none_of(code, n, __NR_open, 1, writes);
+#endif
+    // Threads and processes, but no namespaces, in which it would have more rights (CLONE_NEW...). clone3 has its flags in
+    // memory, where they can't be looked at: glibc uses clone where there is no clone3.
+    n = lyn_jail_none_of(code, n, __NR_clone, 0, 0x7e020000);
+#ifdef __NR_clone3
+    code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 0, 1);
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
+#endif
+    // Only these of what fcntl and ioctl can do (others have signals sent to another program, or type into a terminal)
+    static const unsigned descriptors[] = {F_DUPFD, F_GETFD, F_SETFD, F_GETFL, F_SETFL, 1030 /* F_DUPFD_CLOEXEC */};
+    static const unsigned terminals[] = {0x5401 /* TCGETS */, 0x802C542A /* TCGETS2 */, 0x5413 /* TIOCGWINSZ */, 0x5451 /* FIOCLEX */, 0x541B /* FIONREAD */};
+    n = lyn_jail_one_of(code, n, __NR_fcntl, 1, descriptors, sizeof descriptors / sizeof descriptors[0]);
+    n = lyn_jail_one_of(code, n, __NR_ioctl, 1, terminals, sizeof terminals / sizeof terminals[0]);
     // Signals to itself only (a program that crashes sends one)
     code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill, 0, 3);
     code[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
