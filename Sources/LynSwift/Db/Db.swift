@@ -160,7 +160,7 @@ public final class DbConnection: @unchecked Sendable {
         func leftOpen() -> Bool { !wasOpen && rollBackWhatIsOpen() }
         let affected: Int
         do { affected = try within(seconds: seconds) { try execute(sql) } } catch { _ = leftOpen(); throw error }
-        if leftOpen() { throw RpcError("Nothing was kept: this began a transaction and didn't end it, so it was rolled back", status: 422) }
+        if leftOpen() { throw RpcError("This began a transaction and didn't end it, so what it did since then was rolled back", status: 422) }
         return affected
     }
 
