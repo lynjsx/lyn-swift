@@ -8,6 +8,7 @@ public enum Env {
     private struct State {
         var loaded: [String: String] = [:]
         var overrides: [String: String?] = [:]
+        var problem: LynFrameworkError?
     }
 
     private static let state = Locked(State())
@@ -16,13 +17,28 @@ public enum Env {
         "SECRET", "KEY", "PASSWORD", "PASS", "TOKEN", "AUTH", "PRIVATE", "CREDENTIAL", "DSN", "WEBHOOK"
     ]
 
+    /// Why a `.env` that is there couldn't be read, or nil. Commands and servers stop with it, and until then the app counts
+    /// as production: the file may say so.
+    public static var problem: Error? { state.withLock { $0.problem } }
+    static func checkFile() throws { if let p = problem { throw p } }
+
     /// Loads a `.env` file into the Env store (supports BOM, `export`, multiline quotes, escapes, `${VAR:-fallback}`).
+    /// A file that isn't there has no values; one that is there and can't be read is a `problem`.
     @discardableResult
     public static func load(_ path: String, overrideExisting: Bool = false) -> [String: String] {
-        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+        guard (try? FileManager.default.attributesOfItem(atPath: path)) != nil else { return [:] }
+        let parsed: [String: String]
+        do {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { throw LynFrameworkError("this program may not read it, or it isn't a file") }
+            guard let raw = text(data) else { throw LynFrameworkError("it isn't text in UTF-8 (UTF-16? Save it as UTF-8)") }
+            var open: Int?
+            parsed = parse(raw, open: &open)
+            if let open { throw LynFrameworkError("the quote that line \(open) opens isn't closed there, so what the lines after it say isn't known") }
+        } catch {
+            let problem = LynFrameworkError("Can't read \(path): \(error.localizedDescription). Nothing starts without it: it may say that this is production")
+            state.withLock { $0.problem = problem }
             return [:]
         }
-        let parsed = parse(raw)
         state.withLock { st in
             for (k, v) in parsed {
                 if overrideExisting || st.loaded[k] == nil {
@@ -33,9 +49,23 @@ public enum Env {
         return parsed
     }
 
+    /// The bytes as text. A line that isn't UTF-8 is read as Latin-1, so that no value is cut or changed. Nil for other text.
+    private static func text(_ data: Data) -> String? {
+        if data.contains(0) { return nil }
+        if let all = String(data: data, encoding: .utf8) { return all }
+        return data.split(separator: 10, omittingEmptySubsequences: false)
+            .map { String(data: $0, encoding: .utf8) ?? String(String.UnicodeScalarView($0.map { UnicodeScalar($0) })) }.joined(separator: "\n")
+    }
+
     /// Parses `.env` content into key-value pairs. `${NAME}` is what the program was started with, or else the file's value,
     /// also when it stands further down.
     public static func parse(_ rawContent: String) -> [String: String] {
+        var open: Int?
+        return parse(rawContent, open: &open)
+    }
+
+    /// - open: the line of a quote that isn't closed, or only by one that belongs to a later line
+    private static func parse(_ rawContent: String, open: inout Int?) -> [String: String] {
         var content = rawContent.replacingOccurrences(of: "\r\n", with: "\n")
         if content.hasPrefix("\u{FEFF}") {
             content.removeFirst()
@@ -80,6 +110,16 @@ public enum Env {
             skipSpaces()
             var value = ""
             let isPlain = i < chars.count && chars[i] == "'"
+            let valueStart = i
+            /// Goes to the next line, from behind the value's closing quote (or from the end, when there is none).
+            func endQuoted(_ quote: Character) {
+                let closed = i < chars.count && chars[i] == quote
+                if closed { i += 1 }
+                skipSpaces()
+                let rest = i < chars.count && chars[i] != "\n" && chars[i] != "\r" && chars[i] != "#"
+                if open == nil, !closed || rest && chars[valueStart..<i].contains("\n") { open = chars[..<valueStart].count { $0 == "\n" } + 1 }
+                skipLine()
+            }
             if i < chars.count && chars[i] == "\"" {
                 i += 1
                 while i < chars.count && chars[i] != "\"" {
@@ -100,16 +140,14 @@ public enum Env {
                         i += 1
                     }
                 }
-                if i < chars.count && chars[i] == "\"" { i += 1 }
-                skipLine()
+                endQuoted("\"")
             } else if i < chars.count && chars[i] == "'" {
                 i += 1
                 while i < chars.count && chars[i] != "'" {
                     value.append(chars[i])
                     i += 1
                 }
-                if i < chars.count && chars[i] == "'" { i += 1 }
-                skipLine()
+                endQuoted("'")
             } else {
                 var valChars: [Character] = []
                 while i < chars.count && chars[i] != "\n" && chars[i] != "\r" {
@@ -166,6 +204,7 @@ public enum Env {
         state.withLock {
             $0.loaded.removeAll()
             $0.overrides.removeAll()
+            $0.problem = nil
         }
     }
 
@@ -203,7 +242,7 @@ public enum Env {
     }
 
     /// Production detection (H-02): whether the first of `LYN_ENV` and `APP_ENV` that isn't empty, in what the program was
-    /// started with and then in `.env`, is `production` or `prod`.
+    /// started with and then in `.env`, is `production` or `prod`. A `.env` that can't be read may say so: that is production.
     public static func isProduction() -> Bool {
         func said(_ value: String?) -> String? {
             let text = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -215,7 +254,7 @@ public enum Env {
             for from in [started, st.loaded] {
                 for key in keys where st.overrides[key] == nil { if let v = said(from[key]) { return v } }
             }
-            return nil
+            return st.problem == nil ? nil : "production"
         }
         return found == "production" || found == "prod"
     }

@@ -344,7 +344,7 @@ public final class RouteTable: @unchecked Sendable {
                 if let d = err.data { body["data"] = .object(d) }
                 return Response.json(body, status: err.status)
             } catch {
-                let msg = ErrorLog.text(error, at: "\(request.method) \(request.path)")
+                let msg = ErrorLog.text(error, at: "\(request.method) \(request.path)", source: ep.sourceFile)
                 return Response.json(["error": .string(msg)], status: 500)
             }
         }
@@ -523,10 +523,9 @@ public final class RouteTable: @unchecked Sendable {
         } catch let err as RpcError {
             return Response.text(err.message, status: err.status)
         } catch {
-            ErrorLog.report(error, at: "page \(request.path)")
-            if hmrPath != nil {
-                return ErrorPage.render(error: error, project: nil, request: request)
-            }
+            let source = ComponentRegistry.get(componentName)?.sourceFile ?? pagesSnapshot.first { $0.componentName == componentName }?.sourceFile
+            ErrorLog.report(error, at: "page \(request.path)", source: source)
+            if hmrPath != nil { return ErrorPage.render(error: error, project: nil, request: request, source: source) }
             return Response.text("Internal Server Error", status: 500)
         }
     }

@@ -19,6 +19,7 @@ public enum CompiledApp {
             let studioRun = args.first { $0.hasPrefix(RunNow.flag) }
             if !args.contains("--supervised") && studioRun == nil { project.announce() } // (`lyns serve` did)
             if let p = project.config.problem { throw p }
+            try Env.checkFile()
             project.isCompiled = true
             // Mails and runs are kept for Studio while you develop (see ActivityStore)
             if !ActivityStore.isTestRun { ActivityStore.keepIn(project.cacheDir) }

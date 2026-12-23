@@ -428,7 +428,7 @@ public enum Mesh {
                 }
             }
         }
-        let msg = ServerRegistry.isDebug() ? (lastError?.localizedDescription ?? "Remote service unreachable") : "Remote service '\(service)' unavailable"
+        let msg = lastError.flatMap { ErrorDetails.message($0) } ?? "Remote service '\(service)' unavailable"
         throw RpcError(msg, status: 502)
     }
 }

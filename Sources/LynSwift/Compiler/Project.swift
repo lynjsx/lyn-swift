@@ -51,9 +51,7 @@ public final class LynProject: @unchecked Sendable {
         self.routes = routes
         // Load `.env` from project root if present
         let envPath = (config.rootDir as NSString).appendingPathComponent(".env")
-        if readsEnv, FileManager.default.fileExists(atPath: envPath) {
-            Env.load(envPath)
-        }
+        if readsEnv { Env.load(envPath) }
     }
 
     public var rootDir: String { config.rootDir }

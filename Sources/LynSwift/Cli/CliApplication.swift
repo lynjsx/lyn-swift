@@ -123,6 +123,7 @@ public enum CliApplication {
         let project = LynProject(rootDir: dir)
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: project.rootDir, isDirectory: &isFolder), isFolder.boolValue else { throw LynFrameworkError("No such folder: \(dir)") }
+        try Env.checkFile()
         return project
     }
 

@@ -8,6 +8,8 @@ final class SwiftEmitter {
     private let symbols: Symbols
     private var out = ""
     private var line = 1 // of the source, where `out` is
+    /// Where `LynPlace.at()` goes in the function that is written
+    private var marks: [Int: Bool] = [:]
 
     init(_ src: Src, _ symbols: Symbols) {
         self.src = src
@@ -33,6 +35,7 @@ final class SwiftEmitter {
             guard let c = p.component else {
                 try copy(pos..<fn.body.lowerBound, nil)
                 throwing = fn.throwsErrors
+                marks = throwing ? PlaceMarks(fn).at : [:]
                 try copy(fn.body, nil)
                 pos = fn.body.upperBound
                 continue
@@ -51,6 +54,7 @@ final class SwiftEmitter {
             if !fn.throwsErrors { put(" throws") }
             try copy(fn.afterParams..<fn.body.lowerBound, nil)
             put(" __lyn.begin(\(plan(c)));")
+            marks = PlaceMarks(fn).at
             try copy(fn.body, c)
             pos = fn.body.upperBound
         }
@@ -116,6 +120,7 @@ final class SwiftEmitter {
         while i <= r.upperBound {
             for x in closes[i] ?? [] { put(x) }
             if i > r.lowerBound || after[i] != nil, let a = after[i] { put(a) }
+            if i < r.upperBound, let isValue = marks.removeValue(forKey: i) { put(isValue ? "LynPlace.at(); return " : "LynPlace.at(); ") }
             for (code, ln) in hoists[i] ?? [] {
                 out += "\n#sourceLocation(file: \(swiftLiteral(src.file)), line: \(ln))\n\(code)\n"
                 out += "#sourceLocation(file: \(swiftLiteral(src.file)), line: \(src.line(i)))\n"
@@ -162,6 +167,11 @@ final class SwiftEmitter {
 
     private var tryWord: String { throwing ? "try " : "" }
 
+    /// The same for code in markup. Every place that calls this is a statement of its own
+    private func mark(_ r: Range<Int>) {
+        if throwing, src[r].contains("try") { put("LynPlace.at(); ") }
+    }
+
     private func build(_ j: Jsx, _ c: ComponentCompiler?, _ plain: Bool) throws {
         var closing = ""
         if let p = j.attrs.first(where: { $0.name == "permission" }) {
@@ -191,6 +201,7 @@ final class SwiftEmitter {
                 case .handler: break
                 case .code(let e):
                     sync(e.r.lowerBound)
+                    mark(e.r)
                     put("\(tryWord)__b.attribute(\(swiftLiteral(a.name)), ")
                     try code(e, c, plain)
                     put("); ")
@@ -209,6 +220,7 @@ final class SwiftEmitter {
             case .element(let x): try build(x, c, plain)
             case .code(let e):
                 sync(e.r.lowerBound)
+                mark(e.r)
                 put("\(tryWord)__b.child(")
                 if let n = c?.edits.texts[e.r.lowerBound] {
                     put("__lyn.reactive(\(n), ")
@@ -264,7 +276,8 @@ final class SwiftEmitter {
         if !j.kids.isEmpty && !d.params.contains(where: { $0.name == "children" }) {
             throw src.error("<\(j.tag)> doesn't take what is inside its tag: give it a parameter `children: LynNode`", j.r.lowerBound)
         }
-        put("try __b.component(\(swiftLiteral(j.tag)), plain: \(plain)) { __c in try \(j.tag)(__c")
+        sync(j.r.lowerBound)
+        put("LynPlace.at(); try __b.component(\(swiftLiteral(j.tag)), plain: \(plain)) { __c in try \(j.tag)(__c")
         for p in d.params {
             let label = p.label.map { "\($0): " } ?? ""
             if p.name == "children" {

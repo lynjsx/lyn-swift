@@ -147,15 +147,7 @@ public final class LynApp: @unchecked Sendable {
         } catch {
             Profiler.failure.current = error.localizedDescription
             if !(error is CompileError) { ErrorLog.report(error, at: "\(request.method) \(request.path)") } // (lyns serve printed those)
-            if hmr != nil && !Env.isProduction() {
-                response = ErrorPage.render(error: error, project: project, request: request, queries: capturedQueries.current)
-            } else {
-                if request.expectsJson {
-                    response = Response.json(["error": .string("Internal Server Error")], status: 500, headers: [("Cache-Control", "no-store")])
-                } else {
-                    response = Response.html("<!doctype html><html><body><h1>500 Internal Server Error</h1></body></html>", status: 500, headers: [("Cache-Control", "no-store")])
-                }
-            }
+            response = hmr != nil ? ErrorPage.render(error: error, project: project, request: request, queries: capturedQueries.current) : ErrorDetails.plain(request)
         }
 
         // A response that shared caches may keep never carries a cookie: they would give its session to every visitor
@@ -258,6 +250,7 @@ public final class LynApp: @unchecked Sendable {
     /// Starts the built-in concurrent HTTP/1.1 server.
     @discardableResult
     public func serve(host: String = "127.0.0.1", port: UInt16 = 8080, blocking: Bool = true) throws -> HttpServer {
+        try Env.checkFile()
         for task in Schedule.list() { if let why = task.problem { ErrorLog.report(LynFrameworkError("Scheduled task '\(task.name)' never runs: \(why)"), at: "schedule") } }
         if studio != nil, let project, !ActivityStore.isTestRun {
             if !ActivityStore.isKeeping { ActivityStore.keepIn(project.cacheDir) }

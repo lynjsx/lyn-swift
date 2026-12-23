@@ -740,7 +740,7 @@ public enum ServerRegistry {
             } catch let err as RpcError {
                 return InvocationResult(ok: false, status: err.status, result: .null, error: err.message, data: err.data)
             } catch {
-                let msg = isDebug() ? error.localizedDescription : "Remote service call failed"
+                let msg = ErrorDetails.message(error, request) ?? "Remote service call failed"
                 return InvocationResult(ok: false, status: 502, result: .null, error: msg, data: nil)
             }
         }
@@ -770,8 +770,8 @@ public enum ServerRegistry {
                 return InvocationResult(ok: false, status: mapped.status, result: .null, error: mapped.message, data: mapped.data)
             }
             Profiler.failure.current = error.localizedDescription
-            if let report = store.withLock({ $0.errorReporter }) { report(error, entry.name) } else { ErrorLog.report(error, at: "\(entry.name)()") }
-            let msg = isDebug() ? "\(entry.name)(): \(error.localizedDescription)" : "Server function \(entry.name)() failed"
+            if let report = store.withLock({ $0.errorReporter }) { report(error, entry.name) } else { ErrorLog.report(error, at: "\(entry.name)()", source: entry.sourceFile) }
+            let msg = ErrorDetails.message(error, request).map { "\(entry.name)(): \($0)" } ?? "Server function \(entry.name)() failed"
             return InvocationResult(ok: false, status: 500, result: .null, error: msg, data: nil)
         }
     }
