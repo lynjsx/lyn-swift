@@ -233,6 +233,39 @@ const cases = {
     assert.deepStrictEqual(BOTH.map((block) => p.$(block + '-file').value), ['C:\\fakepath\\a.txt', 'C:\\fakepath\\a.txt']);
     return p;
   },
+
+  // (This port's own.) The server writes texts next to each other as one: what follows them stays, and each changes on its own
+  async mixedText() {
+    let bold, input;
+    const p = await open(($) => {
+      [bold, input] = [$('bold'), $('mixed-in')];
+      input.value = 'typed';
+      input.focus();
+    });
+    const text = () => p.$('mixed').textContent;
+    const same = () => assert.ok(p.$('bold') === bold && p.$('mixed-in') === input, 'the server\'s elements');
+    same();
+    assert.deepStrictEqual([text(), input.value, p.win.document.activeElement === input], ['b 0 of 5!', 'typed', true]);
+    p.S.n = 12;
+    await p.settle();
+    same();
+    assert.strictEqual(text(), 'b 12 of 5!');
+    Object.assign(p.S, { none: '-', empty: '+', num: 6 });
+    await p.settle();
+    same();
+    assert.strictEqual(text(), '+-b 12 of 6!-');
+    if (dom !== 'jsdom') return p; // (the small DOM is one page for each process)
+    for (const [from, to] of [['b</b> 0 of 5!', 'b</b> 3 of 9'], ['b</b> 0 of 5!', 'b</b>'], ['b</b> 0 of 5!', 'b</b><i>old</i>'], ['<b id="bold">', 'old<b id="bold">']]) {
+      const old = await open(undefined, (page) => {
+        assert.strictEqual(page.split(from).length, 2, 'once in the page: ' + from);
+        return page.replace(from, to);
+      });
+      assert.strictEqual(old.$('mixed').textContent, 'b 0 of 5!', 'a page out of date: ' + to);
+      assert.strictEqual(old.$('mixed-in').value, 'saved');
+      assert.deepStrictEqual(old.errors, []);
+    }
+    return p;
+  },
 };
 
 cases[name]().then((p) => {

@@ -293,9 +293,11 @@ enum TestPages {
         var yes = state(true)
         let pick = state("a")
         let rows = state([1, 2, 3])
+        let empty = state("")
         return (
             <form>
                 <p id="n">{n}</p><button type="button" onClick={() => n += 1}>again</button>
+                <div>{open ? <p id="mixed">{empty}{none}<b id="bold">b</b> {n} of {num}!{none}<input id="mixed-in" value={text}/></p> : nil}</div>
                 <div>{open ? <section>{n}\(fields("keep"))<input id="both-keep" type="radio" name="both" checked={pick == "b"}/></section> : nil}</div>
                 <div>{open ? <section><b>x</b><i>{n}</i>{n >= 0 ? <u>\(fields("copy"))<input id="both-copy" type="radio" name="both" checked={pick == "a"}/></u> : nil}</section> : nil}</div>
                 <ul>{rows.map { r in <li key={r}><b>{n}</b>{r > 0 ? <u><input id={"row-\\(r)"} type="radio" name="row" checked={r == zero + 1}/></u> : nil}</li> }}</ul>

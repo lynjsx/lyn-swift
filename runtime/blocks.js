@@ -494,7 +494,12 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     let cur = after ? after.nextSibling : parent.firstChild;
     for (let i = 0; i < vnodes.length; i++) {
       const v = vnodes[i];
-      if (cur && cur !== end && canAdopt(cur, v)) {
+      if (v.tag === null) {
+        let to = i + 1;
+        while (to < vnodes.length && vnodes[to].tag === null) to++;
+        cur = adoptText(parent, cur, end, vnodes, i, to);
+        i = to - 1;
+      } else if (cur && cur !== end && canAdopt(cur, v)) {
         const next = cur.nextSibling; // (a component may put its own node in cur's place)
         adopt(cur, v, mounts);
         cur = next;
@@ -516,6 +521,33 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       unmount(cur);
       cur = next;
     }
+  }
+
+  /**
+   * Matches the text vnodes from to to (exclusive), next to each other, with the server's node cur. The server
+   * writes them as one text node, or none when they are all empty: each vnode gets a node of its own, split from
+   * it, so a later change patches only its piece. Returns the node after theirs.
+   */
+  function adoptText(parent, cur, end, vnodes, from, to) {
+    let shown = '';
+    for (let i = from; i < to; i++) shown += vnodes[i].text;
+    if (cur && cur !== end && cur.nodeType === 3) {
+      if (cur.nodeValue !== shown) cur.nodeValue = shown;
+      let node = cur;
+      for (let i = from; i < to - 1; i++) {
+        vnodes[i].el = node;
+        node = node.splitText(vnodes[i].text.length);
+      }
+      vnodes[to - 1].el = node;
+      return node.nextSibling;
+    }
+    for (let i = from; i < to; i++) parent.insertBefore(create(vnodes[i], null), cur);
+    // Text where the server wrote an element (a page out of date): the text takes the element's place
+    if (shown === '' || !cur || cur === end) return cur;
+    const next = cur.nextSibling;
+    parent.removeChild(cur);
+    unmount(cur);
+    return next;
   }
 
   function same(a, b) {

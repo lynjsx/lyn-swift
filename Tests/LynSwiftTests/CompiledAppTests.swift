@@ -137,7 +137,7 @@ final class CompiledAppTests: LynTestCase {
         let file = try app().dir + "/typed.html"
         try page.write(toFile: file, atomically: true, encoding: .utf8)
         for dom in ["fake", "jsdom"] {
-            for name in ["inputs", "untouched", "typed", "reported", "chosen", "anotherState", "anotherChoice", "chosenFile"] {
+            for name in ["inputs", "untouched", "typed", "reported", "chosen", "anotherState", "anotherChoice", "chosenFile", "mixedText"] {
                 let p = Process(), out = Pipe()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
                 p.arguments = ["node", Self.repo + "/test/typed-before.js", file, name, dom]
