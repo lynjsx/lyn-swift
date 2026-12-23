@@ -2,7 +2,7 @@ import LynSwift
 
 @Route("/loans")
 func LoansPage() -> LynNode {
-    _ = try viewer()
+    let me = try viewer()
     var data = live(loadLoans())
     var flash = state("")
     var problem = state("")
@@ -122,7 +122,7 @@ func LoansPage() -> LynNode {
                                 {l.status == "active" ? (
                                     <div class="row-actions">
                                         <button type="button" class="btn btn-primary btn-sm" onClick={() => repay(l.id, "savings")}>Pay Installment (Savings)</button>
-                                        <button type="button" class="btn btn-sm" onClick={() => repay(l.id, "cash")}>Pay (Cash)</button>
+                                        {me.isStaff ? <button type="button" class="btn btn-sm" onClick={() => repay(l.id, "cash")}>Pay (Cash)</button> : nil}
                                     </div>
                                 ) : nil}
                             </div>

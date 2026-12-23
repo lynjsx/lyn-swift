@@ -240,6 +240,7 @@ func toggle_employee_active(id: Int) throws -> Bool {
 
 @Auth
 func get_analytics(_ week: String = "") throws -> AnalyticsData {
+    _ = try Roster.requireManager() // F-4: budget/payroll/labor-cost is manager/lead only
     return try LynJson.decode(.object(Roster.getAnalytics(week: week)))
 }
 

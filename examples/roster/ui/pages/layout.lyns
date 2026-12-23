@@ -19,7 +19,10 @@ func Layout(children: LynNode) -> LynNode {
 
     let path = Page.path()
     let isLogin = path == "/login"
-    let links = [["/", "▦", "Weekly Roster"], ["/requests", "⇄", "Swaps & Time Off"], ["/staff", "◎", "Staff & Depts"], ["/analytics", "◩", "Budget & Payroll"]]
+    // F-4: Budget & Payroll is manager/lead only (the page itself also redirects
+    // non-managers), so don't show them a link that would just bounce.
+    let isManager = Auth.can("manage_roster")
+    let links = [["/", "▦", "Weekly Roster"], ["/requests", "⇄", "Swaps & Time Off"], ["/staff", "◎", "Staff & Depts"]] + (isManager ? [["/analytics", "◩", "Budget & Payroll"]] : [])
 
     func signOut() {
         _ = sign_out_employee()

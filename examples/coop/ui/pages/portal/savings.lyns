@@ -6,7 +6,7 @@ func Savings() -> LynNode {
     var data = live(loadSavings())
     var flash = state("")
     var problem = state("")
-    var tab = state("deposit")
+    var tab = state(me.isStaff ? "deposit" : "withdraw")
     var target = state(me.id)
     var account = state("regular_savings")
     var toAccount = state("share_capital")
@@ -17,7 +17,8 @@ func Savings() -> LynNode {
     Page.title("Savings & CBU — BayaniCoop")
 
     let accounts = [["regular_savings", "Regular Savings"], ["share_capital", "Share Capital (CBU)"], ["time_deposit", "Time Deposit"]]
-    let tabs = [["deposit", "Deposit"], ["withdraw", "Withdraw"], ["transfer", "Transfer"]] + (me.isStaff ? [["dividends", "Post Interest & Dividends"]] : [])
+    // Depositing is a teller action (F-2): members see withdraw/transfer only.
+    let tabs = (me.isStaff ? [["deposit", "Deposit"]] : []) + [["withdraw", "Withdraw"], ["transfer", "Transfer"]] + (me.isStaff ? [["dividends", "Post Interest & Dividends"]] : [])
 
     func done(message: String) {
         data = try loadSavings()
