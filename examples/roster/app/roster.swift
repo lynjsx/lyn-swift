@@ -292,7 +292,9 @@ enum Roster {
         return s + t
     }
 
-    static func listWeekRoster(week rawWeek: String = "") -> [String: LynValue] {
+    /// A week: its shifts, the open ones, how many are missing, and the totals. `withCost` is for managers and leads:
+    /// in a week that one person works, the week's cost says what that person earns.
+    static func listWeekRoster(week rawWeek: String = "", withCost: Bool = true) -> [String: LynValue] {
         let mon = mondayOf(rawWeek)
         let days = weekDays(mon)
         let endIso = days.last?["date"]?.stringValue ?? mon
@@ -399,13 +401,13 @@ enum Roster {
                 ("draft", .int(Int64(draftTotal))), ("published", .int(Int64(publishedTotal))),
                 ("hours", .double(round2(totalHours))),
                 ("overtime", .double(round2(totalOvertime))),
-                ("cost", .double(round2(totalCost)))
+                ("cost", .double(withCost ? round2(totalCost) : 0))
             ])
         ]
     }
 
-    static func forecastData(week rawWeek: String = "") -> [String: LynValue] {
-        let roster = listWeekRoster(week: rawWeek)
+    static func forecastData(week rawWeek: String = "", withCost: Bool = true) -> [String: LynValue] {
+        let roster = listWeekRoster(week: rawWeek, withCost: withCost)
         let depts = roster["departments"]?.arrayValue ?? []
         let totalBudget = depts.reduce(0.0) { $0 + ($1["weekly_budget"]?.doubleValue ?? 0) }
         let summary = roster["summary"]?.dictionaryValue ?? [:]

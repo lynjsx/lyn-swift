@@ -64,7 +64,7 @@ final class CoopAppTests: XCTestCase {
         // A member sees the queues, and can't decide in them
         let member = app.visitor()
         try member.rpc("switchDemo", args: [.string("carla@coop.local")]).assertOk()
-        try member.get("/approvals").assertOk().assertSee("read-only mode").assertDontSee(">Endorse<")
+        try member.get("/approvals").assertOk().assertSee("Only staff and directors see").assertDontSee(">Endorse<")
         try member.get("/employees").assertOk().assertDontSee("38,000").assertDontSee("passwordHash")
         let refused: [(String, [LynValue])] = [
             ("submitStaffLoanDecision", [.int(2), .string("approve")]), ("submitBoardLoanDecision", [.int(3), .string("approve")]), ("submitDisburseLoan", [.int(3)]),

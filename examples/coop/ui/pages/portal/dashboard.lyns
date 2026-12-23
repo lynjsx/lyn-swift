@@ -79,7 +79,7 @@ func Dashboard() -> LynNode {
                 </div>
             ) : nil}
 
-            <div class="grid grid-2" style="margin-top:16px">
+            <div class={me.isStaff ? "grid grid-2" : "grid"} style="margin-top:16px">
                 <div class="card">
                     <div class="card-header"><h2 class="card-title">Recent Account Transactions</h2><a class="btn btn-sm" href="/balances">Full Ledger →</a></div>
                     <div class="table-wrap">
@@ -93,31 +93,35 @@ func Dashboard() -> LynNode {
                         </table>
                     </div>
                 </div>
-                <div class="card">
-                    <div class="card-header"><h2 class="card-title">Open Board Resolutions ({data.resolutions.count})</h2><a class="btn btn-sm" href="/board">Board →</a></div>
-                    <div class="table-wrap">
-                        <table>
-                            <thead><tr><th>Code</th><th>Title</th><th>Votes</th></tr></thead>
-                            <tbody>
-                                {data.resolutions.map { r in <tr key={r.id}><td class="mono">{r.code}</td><td>{r.title}</td><td>{r.votes.count} vote(s)</td></tr> }}
-                            </tbody>
-                        </table>
+                {me.isStaff ? (
+                    <div class="card">
+                        <div class="card-header"><h2 class="card-title">Open Board Resolutions ({data.resolutions.count})</h2><a class="btn btn-sm" href="/board">Board →</a></div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead><tr><th>Code</th><th>Title</th><th>Votes</th></tr></thead>
+                                <tbody>
+                                    {data.resolutions.map { r in <tr key={r.id}><td class="mono">{r.code}</td><td>{r.title}</td><td>{r.votes.count} vote(s)</td></tr> }}
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
-                </div>
+                ) : nil}
             </div>
 
             <div class="card" style="margin-top:16px">
-                <div class="card-header"><h2 class="card-title">Cooperative Activity Feed</h2></div>
-                <div class="table-wrap">
-                    <table>
-                        <thead><tr><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
-                        <tbody>
-                            {data.activity.map { a in
-                                <tr key={a.id}><td>{a.actorName}</td><td><span class="badge badge-info">{a.action}</span></td><td class="mono">{a.target}</td><td>{a.note}</td></tr>
-                            }}
-                        </tbody>
-                    </table>
-                </div>
+                <div class="card-header"><h2 class="card-title">{me.isStaff ? "Cooperative Activity Feed" : "Your Activity"}</h2></div>
+                {data.activity.isEmpty ? <p class="muted">Nothing yet.</p> : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+                            <tbody>
+                                {data.activity.map { a in
+                                    <tr key={a.id}><td>{a.actorName}</td><td><span class="badge badge-info">{a.action}</span></td><td class="mono">{a.target}</td><td>{a.note}</td></tr>
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
             </div>
         </div>
     )

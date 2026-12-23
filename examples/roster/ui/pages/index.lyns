@@ -246,15 +246,23 @@ func Index(week: String = "", dept: String = "ALL", q: String = "", view: String
                     <div class="kpi-val">{hours(total.hours)}h</div>
                     <div class={total.overtime > 0 ? "kpi-sub text-danger" : "kpi-sub"}>{hours(total.overtime)}h overtime{total.overtime > 0 ? " (1.5×)" : ""}</div>
                 </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">Projected Budget{syncing ? <span class="muted"> · syncing…</span> : nil}</div>
-                    <div class="kpi-val">${formatNumber(forecast["projectedCost"]?.doubleValue ?? total.cost)}</div>
-                    <div class="kpi-sub">
-                        {budget > 0
-                            ? "\(forecast["budgetPct"]?.intValue ?? 0)% of $\(formatNumber(budget)) · \(forecast["understaffedDays"]?.intValue ?? 0) understaffed day(s)"
-                            : "Forecast loaded via call()"}
+                {isManager ? (
+                    <div class="kpi-card">
+                        <div class="kpi-label">Projected Budget{syncing ? <span class="muted"> · syncing…</span> : nil}</div>
+                        <div class="kpi-val">${formatNumber(forecast["projectedCost"]?.doubleValue ?? total.cost)}</div>
+                        <div class="kpi-sub">
+                            {budget > 0
+                                ? "\(forecast["budgetPct"]?.intValue ?? 0)% of $\(formatNumber(budget)) · \(forecast["understaffedDays"]?.intValue ?? 0) understaffed day(s)"
+                                : "Forecast loaded via call()"}
+                        </div>
                     </div>
-                </div>
+                ) : (
+                    <div class="kpi-card">
+                        <div class="kpi-label">Understaffed Days{syncing ? <span class="muted"> · syncing…</span> : nil}</div>
+                        <div class="kpi-val">{forecast["understaffedDays"]?.intValue ?? 0}</div>
+                        <div class="kpi-sub">Below the daily minimum</div>
+                    </div>
+                )}
             </section>
 
             <section class="toolbar">

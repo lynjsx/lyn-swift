@@ -36,7 +36,7 @@ struct EmployeesData: Codable { let configs: [LoanConfig]; let members: [Employe
 struct BoardPage: Codable { let directors: Int; let quorum: Int; let resolutions: [Resolution]; let loans: [Loan]; let cashOnHand: Double }
 struct PettyCashData: Codable { let fund: PettyCash; let vouchers: [Voucher] }
 
-struct Summary: Codable { let cooperative: String; let activeMembers: Int; let loanProducts: Int; let storeProducts: Int; let openRaffles: Int; let balanceSheet: BalanceSheet }
+struct Summary: Codable { let cooperative: String; let activeMembers: Int; let loanProducts: Int; let storeProducts: Int; let openRaffles: Int; let balanceSheet: BalanceSheet? }
 struct RaffleSummary: Codable { let id: Int; let title: String; let drawDate: String; let status: String; let ticketCount: Int; let prizes: [Prize] }
 
 extension Member {

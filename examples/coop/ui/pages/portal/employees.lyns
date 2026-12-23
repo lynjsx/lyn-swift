@@ -16,7 +16,7 @@ func Employees() -> LynNode {
     Page.title("Employees & Config — BayaniCoop")
 
     let config = data.configs.first { $0.id == editing }
-    let tabs = [["loans", "Configurable Loan Products"], ["roles", "Employees & Roles"], ["inventory", "Store Inventory"], ["audit", "Audit Trail"]]
+    let tabs = [["loans", "Configurable Loan Products"], ["roles", "Employees & Roles"], ["inventory", "Store Inventory"]] + (me.isStaff ? [["audit", "Audit Trail"]] : [])
 
     func done(message: String) {
         data = try loadEmployees()

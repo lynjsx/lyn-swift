@@ -104,7 +104,7 @@ func Staff(dept: String = "ALL", q: String = "") -> LynNode {
             <header class="page-head">
                 <div>
                     <h1>Staff &amp; Departments</h1>
-                    <p class="muted">Utilization for week of {dir.weekLabel} · Skills, pay rates &amp; weekly hour caps</p>
+                    <p class="muted">Utilization for week of {dir.weekLabel} · Skills{isManager ? ", pay rates" : ""} &amp; weekly hour caps</p>
                 </div>
                 {isManager ? <button type="button" class="btn btn-primary" onClick={add}>+ Add Employee</button> : nil}
             </header>
