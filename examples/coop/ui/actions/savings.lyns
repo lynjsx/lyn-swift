@@ -22,10 +22,13 @@ private func positive(_ amount: Double) throws -> Double {
     return a
 }
 
-/// To one's own account; staff post for other members too, as a teller does.
+/// A teller posts a deposit, for any member. Posting a deposit has no funding
+/// source in this demo, so letting a member credit their own account minted
+/// balance (share capital is loan collateral; savings is store-spendable) —
+/// it is now staff-only, like a real teller window.
 @Auth
 func savingsDeposit(targetMemberId: Int, accountType: String, amount: Double, note: String) throws -> Bool {
-    let me = targetMemberId == (try activeMember().id) ? try activeMember() : try staffMember()
+    let me = try staffMember()
     let account = try Account(named: accountType)
     let sum = try positive(amount)
     try Store.change {

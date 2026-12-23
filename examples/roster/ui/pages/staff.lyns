@@ -141,7 +141,7 @@ func Staff(dept: String = "ALL", q: String = "") -> LynNode {
                         </div>
 
                         <div class="staff-stats">
-                            <div><span class="muted">Rate</span><strong>${formatNumber(m.hourly_rate, 2)}/h</strong></div>
+                            {isManager ? <div><span class="muted">Rate</span><strong>${formatNumber(m.hourly_rate, 2)}/h</strong></div> : nil}
                             <div><span class="muted">Cap</span><strong>{m.max_hours_week}h/wk</strong></div>
                             <div><span class="muted">Scheduled</span><strong>{hours(m.week_hours)}h ({m.util_pct}%)</strong></div>
                         </div>

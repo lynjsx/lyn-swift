@@ -5,7 +5,11 @@ import LynSwift
 
 @Auth
 func loadApprovals() throws -> ApprovalsData {
-    _ = try activeMember()
+    let me = try activeMember()
+    // F-3: a member may open the queue read-only, but must not read other members'
+    // applications, loans, or vouchers. Non-staff get empty queues; only staff and
+    // directors (who alone may act, below) see the real pipeline.
+    guard me.isStaff else { return ApprovalsData(applicants: [], staffLoans: [], boardLoans: [], vouchers: [], awaitingCoMakers: 0) }
     let loans: [Loan] = try Store.all()
     return try ApprovalsData(
         applicants: Store.all(Member.self).filter { $0.status == "pending" }.map { Applicant(id: $0.id, memberCode: $0.memberCode, name: $0.name, department: $0.department, pledgedShareCapital: $0.pledgedShareCapital) },
@@ -84,7 +88,10 @@ func submitDisburseLoan(loanId: Int) throws -> Bool {
 
 @Auth
 func loadBoard() throws -> BoardPage {
-    _ = try activeMember()
+    let me = try activeMember()
+    // F-3: board votes and treasury cash-on-hand are management-only. A non-staff
+    // member opening the page sees an empty board, never the votes or the cash.
+    guard me.isStaff else { return BoardPage(directors: 0, quorum: 0, resolutions: [], loans: [], cashOnHand: 0) }
     let treasury: Treasury = try Store.get()
     return try BoardPage(
         directors: Store.all(Member.self).filter { $0.isActive && $0.isDirector }.count, quorum: quorum(), resolutions: Store.all(),
@@ -127,7 +134,10 @@ func submitResolutionVote(resolutionId: Int, vote: String, note: String = "") th
 
 @Auth
 func loadPettyCash() throws -> PettyCashData {
-    _ = try activeMember()
+    let me = try activeMember()
+    // F-3: the custodian fund balance and vouchers are management-only. A non-staff
+    // member sees an empty box, never the balance or who was paid.
+    guard me.isStaff else { return PettyCashData(fund: PettyCash(fundLimit: 0, balance: 0, lowThreshold: 0, custodianName: ""), vouchers: []) }
     return try PettyCashData(fund: Store.get(), vouchers: Store.all())
 }
 

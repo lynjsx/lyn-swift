@@ -3,6 +3,7 @@ import LynSwift
 @Auth
 func Analytics(week: String = "") -> LynNode {
     let isManager = Auth.can("manage_roster")
+    if !isManager { try Page.redirect("/") } // F-4: payroll/budget is manager/lead only
     var data = live(get_analytics(week))
     var toast = context("toast", "")
     let total = data.summary

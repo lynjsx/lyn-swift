@@ -464,6 +464,9 @@ enum Roster {
     }
 
     static func listStaffDirectory() -> [String: LynValue] {
+        // F-4: hourly pay rate is manager/lead-only. For other staff the real
+        // value never leaves the server (zeroed below; the UI also hides it).
+        let showPay = Auth.can("manage_roster")
         let mon = mondayOf()
         let endIso = weekDays(mon).last?["date"]?.stringValue ?? mon
         let depts = (try? Db.query("SELECT * FROM departments ORDER BY id ASC")) ?? []
@@ -479,6 +482,7 @@ enum Roster {
         }
         let enriched: [LynValue] = emps.map { emp in
             var m = emp
+            if !showPay { m["hourly_rate"] = .double(0) } // F-4: redact pay for non-managers
             let eid = emp["id"]?.intValue ?? 0
             let dep = deptById[emp["department_id"]?.intValue ?? 0]
             let hrs = round2(hrsMap[eid] ?? 0)
