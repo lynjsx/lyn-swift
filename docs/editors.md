@@ -45,7 +45,37 @@ There is no extension for Lyn Swift yet. One for any language server can start i
 }
 ```
 
-Run it with Cmd+Shift+B.
+Run it with Cmd+Shift+B. (An app that `lyns new` made has a `tasks.json` already: add the task to its list.)
+
+### Debug in VS Code
+
+`lyns new` writes `.vscode/launch.json`, `tasks.json` and `settings.json`. Click left of a line in a `.lyns` file to set a breakpoint, choose one of
+these in **Run and Debug**, and press F5:
+
+| Option | Stops in | Address |
+| --- | --- | --- |
+| **Lyn: full stack (server + browser)** | Both | `http://127.0.0.1:8090` |
+| **Lyn: server only** | What runs on the server: the body of a component, its markup, server functions, endpoints | `http://127.0.0.1:8090` |
+| **Lyn: browser only** | Event handlers, and locals computed from state | `http://127.0.0.1:8080`, of `lyns serve` |
+
+- The browser options need Chrome. `browser only` starts `lyns serve --reuse`: when your app is served there already, it uses that one.
+- The server options need the [Swift extension](https://marketplace.visualstudio.com/items?itemName=swiftlang.swift-vscode), turned on for this
+  folder. Without the line `"*.lyns": "swift"` above, it leaves `.lyns` files alone. They build the app with `lyns build --debug` and run it on a
+  port of its own, next to `lyns serve`. After a change, start the option again.
+- The body of a component runs on the server, and what depends on state runs again in the browser. A breakpoint there can stop in both.
+- Put the code of a handler on lines of its own, as in `onClick={() => {`, a new line, `count += 1`. The line with `onClick` also holds markup.
+- With Chrome's DevTools open as well, both stop, and you have to continue in both.
+- Pages carry a source map only with hot reloading, never in production. Of your files, it has the text of the event handlers and the functions
+  they call in the component.
+
+A project without `.vscode` gets the files from a new one:
+
+```bash
+lyns new /tmp/new-app --minimal && cp -R /tmp/new-app/.vscode .
+```
+
+In a terminal, `lyns build --debug` and then `lldb .lyn-cache/app/.build/debug/App -- --port 8090` work too:
+`breakpoint set -f index.lyns -l 12`.
 
 ## Neovim
 

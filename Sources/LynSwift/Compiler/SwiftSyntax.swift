@@ -467,7 +467,7 @@ struct SwiftParser {
     }
     private func last(isClose: Bool) -> Bool { i > 0 && toks[i - 1].kind == .punct && ")]}".contains(toks[i - 1].text) }
 
-    private static let pureMethods: Set<String> = [
+    static let pureMethods: Set<String> = [
         "count", "isEmpty", "map", "filter", "compactMap", "flatMap", "reduce", "contains", "first", "last", "joined", "sorted",
         "reversed", "enumerated", "prefix", "suffix", "dropFirst", "dropLast", "uppercased", "lowercased", "hasPrefix", "hasSuffix",
         "description", "keys", "values", "indices", "firstIndex", "allSatisfy", "min", "max", "split", "components",

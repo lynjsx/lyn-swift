@@ -32,7 +32,8 @@ public final class HttpServer: @unchecked Sendable {
         self.handler = handler
     }
 
-    public func start(blocking: Bool = true) throws {
+    /// ready: called when the port is this server's.
+    public func start(blocking: Bool = true, ready: () -> Void = {}) throws {
         let fd = socket(AF_INET, Sockets.stream, 0)
         guard fd >= 0 else {
             throw LynFrameworkError("Failed to create listening socket (errno \(errno))")
@@ -59,8 +60,9 @@ public final class HttpServer: @unchecked Sendable {
             }
         }
         guard bindRes == 0 else {
+            let code = errno
             _ = close(fd)
-            throw LynFrameworkError("Failed to bind \(bindHost):\(requestedPort) (errno \(errno))")
+            throw code == EADDRINUSE ? Self.taken(bindHost, requestedPort) : LynFrameworkError("Failed to bind \(bindHost):\(requestedPort) (errno \(code))")
         }
 
         // Read actual bound port (supports port 0 ephemeral binding in tests!)
@@ -80,6 +82,7 @@ public final class HttpServer: @unchecked Sendable {
 
         listenFdBox.current = fd
         running.current = true
+        ready()
 
         let acceptLoop: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
@@ -111,6 +114,10 @@ public final class HttpServer: @unchecked Sendable {
         } else {
             DispatchQueue.global(qos: .userInitiated).async(execute: acceptLoop)
         }
+    }
+
+    static func taken(_ host: String, _ port: UInt16) -> LynFrameworkError {
+        LynFrameworkError("\(host):\(port) is already in use by another server: stop it, or choose another port with --port")
     }
 
     public func stop() {

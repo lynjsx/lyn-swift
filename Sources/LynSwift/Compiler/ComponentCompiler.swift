@@ -175,6 +175,8 @@ final class ComponentCompiler {
     var captureKeys: [String: Capture] = [:]
     var usedKeys: Set<String> = []
     var states: [StateVar] = []
+    /// `state()` variables the body gives their value: plain variables in all but the declaration
+    var computedStates: Set<String> = []
     var calls: [CallBindingSpec] = []
     var callExprs: [(url: Ex, env: Locals, site: Site, options: [(String, Ex)])] = []
     var edits = Edits()
@@ -196,6 +198,8 @@ final class ComponentCompiler {
     var textJs: [(Int, String)] = []
     var attrJs: [(el: Int, name: String, js: String)] = []
     var blockJs: [(Int, String)] = []
+    /// The parts of the source files that the browser's code was made of, by file
+    var shownSources: [String: SourceMap.Shown] = [:]
     var pageJs: [(kind: String, js: String)] = []
     var usesPath = false
     var called: Set<String> = []
@@ -347,6 +351,7 @@ final class ComponentCompiler {
             edits.wraps.append((stmts[0].r, "return ", "", nil))
         }
 
+        try findComputed(stmts)
         var env = Locals()
         for p in fn.params {
             let isChildren = p.name == "children"
@@ -488,7 +493,7 @@ final class ComponentCompiler {
 
     // MARK: Declarations and assignments
 
-    private static func hook(_ e: Ex) -> (String, [Arg], Ex)? {
+    static func hook(_ e: Ex) -> (String, [Arg], Ex)? {
         guard case .call(let f, let args) = e.bare.k else { return nil }
         switch f.k {
         case .id(let n) where ["state", "context", "live", "call"].contains(n): return (n, args, f)
@@ -500,6 +505,13 @@ final class ComponentCompiler {
     }
 
     private func local(_ s: Stmt, _ names: [String], _ type: String?, _ value: Ex?, _ isVar: Bool, _ f: inout Flow) throws {
+        var value = value
+        if f.top, let first = firstValue(names, value), case (_, _, let callee)? = Self.hook(value!) {
+            if fn.params.contains(where: { $0.name == names[0] }) { throw error("State variable '\(names[0])' collides with component parameter", s.r.lowerBound) }
+            if f.env[names[0]] != nil { throw error("Duplicate state variable '\(names[0])'", s.r.lowerBound) }
+            edits.replaced.append((callee.r, ""))
+            value = first
+        }
         if let value, let (kind, args, callee) = Self.hook(value) {
             try hook(s, kind, names, type.map(Type.parse), args, callee, value, &f)
             return
@@ -1398,9 +1410,11 @@ final class ComponentCompiler {
         return try go(t)
     }
 
-    func define(_ code: String) -> String {
+    /// at: the place in the source that the code computes, for the source map.
+    func define(_ code: String, at: Int? = nil) -> String {
         let n = "$\(definitions.count)"
-        definitions.append((n, "(s,p)=>\(code.hasPrefix("{") ? "(\(code))" : code)"))
+        let value = code.hasPrefix("{") ? "(\(code))" : code
+        definitions.append((n, "(s,p)=>\(at.map { mark($0) + value + SourceMap.line } ?? value)"))
         return n
     }
 

@@ -15,7 +15,14 @@ final class CompileErrorTests: XCTestCase {
         ("if n > 0 { return <p onClick={() => n = 0}>x</p> }\nlet label = load()\n\(shown)", 2, "load() runs on the server"),
         ("if n > 0 { return <p>x</p> }\nvar k = state(1)\nlet label = k\n\(shown)", 2, "state() comes after a return that depends on state"),
         ("if true { var k = state(1) }\nlet label = 1\n\(shown)", 1, "top level of component"),
-        ("n = 4\nlet label = 1\n\(shown)", 1, "'n' is state: change it in an event handler"),
+        ("n = 4\nlet label = 1\n\(shown)", 1, "state variable 'n' is computed in the component body and also changed in an event handler. Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it"),
+        ("let label = 1\nif label > 0 {\n  n += 1\n}\n\(shown)", 3, "state variable 'n' is computed"),
+        ("let label = 1\n[1].forEach { n += $0 }\n\(shown)", 2, "state variable 'n' is computed"),
+        ("let label = 1\nfunc add() { n += 1 }\nadd()\n\(shown)", 3, "state variable 'n' is computed"),
+        ("var label = state(1)\nlabel = n\nfunc set() { label = 2 }\nreturn (<main><button onClick={set}>{n}</button><p>{label}</p></main>)", 2, "state variable 'label' is computed"),
+        ("var label = context(\"label\", 1)\nif n > 1 { label = 2 }\n\(shown)", 2, "'label' is state: change it in an event handler, not while the component renders"),
+        ("var label = live(load())\n[1].forEach { _ in label = \"\" }\n\(shown)", 2, "'label' is state: change it in an event handler"),
+        ("let (label, status) = call(\"/api/x\")\nstatus = \"\"\n\(shown)", 2, "'status' is state: change it in an event handler"),
         ("var label = \"a\"\nreturn (<button onClick={() => label = \"b\"}>{n}{label}</button>)", 2, "'label' isn't state"),
         ("let label = Double(n) * 2 + n\n\(shown)", 1, "`+` can't take a Double and an Int"),
         ("let label = n ? \"a\" : \"b\"\n\(shown)", 1, "A condition is a Bool, and this is an Int"),
@@ -55,6 +62,28 @@ final class CompileErrorTests: XCTestCase {
             XCTAssertEqual(errors.first?.line, 8 + c.line, "\(c.body)\n\(errors)")
             XCTAssertTrue(errors.first?.message.contains(c.message) ?? false, "\(c.message)\n\(errors)")
         }
+    }
+
+    /// A `state()` variable that the body computes is a plain variable: the same code for the server and the browser.
+    func testStateTheBodyComputesIsAPlainVariable() throws {
+        func code(_ first: String, _ body: String) throws -> (swift: String, js: String) {
+            let f = try FileCompiler.compile(source: "func T(admin: Bool = false) -> LynNode {\nvar n = state(0)\nvar x = \(first)\n\(body)\n}\n", filePath: "a.lyns")
+            return (f.swiftCode, f.jsCode)
+        }
+        let shown = "return (<main><button onClick={() => n += 1}>{n}</button><p>{x}</p></main>)"
+        for body in [
+            "if n > 2 { x = \"many\" } else { x = \"few\" }\n\(shown)", "x = \"always\"\n\(shown)", "let y = n * 2\nif y > 2 { x = \"\\(y)\" }\n\(shown)",
+            "if admin { x = \"admin\" }\n\(shown)", "for _ in 0..<3 { x += \"a\" }\n\(shown)", "if n > 1 { x += \"b\" }\nif n > 2 { return nil }\n\(shown)"
+        ] {
+            let state = try code("state(\"a\")", body)
+            let plain = try code("(\"a\")", body)
+            XCTAssertEqual(state.swift, plain.swift, body)
+            XCTAssertEqual(state.js, plain.js, body)
+        }
+        let fixed = try code("state(\"a\")", "x = \"always\"\nreturn (<p>{x}</p>)")
+        XCTAssertEqual(fixed.js, "", "nothing it reads is state: the server computes it once")
+        let kept = try code("state(\"a\")", "func set(x: String) { n = x.count }\nreturn (<p onClick={() => set(x: \"b\")}>{n}{x}</p>)")
+        XCTAssertTrue(kept.swift.contains("__lyn.state(\"x\""), "a parameter of that name isn't the variable")
     }
 
     private func check(_ files: [String: String]) throws -> [CompileError] {

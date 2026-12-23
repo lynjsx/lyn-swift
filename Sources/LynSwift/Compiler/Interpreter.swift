@@ -42,8 +42,9 @@ struct Interpreter {
     private mutating func run(_ stmts: [Stmt], _ root: Bool) throws -> LynNode? {
         for s in stmts {
             switch s.k {
-            case .local(let names, _, let value?, _) where names.count == 1:
+            case .local(let names, _, let written?, _) where names.count == 1:
                 let n = names[0]
+                let value = c.firstValue(names, written) ?? written
                 if let st = c.states.first(where: { $0.name == n }) {
                     switch st.kind {
                     case .state: values[n] = ctx.state(n, "", try self.value(st.initial!))

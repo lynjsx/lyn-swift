@@ -9,12 +9,14 @@
 | `lyns new <dir>` | Makes an app. `--minimal` leaves out the database migration, `--api` makes one endpoint and no pages. `--saas` makes the same as without an option |
 | `lyns serve [dir]` | Builds the app, runs it, and does both again when a file changes: [Hot Reloading](hot-reloading.md) |
 | `lyns build [dir]` | Makes one optimized program, `dist/app`: [Building and Deploying](building-and-deploying.md). `--out=release` for another folder |
+| `lyns build [dir] --debug` | Builds the app for a [debugger](editors.md#debug-in-vs-code): `.lyn-cache/app/.build/debug/App` |
 | `lyns check [dir]` | Looks for mistakes: see [below](#check) |
 | `lyns list [dir]` | The pages and endpoints with their guards, and the functions that browser code calls. `--json` for tools |
 | `lyns compile <file.lyns>` | Prints the Swift that a file becomes. `--out-swift=file`, `--out-js=file` write it, and the JavaScript, to files |
 | `lyns clear [dir]` | Deletes `.lyn-cache/`. The next build compiles the framework again |
 
-`lyns new` changes nothing if the folder has an app already: `hello has .env, lyn.json already: nothing was changed. …`
+`lyns new` changes nothing if the folder has an app already: `hello has .env, lyn.json already: nothing was changed. …`. It also writes the files to
+[debug in VS Code](editors.md#debug-in-vs-code), and leaves those that are there.
 
 ### serve
 
@@ -24,10 +26,12 @@
 | `--host 0.0.0.0` | `127.0.0.1` | Where to listen. Studio answers this machine only, whatever the host |
 | `--admin` | Off | The [admin console](admin.md) |
 | `--no-hot` | | Build once, watch nothing |
+| `--reuse` | | When this project's `lyns serve` has the port already, says so and ends with 0. Another server there is still an error |
 | `--split` | Off | Start each [service](microservices.md) as a program of its own too. `--replicas 2`: each twice |
 | `--service analytics` | | Run as this [service](microservices.md) |
 
-Options take their value after a space or `=`. If the port is taken: `Failed to bind 127.0.0.1:8080 (errno 48)`.
+Options take their value after a space or `=`. If the port is taken, it is an error before anything is built:
+`127.0.0.1:8080 is already in use by another server: stop it, or choose another port with --port`.
 
 ### check
 
