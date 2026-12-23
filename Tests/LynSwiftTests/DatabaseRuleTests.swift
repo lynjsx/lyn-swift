@@ -14,10 +14,10 @@ final class DatabaseRuleTests: ServerTestCase {
     /// What is written to the terminal meanwhile.
     private func log(_ body: () throws -> Void) throws -> String {
         let path = try folder() + "/log", old = dup(2), to = open(path, O_CREAT | O_WRONLY | O_APPEND, 0o600)
-        fflush(stderr); dup2(to, 2)
+        fflush(nil); dup2(to, 2)
         defer { close(old); close(to) }
-        do { try body() } catch { fflush(stderr); dup2(old, 2); throw error }
-        fflush(stderr); dup2(old, 2)
+        do { try body() } catch { fflush(nil); dup2(old, 2); throw error }
+        fflush(nil); dup2(old, 2)
         return try String(contentsOfFile: path, encoding: .utf8)
     }
 
