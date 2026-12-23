@@ -33,7 +33,7 @@ public final class HttpServer: @unchecked Sendable {
     }
 
     public func start(blocking: Bool = true) throws {
-        let fd = socket(AF_INET, Sockets.stream, 0)
+        let fd = Sockets.make(AF_INET, Sockets.stream, 0)
         guard fd >= 0 else {
             throw LynFrameworkError("Failed to create listening socket (errno \(errno))")
         }
@@ -91,7 +91,7 @@ public final class HttpServer: @unchecked Sendable {
                 var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
                 let clientFd = withUnsafeMutablePointer(to: &clientAddr) { ptr in
                     ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        accept(fd, sockPtr, &clientLen)
+                        Sockets.accept(fd, sockPtr, &clientLen)
                     }
                 }
                 if clientFd < 0 {

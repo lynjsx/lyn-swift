@@ -342,9 +342,28 @@ public final class DbConnection: @unchecked Sendable {
         Db.isValidIdentSegment(s)
     }
 
-    public func tables() -> [String] {
-        let rows = (try? query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")) ?? []
-        return rows.compactMap { $0["name"]?.stringValue }
+    /// The names of the tables; none when the database can't be read (`tableNames()` throws then).
+    public func tables() -> [String] { (try? tableNames()) ?? [] }
+
+    func tableNames() throws -> [String] {
+        try query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name").compactMap { $0["name"]?.stringValue }
+    }
+
+    func hasTable(_ name: String) throws -> Bool { try !query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [.string(name)]).isEmpty }
+
+    /// Whether somebody began a transaction with BEGIN, not with `transaction(_:)`.
+    var isInOwnTransaction: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return handle.map { txDepth == 0 && sqlite3_get_autocommit($0) == 0 } ?? false
+    }
+
+    /// Rolls back what somebody began with BEGIN and left open: what comes next must not be part of it. False when there is
+    /// nothing.
+    @discardableResult
+    func rollBackWhatIsOpen() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard isInOwnTransaction else { return false }
+        return (try? executeRaw("ROLLBACK")) != nil
     }
 
     public func columns(of table: String) throws -> [[String: LynValue]] {
@@ -359,6 +378,14 @@ public enum Db {
     private struct Store {
         var connections: [String: DbConnection] = [:]
         var lazyFactories: [String: @Sendable () throws -> DbConnection] = [:]
+        /// In the order the app registered them
+        var names: [String] = []
+        /// What kind of database each is, from its address
+        var drivers: [String: String] = [:]
+        mutating func note(_ name: String, _ dsn: String) {
+            if !names.contains(name) { names.append(name) }
+            drivers[name] = dsn.firstMatch(of: /^([A-Za-z][A-Za-z0-9+]+):/).map { $0.1.lowercased() } ?? "sqlite"
+        }
     }
 
     private static let store = Locked(Store())
@@ -369,8 +396,7 @@ public enum Db {
     public static func reset() {
         store.withLock { st in
             for c in st.connections.values { c.close() }
-            st.connections.removeAll()
-            st.lazyFactories.removeAll()
+            st = Store()
         }
         queryListener.clear()
     }
@@ -381,6 +407,7 @@ public enum Db {
         store.withLock { st in
             st.connections[name]?.close()
             st.connections[name] = conn
+            st.note(name, dsn)
         }
         return conn
     }
@@ -388,6 +415,7 @@ public enum Db {
     public static func register(name: String = "default", dsn: String, wal: Bool = true) {
         store.withLock { st in
             st.lazyFactories[name] = { try DbConnection(name: name, path: sqlitePath(dsn), wal: wal) }
+            st.note(name, dsn)
         }
     }
 
@@ -397,6 +425,18 @@ public enum Db {
         if let kind = dsn.firstMatch(of: /^([A-Za-z][A-Za-z0-9+]+):/) { throw LynFrameworkError("Lyn Swift works with SQLite, and this database is \(kind.1): use sqlite:database/app.sqlite") }
         return dsn
     }
+
+    /// The names of the connections: the default one first, then as the app registered them. Nothing is opened for it.
+    static func connectionNames() -> [String] {
+        let all = store.withLock { $0.names }
+        return all.filter { $0 == "default" } + all.filter { $0 != "default" }
+    }
+
+    /// The kind of database of a connection, from the settings.
+    static func driver(of name: String) -> String? { store.withLock { $0.drivers[name] } }
+
+    /// The connections that are open now.
+    static func opened() -> [DbConnection] { store.withLock { Array($0.connections.values) } }
 
     public static func isConnected(_ name: String = "default") -> Bool {
         store.withLock { $0.connections[name] != nil || $0.lazyFactories[name] != nil }
@@ -1047,9 +1087,9 @@ public enum Migrator {
     }
 
     public static func status(directory: String, connection name: String = "default") throws -> [MigrationStatus] {
-        try ensureTable(connection: name)
         let files = listMigrationFiles(in: directory)
-        let rows = try Db.query("SELECT migration, batch, ran_at FROM _lyn_migrations ORDER BY id", connection: name)
+        // (a look makes no table: without one, none has run)
+        let rows = try Db.connection(name).hasTable("_lyn_migrations") ? Db.query("SELECT migration, batch, ran_at FROM _lyn_migrations ORDER BY id", connection: name) : []
         var ranMap: [String: Int] = [:]
         var at: [String: String] = [:]
         for r in rows {

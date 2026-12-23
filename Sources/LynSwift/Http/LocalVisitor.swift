@@ -52,13 +52,11 @@ public enum LocalVisitor {
             var hops: [Substring] = [], names: [Substring] = [], broken = false
             if key == "forwarded" {
                 for pair in value.split(whereSeparator: { $0 == "," || $0 == ";" }) where !trim(pair).isEmpty {
+                    // name=value and nothing else: what is more could be what a visitor sent to hide what the proxy added
                     let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-                    switch (parts.count, trim(parts[0]).lowercased()) {
-                    case (2, "for"): hops.append(parts[1])
-                    case (2, "host"): names.append(parts[1])
-                    case (2, _): break
-                    default: broken = true
-                    }
+                    let part = trim(parts[0]).lowercased(), said = parts.count == 2 ? trim(parts[1]) : ""
+                    guard !part.isEmpty, !part.contains(where: { $0.isWhitespace || $0 == "\"" }), let plain = unquoted(said), !trim(plain).isEmpty, said.hasPrefix("\"") || !said.contains(where: \.isWhitespace) else { broken = true; continue }
+                    if part == "for" { hops.append(parts[1]) } else if part == "host" { names.append(parts[1]) }
                 }
             } else if addressHeaders.contains(where: key.hasSuffix) {
                 hops = value.split(separator: ",")

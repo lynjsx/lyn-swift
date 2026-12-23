@@ -18,11 +18,11 @@ extension AdminPanel {
         }
         func require(roles ids: [Int]) throws {
             if full { return }
-            let roles = Permissions.allRoles().filter { ids.contains($0.id) }
+            let roles = try Permissions.roles().filter { ids.contains($0.id) }
             try require(roles.flatMap(\.permissions))
         }
         func require(group id: Int) throws {
-            if let group = full ? nil : Permissions.allGroups().first(where: { $0.id == id }) { try require(roles: group.roleIds) }
+            if let group = full ? nil : try Permissions.groups().first(where: { $0.id == id }) { try require(roles: group.roleIds) }
         }
     }
 
@@ -40,14 +40,14 @@ extension AdminPanel {
 
     func rbac(_ access: RbacAccess) throws -> LynValue {
         if let project { _ = Permissions.discoverInProject(project) }
-        let roles = Permissions.allRoles(), groups = Permissions.allGroups()
+        let roles = try Permissions.roles(), groups = try Permissions.groups()
         return [
             "ok": true, "dbAvailable": .bool(Db.isConnected()),
-            "permissions": .array(Permissions.allPermissionObjects().map { p in
+            "permissions": .array(try Permissions.permissionObjects().map { p in
                 .object([("key", .string(p.key)), ("label", .string(p.label)), ("category", .string(p.category)), ("description", .string(p.description)), ("isCustom", .bool(p.isCustom)), ("sources", .array(p.sources.map(\.json)))])
             }),
             "roles": .array(roles.map { Self.json($0, groups) }), "groups": .array(groups.map { Self.json($0, roles) }),
-            "users": .array(Auth.impersonatableAccounts(limit: 200).map { u in
+            "users": .array(try Auth.accounts(limit: 200).map { u in
                 let id = u["id"]?.coercedString ?? ""
                 func text(_ key: String) -> String? { u[key].flatMap { $0.isNull ? nil : $0.coercedString } }
                 return ["id": .string(id), "name": .string(text("name") ?? text("email") ?? "#\(id)"), "email": .string(text("email") ?? ""), "role": .string(text("role") ?? "")]
@@ -78,10 +78,13 @@ extension AdminPanel {
     /// Runs `save` for a POST and `delete` for a DELETE, whose id can be in the query too.
     private func change(_ request: Request, save: (JsonBody) throws -> (String, LynValue), delete: (JsonBody) throws -> Bool) throws -> Response {
         switch request.method {
-        case "POST": return Response.json(.object([("ok", true), try save(JsonBody(request, required: true))]))
+        // (what the caller may give away, and what there is to change, is looked at in the transaction of the change)
+        case "POST":
+            let body = try JsonBody(request, required: true)
+            return Response.json(.object([("ok", true), try Permissions.atOnce { try save(body) }]))
         case "DELETE":
             let body = try JsonBody(request)
-            return Response.json(["ok": true, "deleted": .bool(try delete(body.isEmpty ? JsonBody(request.query) : body))])
+            return Response.json(["ok": true, "deleted": .bool(try Permissions.atOnce { try delete(body.isEmpty ? JsonBody(request.query) : body) })])
         default: return notAllowed("POST, DELETE")
         }
     }
@@ -119,7 +122,7 @@ extension AdminPanel {
             } else {
                 role = try Permissions.createRole(name: name, slug: slug, description: description, permissions: permissions, isSystem: false, replace: false)
             }
-            return ("role", Self.json(role, Permissions.allGroups()))
+            return ("role", Self.json(role, try Permissions.groups()))
         } delete: { body in
             guard let id = try id(body) else { throw RpcError("Role id is required", status: 400) }
             try access.require(roles: [id])
@@ -134,14 +137,10 @@ extension AdminPanel {
             let members = try body.texts("memberIds").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             try access.require(roles: roles)
             if let id { try access.require(group: id) }
-            // (somebody who was in the group and whose account is gone can stay: the page sends the whole list)
-            let known = Permissions.allGroups().first { $0.id == id }?.memberIds ?? []
-            if let nobody = Auth.hasTable && Auth.isFromTable ? members.first(where: { !known.contains($0) && Auth.row(id: .string($0)) == nil }) : nil {
-                throw RpcError("No user has the id \(nobody.prefix(200))", status: 422)
-            }
+            // (the members aren't looked up: an app's users needn't be in this database)
             let group = try id.map { try Permissions.updateUserGroup(id: $0, name: name, description: description, roleIds: roles, memberIds: members, slug: slug) }
                 ?? Permissions.createUserGroup(name: name, slug: slug, description: description, roleIds: roles, memberIds: members, replace: false)
-            return ("group", Self.json(group, Permissions.allRoles()))
+            return ("group", Self.json(group, try Permissions.roles()))
         } delete: { body in
             guard let id = try id(body) else { throw RpcError("User group id is required", status: 400) }
             try access.require(group: id)
@@ -152,8 +151,9 @@ extension AdminPanel {
     func inspect(_ request: Request) throws -> LynValue {
         let id = (request.query["userId"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if id.isEmpty { throw RpcError("Specify userId", status: 400) }
+        _ = try Auth.accounts(limit: 1) // (a database that can't be read isn't "no such user")
         let account = Auth.account(id: id)
-        let found = Permissions.inspect(account ?? ["id": .string(id)], id, request.query["check"])
+        let found = try Permissions.inspection(account ?? ["id": .string(id)], id, request.query["check"])
         // Without a list of accounts, a user is who some group or role knows
         if account == nil && (Auth.hasTable || (found["groups"]?.arrayValue ?? []).isEmpty && (found["roles"]?.arrayValue ?? []).isEmpty) {
             throw RpcError("No user has the id \(id.prefix(200))", status: 404)

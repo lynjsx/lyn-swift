@@ -10,6 +10,7 @@ class ServerTestCase: XCTestCase {
         Env.reset(); Auth.reset(); Session.reset(); ServerRegistry.reset(); ComponentRegistry.reset(); Permissions.reset(); Db.reset()
         RateLimiter.reset(); Admin.reset(); Attributes.resetMiddlewares(); Mailer.reset(); Queue.reset(); Schedule.reset(); Live.reset()
         Mesh.reset(); Context.resetAll(); Request.resetTrustedProxies(); Outbound.mock(nil)
+        ActivityStore.keepIn(nil); ActivityStore.clock.current = nil; ActivityStore.machine.current = nil; RunNow.app.current = nil; RunNow.seconds.current = 30
         Env.set("LYN_ENV", "development")
     }
     /// Where the tests began: a command works in its project's folder, which is gone afterwards.

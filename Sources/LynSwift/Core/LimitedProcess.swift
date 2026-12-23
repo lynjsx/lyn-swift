@@ -5,6 +5,39 @@ import Darwin
 import Glibc
 #endif
 
+enum Spawn {
+    /// Starts a program that gets no other file of this one than where it prints.
+    /// - program: its whole path
+    /// - group: whether it begins a process group of its own
+    static func start(_ program: String, _ arguments: [String], environment: [String: String], folder: String, out: Int32, err: Int32, group: Bool) throws -> pid_t {
+        #if canImport(Darwin)
+        var actions: posix_spawn_file_actions_t?, attributes: posix_spawnattr_t?
+        #else
+        var actions = posix_spawn_file_actions_t(), attributes = posix_spawnattr_t()
+        #endif
+        posix_spawn_file_actions_init(&actions)
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, out, 1)
+        posix_spawn_file_actions_adddup2(&actions, err, 2)
+        posix_spawn_file_actions_addchdir_np(&actions, folder)
+        var flags = group ? Int16(POSIX_SPAWN_SETPGROUP) : 0
+        #if canImport(Darwin)
+        flags |= Int16(POSIX_SPAWN_CLOEXEC_DEFAULT) // (on Linux each file that this program opens says so itself)
+        #endif
+        posix_spawnattr_setflags(&attributes, flags)
+        if group { posix_spawnattr_setpgroup(&attributes, 0) }
+
+        var pid: pid_t = 0
+        let argv = ([program] + arguments).map { strdup($0) } + [nil], envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { for p in argv + envp { free(p) } }
+        let failed = posix_spawn(&pid, program, &actions, &attributes, argv, envp)
+        guard failed == 0 else { throw LynFrameworkError("Can't start \(program): \(String(cString: strerror(failed)))") }
+        return pid
+    }
+}
+
 /// A program with limits: of its environment, time, output and memory. When it goes over one, it ends with everything it started.
 struct LimitedProcess {
     var environment: [String: String] = [:]
@@ -36,32 +69,10 @@ struct LimitedProcess {
         }
         defer { for p in ends { close(p[0]) } }
 
-        #if canImport(Darwin)
-        var actions: posix_spawn_file_actions_t?, attributes: posix_spawnattr_t?
-        #else
-        var actions = posix_spawn_file_actions_t(), attributes = posix_spawnattr_t()
-        #endif
-        posix_spawn_file_actions_init(&actions)
-        posix_spawnattr_init(&attributes)
-        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
-        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&actions, ends[0][1], 1)
-        posix_spawn_file_actions_adddup2(&actions, ends[1][1], 2)
-        posix_spawn_file_actions_addchdir_np(&actions, folder)
-        // A process group of its own, so that all of it can be ended
-        var flags = Int16(POSIX_SPAWN_SETPGROUP)
-        #if canImport(Darwin)
-        flags |= Int16(POSIX_SPAWN_CLOEXEC_DEFAULT) // (no other file of this program)
-        #endif
-        posix_spawnattr_setflags(&attributes, flags)
-        posix_spawnattr_setpgroup(&attributes, 0)
-
-        var pid: pid_t = 0
-        let argv = ([program] + arguments).map { strdup($0) } + [nil], envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { for p in argv + envp { free(p) } }
-        let failed = posix_spawn(&pid, program, &actions, &attributes, argv, envp)
+        // (a process group of its own, so that all of it can be ended)
+        let begun = Swift.Result<pid_t, any Error> { try Spawn.start(program, arguments, environment: environment, folder: folder, out: ends[0][1], err: ends[1][1], group: true) }
         for p in ends { close(p[1]) }
-        guard failed == 0 else { throw LynFrameworkError("Can't start \(program): \(String(cString: strerror(failed)))") }
+        let pid = try begun.get()
 
         var said = [Data(), Data()], open = [true, true], status: Int32 = 0, over: Stopped?
         let until = Date().addingTimeInterval(seconds)

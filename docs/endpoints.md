@@ -147,7 +147,7 @@ func setTheme() -> Response {
 | `Response.text(…)`, `Response.html(…)` | Text, HTML |
 | `Response(status:, headers:, body:)` | A String or `Data` with your headers |
 | `Response.noContent()` | 204 |
-| `Response.redirect(url, status: 302)` | A redirect. It doesn't check where to: only pass URLs of your own |
+| `Response.redirect(url, status: 302)` | A redirect to an address of this site, such as `/account`. Another site's address is refused, as `Page.redirect` does: the answer is a 500 and the log says why. `external: true` allows other sites; never pass that with an address from the visitor |
 | `.withHeader(name, value)`, `.withCookie(cookie)` | A copy with one more |
 
 A `Cookie` is `HttpOnly` and `SameSite=Lax` unless you say otherwise. Set `secure: true` in production. Line breaks in header values are removed.

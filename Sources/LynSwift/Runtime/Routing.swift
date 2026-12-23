@@ -500,7 +500,7 @@ public final class RouteTable: @unchecked Sendable {
                 return res
             }
         } catch let redirect as PageRedirectSignal {
-            return Response.redirect(redirect.url, status: redirect.status)
+            return Response.redirect(redirect.url, status: redirect.status, external: redirect.external, host: request.host)
         } catch is PageNotFoundSignal {
             if defaultStatus != 404, let nf = lock.withLock({ notFoundComponent }), nf != componentName {
                 let rootLayouts = lock.withLock { rootLayoutComponent }.map { [$0] } ?? []

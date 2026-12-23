@@ -236,7 +236,7 @@ public enum Env {
     /// Returns all loaded `.env` + relevant `LYN_`/`APP_` vars with sensitive keys redacted for Lyn Studio.
     public static func masked() -> [(key: String, value: String, redacted: Bool)] {
         var combined: [String: String] = [:]
-        for (k, v) in ProcessInfo.processInfo.environment where k.hasPrefix("LYN_") || k.hasPrefix("APP_") || k.hasPrefix("DB_") || k.hasPrefix("MAIL_") || k.hasPrefix("S3_") {
+        for (k, v) in ProcessInfo.processInfo.environment where isOurs(k) {
             combined[k] = v
         }
         state.withLock { st in
@@ -280,6 +280,18 @@ public enum Env {
         let known = state.withLock { st in st.loaded[key] != nil || (st.overrides[key] ?? nil) != nil }
         return known ? get(key) : nil
     }
+
+    /// The settings whose values are secret, for `Mask`: all of .env's, and of the program's own environment those that
+    /// `masked()` lists too.
+    static func secrets() -> [(key: String, value: String)] {
+        let started = ProcessInfo.processInfo.environment
+        return state.withLock { st in
+            var all = started.filter { k, _ in isOurs(k) || st.loaded[k] != nil }.map { ($0.key, $0.value) } + st.loaded.map { ($0.key, $0.value) }
+            for (k, v) in st.overrides { if let v { all.append((k, v)) } }
+            return all.filter { isSecretKey($0.0) }
+        }
+    }
+    private static func isOurs(_ key: String) -> Bool { ["LYN_", "APP_", "DB_", "MAIL_", "S3_"].contains(where: key.hasPrefix) }
 
     /// Whether Studio hides the value of this key.
     public static func isSecretKey(_ key: String) -> Bool {

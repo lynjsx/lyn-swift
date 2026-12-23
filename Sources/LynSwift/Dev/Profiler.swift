@@ -78,15 +78,16 @@ public final class Profiler: @unchecked Sendable {
         }
         let now = Date()
         var tables: [String: [String]] = [:]
-        func columns(_ table: String) -> [String] {
-            if let known = tables[table] { return known }
-            let found = (try? Db.connection().describe(table).map(\.name)) ?? []
-            tables[table] = found
+        func columns(_ table: String, of connection: String) -> [String] {
+            let key = connection + "\0" + table
+            if let known = tables[key] { return known }
+            let found = (try? Db.connection(connection).describe(table).map(\.name)) ?? []
+            tables[key] = found
             return found
         }
         let kept: [LynValue] = queries.prefix(Self.maxQueriesPerRequest).map { q in
             [
-                "connection": .string(q.connection), "sql": .string(redactor.forget(q.sql)), "bindings": .array(redactor.bindings(q.sql, q.bindings, columns: columns)),
+                "connection": .string(q.connection), "sql": .string(redactor.sql(q.sql)), "bindings": .array(redactor.bindings(q.sql, q.bindings) { columns($0, of: q.connection) }),
                 "durationMs": .double(Self.rounded(q.durationMs)), "rows": .int(Int64(q.rowCount)), "time": .double(q.time)
             ]
         }

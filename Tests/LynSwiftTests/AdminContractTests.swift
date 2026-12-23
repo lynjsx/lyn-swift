@@ -200,10 +200,10 @@ final class AdminContractTests: ServerTestCase {
         try admin(f, "dev-login", ["id": 1])
         for (action, body, method, status) in [
             ("rbac/permissions", "{}", "POST", 422), ("rbac/permissions", #"{"key": "  "}"#, "POST", 422), ("rbac/permissions", #"{"key": "two words"}"#, "POST", 422), ("rbac/permissions", "{}", "DELETE", 400),
-            ("rbac/roles", "{}", "POST", 422), ("rbac/roles", #"{"name": ""}"#, "POST", 422), ("rbac/roles", #"{"id": 999, "name": "Ghost"}"#, "POST", 404), ("rbac/roles", "{}", "DELETE", 400), ("rbac/roles", "", "DELETE", 400),
-            ("rbac/groups", #"{"name": " "}"#, "POST", 422), ("rbac/groups", #"{"id": 999, "name": "Ghost"}"#, "POST", 404), ("rbac/groups", #"{"id": null}"#, "DELETE", 400),
-            // Roles and people that don't exist
-            ("rbac/groups", #"{"name": "A", "roleIds": [999]}"#, "POST", 422), ("rbac/groups", #"{"name": "A", "memberIds": ["99"]}"#, "POST", 422), ("rbac/groups", #"{"name": "A", "memberIds": ["2", "x"]}"#, "POST", 422)
+            ("rbac/roles", "{}", "POST", 422), ("rbac/roles", #"{"name": ""}"#, "POST", 422), ("rbac/roles", #"{"id": 999, "name": "Ghost"}"#, "POST", 422), ("rbac/roles", "{}", "DELETE", 400), ("rbac/roles", "", "DELETE", 400),
+            ("rbac/groups", #"{"name": " "}"#, "POST", 422), ("rbac/groups", #"{"id": 999, "name": "Ghost"}"#, "POST", 422), ("rbac/groups", #"{"id": null}"#, "DELETE", 400),
+            // Roles that don't exist
+            ("rbac/groups", #"{"name": "A", "roleIds": [999]}"#, "POST", 422)
         ] {
             let answer = try refused(t, action, body, method: method)
             XCTAssertTrue(answer.hasPrefix("\(status) ") && !answer.hasSuffix(" -"), "\(action) \(body): \(answer)")
@@ -211,6 +211,10 @@ final class AdminContractTests: ServerTestCase {
         for (id, status) in [("", 400), ("%20", 400), ("99", 404), ("1x", 404), ("%00", 404), ("%F0%9F%8D%B5", 404)] { XCTAssertTrue(try refused(t, "rbac/inspect?userId=\(id)").hasPrefix("\(status) "), id) }
         let state = try admin(f, "rbac")
         XCTAssertEqual(state["roles"], []); XCTAssertEqual(state["groups"], [])
+        XCTAssertEqual(try refused(t, "rbac/roles", #"{"id": 999, "name": "Ghost"}"#), "422 Role #999 not found.")
+        XCTAssertEqual(try refused(t, "rbac/groups", #"{"id": 999, "name": "Ghost"}"#), "422 User group #999 not found.")
+        // Members are kept as they are given: an account may be made later, or be one that only the app knows
+        XCTAssertEqual(try admin(f, "rbac/groups", ["name": "A", "memberIds": ["99", "x"]])["group"]?["memberIds"], ["99", "x"])
     }
 
     func testNamesStayAsTypedAndSlugsApart() throws {

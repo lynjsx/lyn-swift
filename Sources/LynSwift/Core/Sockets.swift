@@ -27,6 +27,28 @@ enum Sockets {
     static let close = Glibc.close
     #endif
 
+    /// A socket that programs which this one starts don't get: a scheduled task that goes on must not hold the server's port.
+    static func make(_ family: Int32, _ type: Int32, _ proto: Int32) -> Int32 {
+        #if canImport(Darwin)
+        let fd = socket(family, type, proto)
+        if fd >= 0 { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        return fd
+        #else
+        return socket(family, type | Int32(SOCK_CLOEXEC.rawValue), proto)
+        #endif
+    }
+
+    /// `accept`, with such a socket.
+    static func accept(_ fd: Int32, _ address: UnsafeMutablePointer<sockaddr>, _ length: UnsafeMutablePointer<socklen_t>) -> Int32 {
+        #if canImport(Darwin)
+        let client = Darwin.accept(fd, address, length)
+        if client >= 0 { _ = fcntl(client, F_SETFD, FD_CLOEXEC) }
+        return client
+        #else
+        return accept4(fd, address, length, Int32(SOCK_CLOEXEC.rawValue))
+        #endif
+    }
+
     /// The first of the host's addresses that answers.
     static func connect(_ host: String, _ port: UInt16, timeoutSeconds: Int) throws -> Int32 {
         var hints = addrinfo()
@@ -38,7 +60,7 @@ enum Sockets {
         var next = found
         while let a = next?.pointee {
             next = a.ai_next
-            let fd = socket(a.ai_family, a.ai_socktype, a.ai_protocol)
+            let fd = make(a.ai_family, a.ai_socktype, a.ai_protocol)
             guard fd >= 0 else { continue }
             var tv = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
             noSigpipe(fd)

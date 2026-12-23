@@ -32,7 +32,7 @@ final class StudioRuleTests: ServerTestCase {
             ("INSERT INTO users VALUES (NULL, lower(?), ?)", ["email", "password"]), ("INSERT INTO users (id, email, password) VALUES (coalesce(?, 1, 2), 'a,b', ?)", ["id", "password"]),
             ("INSERT INTO users (email, password) VALUES (?, ?), ('x', ?)", ["email", "password", "password"]), ("INSERT OR REPLACE INTO \"users\" (\"email\", \"password\") VALUES (?, ?)", ["email", "password"]), ("REPLACE INTO main.users VALUES (1, 'a', ?)", ["password"]),
             ("INSERT INTO users AS u (email, password) VALUES (?, ?) ON CONFLICT (email) DO UPDATE SET password = ? WHERE id = ?", ["email", "password", "password", "id"]), ("INSERT INTO users (email, password) VALUES (?, ?) RETURNING id", ["email", "password"]),
-            ("INSERT INTO unknown VALUES (?, ?)", [nil, nil]), ("INSERT INTO users (email) SELECT email FROM old WHERE password = ?", ["password"]), ("INSERT INTO users VALUES (1, ?, ?, ?)", ["email", "password", nil]),
+            ("INSERT INTO unknown VALUES (?, ?)", ["?", "?"]), ("INSERT INTO users (email) SELECT email FROM old WHERE password = ?", ["password"]), ("INSERT INTO users VALUES (1, ?, ?, ?)", ["email", "password", "?"]),
             ("WITH a AS (SELECT 1) INSERT INTO users (id, password) VALUES (1, ?)", ["password"]),
             // Numbered and named ones
             ("INSERT INTO users (password, email) VALUES (?2, ?1)", ["email", "password"]), ("UPDATE users SET password = :p WHERE email = :e OR password = :p", ["password", "email"]), ("SELECT * FROM users WHERE password = $1", ["password"]), ("SELECT * FROM users WHERE id = @id", ["id"]),
@@ -42,7 +42,38 @@ final class StudioRuleTests: ServerTestCase {
             ("UPDATE users SET password = ?, email = ? WHERE id = ?", ["password", "email", "id"]), ("UPDATE users SET password = lower(?), email = 1 WHERE ?", ["password", nil]), ("SELECT ?", [nil]), ("SELECT * FROM users ORDER BY id LIMIT ? OFFSET ?", [nil, nil]),
             ("SELECT '?' , ? FROM users -- ?", [nil]), ("SELECT 'open ?", []), ("", [])
         ]
-        for (sql, expected) in cases { XCTAssertEqual(SqlGuard.bindingColumns(sql, columns: columns), expected, sql) }
+        for (sql, expected) in cases { XCTAssertEqual(SqlPlaceholders.columns(sql, count: expected.count, tableColumns: columns).map { $0.joined(separator: "+") }, expected.map { $0 ?? "" }, sql) }
+    }
+
+    /// lyn-php's statements (tests/ProfilerTest.php), those that SQLite knows too: which columns each value belongs to. ("?": not told)
+    func testTheColumnsOfEachValueAsLynPhpReadsThem() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/sql-values.json")
+        let cases = try XCTUnwrap(LynValue.parseJSON(Data(contentsOf: file)).arrayValue)
+        XCTAssertGreaterThan(cases.count, 50)
+        for c in cases {
+            let sql = try XCTUnwrap(c[0]?.stringValue), expected = try XCTUnwrap(c[1]?.stringValue)
+            let count = expected.isEmpty && !sql.contains("?") ? 0 : expected.components(separatedBy: " ").count
+            XCTAssertEqual(SqlPlaceholders.columns(sql, count: count).map { $0.joined(separator: "+") }.joined(separator: " "), expected, sql)
+        }
+    }
+
+    func testAStatementThatIsLongOrBroken() {
+        func columns(_ sql: String, _ count: Int = 1) -> [String] { SqlPlaceholders.columns(sql, count: count).map { $0.joined(separator: "+") } }
+        XCTAssertEqual(columns("SELECT 1 WHERE a = ?", 3), ["a", "?", "?"], "values without a placeholder")
+        for sql in ["UPDATE t SET a = 'it, secret = ?", "SELECT \"a FROM t WHERE a = ?", "SELECT 1 /* WHERE a = ?", "UPDATE t SET a = '" + String(repeating: "x", count: 200_000) + "', secret = ?"] { XCTAssertEqual(columns(sql), ["?"], String(sql.prefix(40))) }
+        // By number, by name, and numbers that nothing uses
+        XCTAssertEqual(columns("INSERT INTO t (a, secret) VALUES (?2, ?1)", 2), ["secret", "a"])
+        XCTAssertEqual(columns("INSERT INTO t (a, secret) VALUES (@a, $b)", 2), ["a", "secret"])
+        XCTAssertEqual(columns("SELECT * FROM t WHERE a = ?3", 3), ["?", "?", "a"])
+        XCTAssertEqual(columns("SELECT * FROM t WHERE (SELECT * FROM t LIMIT 1) = ?"), ["?"])
+        // Brackets that nobody closes, and many values: a request waits for them
+        let start = Date()
+        for (begin, part, times) in [("(", "(", 190_000), ("VALUES (", "(", 190_000), ("CASE ", "CASE ", 38_000), ("", "? ", 90_000), ("", "$a ", 60_000), ("", "a=?1 OR ", 20_000), ("INSERT INTO t (a, b) SELECT 1, 2 ", "UNION SELECT ?, ? ", 10_000), (String(repeating: "a = (", count: 490), "?,", 90_000)] {
+            _ = columns(begin + String(repeating: part, count: times) + " ?", 100)
+        }
+        XCTAssertEqual(columns(String(repeating: "(", count: 600) + " ?"), ["?"])
+        XCTAssertEqual(columns("INSERT INTO t (a, secret) VALUES " + Array(repeating: "(?, ?)", count: 5000).joined(separator: ", "), 10_000).suffix(2), ["a", "secret"])
+        XCTAssertLessThan(Date().timeIntervalSince(start), 30, "(in a build without optimizing)")
     }
 
     // MARK: What the profiler keeps
@@ -211,10 +242,25 @@ final class StudioRuleTests: ServerTestCase {
 
     /// Browsers leave out tabs and line breaks, and read `\` as `/`.
     func testARedirectStaysOnTheSite() throws {
-        for (to, location) in [
-            ("/\t/evil.example", "/evil.example"), ("/\n/evil.example", "/evil.example"), ("/\r\n/evil.example", "/evil.example"), ("/\0/evil.example", "/evil.example"), ("/\\evil.example", "/evil.example"), ("\\\\evil.example", "/evil.example"),
-            ("//evil.example", "/evil.example"), (" //evil.example", "/evil.example"), ("\t//evil.example", "/evil.example"), ("/\u{7F}/evil.example", "/evil.example"), ("/a?b=c//d", "/a?b=c//d"), ("https://other.example/x", "https://other.example/x"), ("next", "next"), ("/", "/"), ("/日本", "/日本")
-        ] { XCTAssertEqual(Response.redirect(to).header("Location"), location, to.debugDescription) }
+        // Another site's address, whatever browsers make one of: a logged error, never an address that is changed or followed
+        for to in ["/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example", "/\0/evil.example", "/\\evil.example", "\\\\evil.example", "//evil.example", " //evil.example", " /inside", "\u{A0}/inside", "\t//evil.example", "/\u{7F}/evil.example",
+                   "https://other.example/x", "https:evil.example", "javascript:alert(1)", "/next\r\nSet-Cookie: a=1"] {
+            let r = Response.redirect(to)
+            XCTAssertEqual(r.status, 500, to.debugDescription); XCTAssertNil(r.header("Location"), to.debugDescription)
+            XCTAssertEqual(String(decoding: r.body, as: UTF8.self), "Internal Server Error", "the visitor isn't told why")
+        }
+        for to in ["/a?b=c//d", "next", "/", "/日本", "?page=2", "/a?next=https://other.example"] { XCTAssertEqual(Response.redirect(to).header("Location"), to); XCTAssertEqual(Response.redirect(to, status: 303).status, 303) }
+        XCTAssertEqual(Response.redirect("https://other.example/x", external: true).header("Location"), "https://other.example/x")
+        for to in ["https://other.example/\r\nSet-Cookie: a=1", "/\t/evil.example"] { XCTAssertEqual(Response.redirect(to, external: true).status, 500, "a control character is never part of an address") }
+        // The address of this site, written out: in a request, whose host is known
+        let app = LynApp(routes: RouteTable()), asked = AppTester(app)
+        app.routes.addEndpoint(EndpointRoute(pattern: "/go", name: "go") { r, _ in Response.redirect(r.query["to"] ?? "") })
+        XCTAssertEqual(asked.get("/go?to=https://localhost/there", headers: ["Host": "localhost"]).header("Location"), "https://localhost/there")
+        XCTAssertEqual(asked.get("/go?to=https://localhost.evil.example/there", headers: ["Host": "localhost"]).status, 500)
+        XCTAssertEqual(asked.get("/go?to=https://localhost@evil.example/there", headers: ["Host": "localhost"]).status, 500)
+        // Page.redirect has the same rules, and says so to who calls it
+        XCTAssertThrowsError(try Page.redirect(" /inside")) { XCTAssertTrue($0.localizedDescription.contains("white space"), $0.localizedDescription) }
+        XCTAssertThrowsError(try Page.redirect(" https://other.example", external: true)) { XCTAssertTrue($0 is PageRedirectSignal) }
         for path in ["/\t/evil.example/", "/\n/evil.example/", "/\r/evil.example/", "/\0/evil.example/", "/\\evil.example/", "//evil.example/", "/\u{7F}/evil.example/"] {
             let p = RouteTable.canonicalPath(path)
             XCTAssertTrue(p.hasPrefix("/") && !p.hasPrefix("//"), p)

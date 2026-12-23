@@ -181,17 +181,22 @@ final class StudioContractTests: ServerTestCase {
     override func setUp() { super.setUp(); Cache.reset(); RemoteRegistry.reset() }
     override func tearDown() { Cache.reset(); RemoteRegistry.reset(); super.tearDown() }
 
-    private static let reads = ["overview", "routes", "graph", "services", "middlewares", "impersonation", "db/tables", "db/rows", "migrations", "queue", "cache", "profiler", "ui/catalog", "diagnostics"]
-    private static let calls = ["ui/remote", "ui/remote/preview"]
+    private static let reads = ["overview", "routes", "graph", "services", "middlewares", "impersonation", "db/tables", "db/rows", "migrations", "queue", "cache", "profiler", "ui/catalog", "diagnostics", "schedules", "db/connections"]
+    private static let calls = ["ui/remote", "ui/remote/preview", "live", "mail", "mail/message"]
     private static let changes = [
         "impersonation/start", "impersonation/stop", "env/reveal", "db/query", "migrations/run", "migrations/rollback", "queue/work", "queue/retry", "queue/forget",
-        "cache/forget", "cache/flush", "profiler/clear", "ui/remote/install", "ui/add", "ui/crud", "ui/export", "ui/install"
+        "cache/forget", "cache/flush", "profiler/clear", "ui/remote/install", "ui/add", "ui/crud", "ui/export", "ui/install",
+        "live/send", "schedules/run", "mail/clear"
     ]
+    /// The contract's, that belong to features which this port hasn't
+    private static let notHere = ["traces", "traces/trace", "traces/clear", "workflows", "workflows/run"]
+    /// What StudioActivityTests asks
+    static let activity = ["live", "live/send", "schedules", "schedules/run", "mail", "mail/message", "mail/clear", "db/connections"]
 
     func testEveryActionAnswersInTheShapeOfTheContract() throws {
         FullApp.gitHub()
         let f = try FullApp(self), t = f.tester
-        XCTAssertEqual(f.contract.actions("studio"), (Self.reads + Self.calls + Self.changes).sorted(), "every action is here")
+        XCTAssertEqual(f.contract.actions("studio"), (Self.reads + Self.calls + Self.changes + Self.notHere).sorted(), "every action is here")
 
         // Before anything is there
         XCTAssertEqual(try f.studio("queue")["initialized"], false)
@@ -346,7 +351,8 @@ final class StudioContractTests: ServerTestCase {
         XCTAssertEqual(overview["framework"]?["lang"], "swift"); XCTAssertEqual(overview["framework"]?["fileExt"], ".lyns")
         XCTAssertEqual(overview["framework"]?["version"], .string(CliApplication.version))
         XCTAssertNil(overview["phpVersion"])
-        XCTAssertEqual(overview["features"]?.arrayValue?.count, 24)
+        XCTAssertEqual(overview["features"]?.arrayValue?.count, 29)
+        for f in ["workflows", "traces"] { XCTAssertFalse(overview["features"]?.arrayValue?.contains { $0.stringValue?.contains(f) ?? true } ?? true, "there are none in this port") }
         let token = overview["env"]?.arrayValue?.first { $0["key"] == "CONTRACT_TOKEN" }
         XCTAssertEqual(token?["masked"], true); XCTAssertFalse(overview.toJSONString().contains(FullApp.secret))
         XCTAssertEqual(try f.studio("env/reveal", ["key": "CONTRACT_TOKEN"])["value"], .string(FullApp.secret))
@@ -354,7 +360,8 @@ final class StudioContractTests: ServerTestCase {
         XCTAssertEqual(try f.studio("profiler")["entries"], [])
 
         // Everything in the contract was in some answer
-        XCTAssertEqual(f.contract.unseen("studio"), [])
+        let elsewhere = Set(Self.activity + Self.notHere)
+        XCTAssertEqual(f.contract.unseen("studio").filter { !elsewhere.contains(String($0.dropFirst("studio ".count).prefix { $0 != "." })) }, [])
     }
 
     /// The page asks for these texts by name; a missing one would show as "undefined".
@@ -375,7 +382,7 @@ final class StudioContractTests: ServerTestCase {
         XCTAssertEqual(try f.studio("impersonation")["accounts"], [])
         for action in ["db/tables", "migrations", "queue"] { XCTAssertEqual(try f.studio(action)["connected"], false) }
         XCTAssertEqual(try f.studio("cache")["error"], .null)
-        XCTAssertEqual(try f.studio("diagnostics"), ["files": 0, "problems": []])
+        XCTAssertEqual(try f.studio("diagnostics"), ["files": 0, "checked": [], "problems": []])
         XCTAssertEqual(try f.studio("ui/catalog")["files"], [])
         for action in ["middlewares", "profiler"] { try f.studio(action) }
         XCTAssertEqual(try f.studio("impersonation/stop", [:])["isImpersonating"], false)
@@ -399,6 +406,7 @@ final class StudioContractTests: ServerTestCase {
         for action in Self.reads {
             XCTAssertEqual(f.tester.get("/_lyn/studio/api/\(action)").status, action == "db/rows" ? 404 : 200, action)
         }
+        for action in Self.notHere { for r in [f.ask(action), f.ask(action, "{}")] { XCTAssertEqual(r.status, 404, action); XCTAssertTrue(r.body.contains("Unknown studio endpoint"), action) } }
         for action in Self.calls {
             XCTAssertEqual(try f.refused(action, nil, [Studio.headerName: ""]), "403 Missing X-Lyn-Studio header", action)
             XCTAssertEqual(try f.refused(action, nil, ["Sec-Fetch-Site": "same-site"]), "403 Cross-site requests to Lyn Studio are not allowed", action)
@@ -456,9 +464,10 @@ final class StudioContractTests: ServerTestCase {
     // MARK: Bodies
 
     private static let fields: [String: [String]] = [
-        "impersonation/start": ["id", "email"], "env/reveal": ["key"], "db/query": ["sql", "allowWrite"], "queue/work": ["queue", "maxJobs"], "queue/retry": ["id", "all"], "queue/forget": ["id", "all"],
+        "impersonation/start": ["id", "email"], "env/reveal": ["key"], "db/query": ["sql", "allowWrite", "connection"], "queue/work": ["queue", "maxJobs"], "queue/retry": ["id", "all"], "queue/forget": ["id", "all"],
         "cache/forget": ["key"], "ui/remote/install": ["file", "repo", "branch", "commit", "force"], "ui/add": ["name", "force"], "ui/crud": ["model", "fields", "virtual", "auth", "force"],
-        "ui/export": ["file", "name", "version", "author", "description"], "ui/install": ["bundle", "force"]
+        "ui/export": ["file", "name", "version", "author", "description"], "ui/install": ["bundle", "force"],
+        "live/send": ["channel", "payload"], "schedules/run": ["id"], "migrations/run": ["connection"], "migrations/rollback": ["connection"]
     ]
 
     func testABodyThatIsNoObjectIsRefused() throws {
@@ -480,7 +489,7 @@ final class StudioContractTests: ServerTestCase {
             for field in fields {
                 for value in ["[]", "[\"x\"]", "{}", "{\"a\": 1}"] {
                     // (what comes before it has to be there)
-                    let first = ["db/query": "\"sql\": \"SELECT 1\", ", "ui/add": "\"name\": \"DataTable\", ", "ui/crud": "\"model\": \"notes\", ", "ui/export": "\"file\": \"ui/components/shop.lyns\", ", "ui/install": "\"bundle\": \"{}\", ", "ui/remote/install": "\"file\": \"a.lyns\", "][action] ?? ""
+                    let first = ["db/query": "\"sql\": \"SELECT 1\", ", "ui/add": "\"name\": \"DataTable\", ", "ui/crud": "\"model\": \"notes\", ", "ui/export": "\"file\": \"ui/components/shop.lyns\", ", "ui/install": "\"bundle\": \"{}\", ", "ui/remote/install": "\"file\": \"a.lyns\", ", "live/send": "\"channel\": \"a\", "][action] ?? ""
                     let body = first.contains("\"\(field)\"") ? "{\"\(field)\": \(value)}" : "{\(first)\"\(field)\": \(value)}"
                     let answer = try f.refused(action, body)
                     XCTAssertTrue(answer.hasPrefix("422 \"\(field)\" must be"), "\(action) \(field) \(value): \(answer)")
@@ -493,15 +502,15 @@ final class StudioContractTests: ServerTestCase {
     func testAFlagIsOnForTrueOnly() throws {
         let f = try FullApp(self)
         try f.studio("migrations/run", [:])
-        for value in ["1", "0", "\"1\"", "\"true\"", "\"yes\"", "2", "1.5", "[true]"] {
+        for value in ["\"1\"", "\"true\"", "\"yes\"", "\"\"", "2", "-1", "1.5", "[true]"] {
             XCTAssertEqual(try f.refused("queue/retry", "{\"all\": \(value)}"), "422 \"all\" must be true or false", value)
             XCTAssertEqual(try f.refused("db/query", "{\"sql\": \"DELETE FROM users\", \"allowWrite\": \(value)}"), "422 \"allowWrite\" must be true or false", value)
         }
-        for value in ["false", "null"] {
+        for value in ["false", "null", "0"] {
             XCTAssertEqual(try f.refused("queue/retry", "{\"all\": \(value)}"), "400 Specify a failed job id or all=true")
             XCTAssertTrue(try f.refused("db/query", "{\"sql\": \"DELETE FROM users\", \"allowWrite\": \(value)}").hasPrefix("403 Not run, because"))
         }
-        XCTAssertEqual(try f.studio("db/query", ["sql": "DELETE FROM users", "allowWrite": true])["type"], "statement")
+        for value: LynValue in [true, 1] { XCTAssertEqual(try f.studio("db/query", ["sql": "DELETE FROM users", "allowWrite": value])["type"], "statement") }
     }
 
     func testTheValuesThatAreRefusedSayWhyAndChangeNothing() throws {

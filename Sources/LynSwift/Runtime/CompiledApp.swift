@@ -16,9 +16,12 @@ public enum CompiledApp {
             let root = dir ?? CliApplication.flagValue("--dir", in: args) ?? FileManager.default.currentDirectoryPath
             guard FileManager.default.changeCurrentDirectoryPath(root) else { throw LynFrameworkError("No such folder: \(root)") }
             let project = LynProject(rootDir: root)
-            if !args.contains("--supervised") { project.announce() } // (`lyns serve` did)
+            let studioRun = args.first { $0.hasPrefix(RunNow.flag) }
+            if !args.contains("--supervised") && studioRun == nil { project.announce() } // (`lyns serve` did)
             if let p = project.config.problem { throw p }
             project.isCompiled = true
+            // Mails and runs are kept for Studio while you develop (see ActivityStore)
+            if !ActivityStore.isTestRun { ActivityStore.keepIn(project.cacheDir) }
             project.namedPermissions.current = permissions
             if !permissions.isEmpty { _ = Permissions.discoverInProject(project) }
             if let service = CliApplication.flagValue("--service", in: args) { Env.set("LYN_SERVICE", service) }
@@ -34,9 +37,11 @@ public enum CompiledApp {
             // In the database, so that a restart (each change, under lyns serve) doesn't sign everyone out
             if Env.get("LYN_SERVICE") == nil { Session.useDefault(DatabaseSessions(whenUsed: "default")) }
             // `app queue:work`: the jobs and the tasks that the bootstrap set up
+            if let studioRun, command == "schedule:run" { Terminal.showLinesAtOnce(); return RunNow.child(String(studioRun.dropFirst(RunNow.flag.count)), cacheDir: project.cacheDir) }
             if command.hasPrefix("queue:") || command.hasPrefix("schedule:") { return try AppCommands.run(command, Array(args.dropFirst())) }
 
             let production = Env.isProduction()
+            if let program = Bundle.main.executablePath, !ActivityStore.isTestRun { RunNow.app.current = .init(program: program, root: project.rootDir, service: CliApplication.flagValue("--service", in: args)) }
             if !production {
                 app.buildStatus = CliApplication.flagValue("--status", in: args)
                 if !args.contains("--no-hot") { try app.hot() }

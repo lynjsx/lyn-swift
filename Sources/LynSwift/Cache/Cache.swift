@@ -24,6 +24,12 @@ public protocol CacheListing {
     func entries(limit: Int) throws -> [CacheEntry]
 }
 
+/// A store that can fail to forget: Lyn Studio says so. (`forget` and `flush` hide it from the app.)
+protocol CacheDropping {
+    func drop(_ key: String) throws
+    func dropAll() throws
+}
+
 /// Thread-safe in-memory cache with TTL expiry and tag flushing.
 public final class MemoryCache: CacheStoreProtocol, CacheListing, @unchecked Sendable {
     private struct Entry {
@@ -92,7 +98,7 @@ public final class MemoryCache: CacheStoreProtocol, CacheListing, @unchecked Sen
 }
 
 /// File-backed cache using `0700` dir and `0600` atomic files (H-30).
-public final class FileCache: CacheStoreProtocol, CacheListing, @unchecked Sendable {
+public final class FileCache: CacheStoreProtocol, CacheListing, CacheDropping, @unchecked Sendable {
     public let directory: String
     private let lock = NSRecursiveLock()
 
@@ -128,9 +134,14 @@ public final class FileCache: CacheStoreProtocol, CacheListing, @unchecked Senda
         try? FilePermissions.writePrivateFile(LynValue.object(map).toJSONData(), to: filePath(for: key))
     }
 
-    public func forget(_ key: String) {
+    public func forget(_ key: String) { try? drop(key) }
+
+    func drop(_ key: String) throws {
         lock.lock(); defer { lock.unlock() }
-        try? FileManager.default.removeItem(atPath: filePath(for: key))
+        try remove(filePath(for: key))
+    }
+    private func remove(_ path: String) throws {
+        if unlink(path) != 0 && errno != ENOENT { throw LynFrameworkError("The cache's file wasn't deleted: \(String(cString: strerror(errno)))") }
     }
 
     public func entries(limit: Int) throws -> [CacheEntry] {
@@ -147,12 +158,16 @@ public final class FileCache: CacheStoreProtocol, CacheListing, @unchecked Senda
         return out.sorted { $0.key < $1.key }
     }
 
-    public func flush() {
+    public func flush() { try? dropAll() }
+
+    func dropAll() throws {
         lock.lock(); defer { lock.unlock() }
-        guard let items = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return }
-        for item in items where item.hasPrefix("cache_") && item.hasSuffix(".json") {
-            try? FileManager.default.removeItem(atPath: (directory as NSString).appendingPathComponent(item))
+        guard FileManager.default.fileExists(atPath: directory) else { return }
+        var failed: (any Error)?
+        for item in try FileManager.default.contentsOfDirectory(atPath: directory) where item.hasPrefix("cache_") && item.hasSuffix(".json") {
+            do { try remove((directory as NSString).appendingPathComponent(item)) } catch { failed = error } // (the others go)
         }
+        if let failed { throw failed }
     }
 }
 
@@ -265,7 +280,7 @@ public final class RedisResp2Client: @unchecked Sendable {
 
 /// Keeps values in Redis (or Valkey), for an app on several servers. Every key starts with `prefix`, and `flush()`
 /// deletes only those. When Redis can't be reached there is nothing in the cache: pages get slower, and the log says why.
-public final class RedisCache: CacheStoreProtocol, CacheListing, @unchecked Sendable {
+public final class RedisCache: CacheStoreProtocol, CacheListing, CacheDropping, @unchecked Sendable {
     private let redis: RedisResp2Client
     private let prefix: String
 
@@ -296,6 +311,7 @@ public final class RedisCache: CacheStoreProtocol, CacheListing, @unchecked Send
     }
 
     public func forget(_ key: String) { _ = ask(["DEL", prefix + key]) }
+    func drop(_ key: String) throws { _ = try redis.command(["DEL", prefix + key]) }
 
     private var pattern: String { prefix.map { "*?[]\\".contains($0) ? "\\\($0)" : String($0) }.joined() + "*" }
 
@@ -313,12 +329,14 @@ public final class RedisCache: CacheStoreProtocol, CacheListing, @unchecked Send
         return out.sorted { $0.key < $1.key }
     }
 
-    public func flush() {
+    public func flush() { do { try dropAll() } catch { ErrorLog.report(error, at: "the cache") } }
+
+    func dropAll() throws {
         var cursor = "0"
         repeat {
-            guard let part = ask(["SCAN", cursor, "MATCH", pattern, "COUNT", "500"])?.arrayValue, part.count == 2, let next = part[0].stringValue else { return }
+            guard let part = try redis.command(["SCAN", cursor, "MATCH", pattern, "COUNT", "500"]).arrayValue, part.count == 2, let next = part[0].stringValue else { return }
             let keys = (part[1].arrayValue ?? []).compactMap(\.stringValue).filter { $0.hasPrefix(prefix) }
-            if !keys.isEmpty { _ = ask(["DEL"] + keys) }
+            if !keys.isEmpty { _ = try redis.command(["DEL"] + keys) }
             cursor = next
         } while cursor != "0"
     }

@@ -190,7 +190,7 @@ public enum Attributes {
         if attributes.authRequired {
             guard let user = Auth.user(from: request) else {
                 if isPage && !request.expectsJson {
-                    return Response.redirect(Auth.loginRedirectPath, status: 302)
+                    return Response.redirect(Auth.loginRedirectPath, status: 302, external: true)
                 }
                 return Response.json(["error": .string("Unauthenticated")], status: 401)
             }
@@ -206,7 +206,7 @@ public enum Attributes {
         for perm in attributes.permissions where perm.enforce {
             guard let user = Auth.user(from: request) else {
                 if isPage && !request.expectsJson {
-                    return Response.redirect(Auth.loginRedirectPath, status: 302)
+                    return Response.redirect(Auth.loginRedirectPath, status: 302, external: true)
                 }
                 return Response.json(["error": .string("Unauthenticated")], status: 401)
             }

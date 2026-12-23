@@ -363,7 +363,7 @@ func registerProviders() {
 @Route("GET", "/oauth/{provider}")
 func oauthStart(provider: String) throws -> Response {
     let start = try OAuth.authorize(provider: provider)
-    return Response.redirect(start.url).withCookie(start.stateCookie)
+    return Response.redirect(start.url, external: true).withCookie(start.stateCookie)
 }
 
 @Route("GET", "/oauth/{provider}/callback")

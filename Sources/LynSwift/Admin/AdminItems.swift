@@ -175,7 +175,7 @@ extension AdminPanel {
             ("ability", text(spec.ability ?? item.attributes.authAbility)), ("method", .string(item.method)), ("path", text(item.path)), ("fn", .string(item.fn)), ("placeholders", texts(inPath)),
             ("hasUpload", .bool(params.contains { $0["input"] == "file" })), ("columns", texts(spec.columns)), ("attributes", texts(item.attributes.describe())),
             ("source", .string(project?.relativePath(item.source) ?? item.source)), ("confirm", text(spec.confirm)), ("danger", .bool(spec.danger)),
-            ("autoLoad", .bool(spec.autoLoad ?? ([.table, .stats, .chart, .log, .detail].contains(spec.type) && isReady))),
+            ("autoLoad", .bool([.table, .stats, .chart, .log, .detail].contains(spec.type) && (spec.autoLoad ?? isReady))),
             ("submitLabel", .string(spec.submitLabel.flatMap { $0.isEmpty ? nil : $0 } ?? button)), ("discovery", .string(item.discovery)), ("params", .array(params))
         ])
     }
@@ -235,7 +235,7 @@ extension AdminPanel {
             return Response.json(.object([("ok", .bool(status < 400)), ("status", .int(Int64(status)))] + more + [("durationMs", .double(ms))]), status: status >= 400 ? status : 200)
         }
         func failed(_ message: String, _ status: Int, _ data: [String: LynValue]?) -> Response {
-            var more: [(String, LynValue)] = [("error", .string(message))]
+            var more: [(String, LynValue)] = [("error", .string(Mask.message(message)))]
             if let errors = data?["errors"] { more.append(("errors", errors)) } else if let data { more.append(("data", .object(data))) }
             return answer(status, more)
         }

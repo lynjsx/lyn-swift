@@ -72,24 +72,24 @@ final class PartsTests: ServerTestCase {
             XCTAssertEqual(Permissions.allRoles().map(\.description), ["At the door", ""])
             says(422, "There is a role 'desk' already") { _ = try Permissions.createRole(name: "Desk", slug: nil, description: "", permissions: [], isSystem: false, replace: false) }
             says(422, "Another role is called 'boss'") { try Permissions.updateRole(id: desk.id, name: "Desk", slug: "Boss") }
-            says(404, "There is no role 77") { try Permissions.updateRole(id: 77, name: "x") }
+            says(422, "Role #77 not found.") { try Permissions.updateRole(id: 77, name: "x") }
             XCTAssertEqual(try Permissions.updateRole(id: desk.id, name: "Front desk", permissions: ["tea.sell"]).slug, "desk", "its slug stays")
             try Permissions.setRolePermissions(roleId: desk.id, permissions: ["tea.sell", "tea.count"])
             XCTAssertEqual(Permissions.allRoles().first?.permissions, ["tea.count", "tea.sell"])
             XCTAssertEqual(Permissions.allRoles().map(\.isSystem), [false, true])
 
-            says(422, "There is no role 77") { try Permissions.createUserGroup(name: "Morning", roleIds: [desk.id, 77]) }
+            says(422, "Role #77 not found.") { try Permissions.createUserGroup(name: "Morning", roleIds: [desk.id, 77]) }
             let morning = try Permissions.createUserGroup(name: "Morning", roleIds: [desk.id], memberIds: ["1", "1"])
             XCTAssertEqual(try Permissions.createUserGroup(name: "Morning", description: "Until noon", roleIds: [desk.id], memberIds: ["1"]).id, morning.id)
             let night = try Permissions.createUserGroup(name: "Night")
             says(422, "There is a group 'morning' already") { _ = try Permissions.createUserGroup(name: "Morning", slug: nil, description: "", roleIds: [], memberIds: [], replace: false) }
             says(422, "Another group is called 'night'") { try Permissions.updateUserGroup(id: morning.id, name: "x", slug: "Night") }
-            says(422, "There is no role 77") { try Permissions.updateUserGroup(id: morning.id, name: "x", roleIds: [77]) }
-            says(404, "There is no group 77") { try Permissions.updateUserGroup(id: 77, name: "x") }
-            says(422, "There is no group 77") { try Permissions.assignRoleToGroup(groupId: 77, roleId: desk.id) }
-            says(422, "There is no group 77") { try Permissions.addUserToGroup(groupId: 77, userId: "1") }
-            says(422, "There is no role 77") { try Permissions.assignRoleToGroup(groupId: morning.id, roleId: 77) }
-            says(422, "There is no role 77") { try Permissions.assignRoleToUser(userId: "1", roleId: 77) }
+            says(422, "Role #77 not found.") { try Permissions.updateUserGroup(id: morning.id, name: "x", roleIds: [77]) }
+            says(422, "User group #77 not found.") { try Permissions.updateUserGroup(id: 77, name: "x") }
+            says(422, "User group #77 not found.") { try Permissions.assignRoleToGroup(groupId: 77, roleId: desk.id) }
+            says(422, "User group #77 not found.") { try Permissions.addUserToGroup(groupId: 77, userId: "1") }
+            says(422, "Role #77 not found.") { try Permissions.assignRoleToGroup(groupId: morning.id, roleId: 77) }
+            says(422, "Role #77 not found.") { try Permissions.assignRoleToUser(userId: "1", roleId: 77) }
             XCTAssertEqual(try Permissions.updateUserGroup(id: night.id, name: "Late", memberIds: ["3"]).slug, "night")
             for _ in 0..<2 {
                 try Permissions.assignRoleToGroup(groupId: night.id, roleId: desk.id)

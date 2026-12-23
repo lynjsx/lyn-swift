@@ -11,7 +11,7 @@ What Lyn Swift does by itself, what you must do, and where this version has gaps
 5. Set `LYN_ENV=production` and an `APP_KEY` of at least 32 bytes wherever others can reach the app, test sites included. It prints
    `(production)` when it starts.
 6. Behind a web server, set [`LYN_TRUSTED_PROXIES`](#behind-a-proxy).
-7. Check redirects of endpoints yourself: `Response.redirect` goes to whatever full address it is given, `https://evil.example` too. What starts with `/` stays on the site. So does `Page.redirect`.
+7. Pass `external: true` to `Page.redirect` and `Response.redirect` only with addresses of your own. Without it both refuse other sites, also `//evil.example`, `/\\evil.example` and an address with a space in front.
 8. Check indexes and Optionals from outside before you use them: `xs[i]` out of range [stops the app](limits.md#swift) for everyone.
 
 ## What reaches the browser

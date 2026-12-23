@@ -1,9 +1,4 @@
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 
 /// 5-field Vixie Cron Expression parser & evaluator supporting `*`, `*/n`, `a-b`, `a,b`,
 /// aliases (`@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, `@hourly`, `@every_minute`),
@@ -58,22 +53,33 @@ public struct CronExpression: Sendable, Equatable {
         guard minutes.contains(min) && hours.contains(hr) && months.contains(mon) else {
             return false
         }
-        // Vixie cron semantics: when both DOM & DOW are restricted, match if EITHER matches
-        if !domWildcard && !dowWildcard {
-            return daysOfMonth.contains(dom) || daysOfWeek.contains(dow)
-        }
+        return isDay(dom, dow)
+    }
+
+    /// Vixie cron semantics: when both the day of the month and the weekday are restricted, either one is enough.
+    private func isDay(_ dom: Int, _ dow: Int) -> Bool {
+        if !domWildcard && !dowWildcard { return daysOfMonth.contains(dom) || daysOfWeek.contains(dow) }
         return daysOfMonth.contains(dom) && daysOfWeek.contains(dow)
     }
 
+    /// The next whole minute after `date` that the expression matches, or nil when there is none within four years (29
+    /// February comes only that often).
     public func nextRunDate(after date: Date = Date(), timeZone: TimeZone = TimeZone(identifier: "UTC")!) -> Date? {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
-        // Round up to next whole minute
-        let sec = cal.component(.second, from: date)
-        var probe = date.addingTimeInterval(Double(60 - sec))
-        for _ in 0..<(366 * 24 * 60) {
-            if isDue(at: probe, timeZone: timeZone) { return probe }
-            probe = probe.addingTimeInterval(60)
+        var probe = Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 60).rounded(.down) * 60 + 60)
+        let end = probe.addingTimeInterval(1461 * 86_400)
+        while probe < end {
+            let day = cal.startOfDay(for: probe), tomorrow = cal.date(byAdding: .day, value: 1, to: day) ?? probe.addingTimeInterval(86_400)
+            let c = cal.dateComponents([.day, .month, .weekday], from: probe)
+            if months.contains(c.month ?? 0) && isDay(c.day ?? 0, (c.weekday ?? 1) - 1) {
+                // (each minute of the day is asked for by itself: where the clocks change, an hour comes twice or not at all)
+                while probe < tomorrow {
+                    if isDue(at: probe, timeZone: timeZone) { return probe }
+                    probe = probe.addingTimeInterval(60)
+                }
+            }
+            probe = max(tomorrow, probe.addingTimeInterval(60))
         }
         return nil
     }
@@ -119,36 +125,42 @@ public final class ScheduledTask: @unchecked Sendable {
     public let name: String
     public let description: String
     public private(set) var cron: CronExpression
+    /// When it runs, as it was written: `0 3 * * *`, `@daily`
+    public private(set) var expression: String
     public private(set) var timeZone: TimeZone = TimeZone(identifier: "UTC")!
     public private(set) var withoutOverlappingFlag: Bool = false
     /// What is wrong with its time: then it never runs, and the app doesn't start
     public private(set) var problem: String?
     private var whenGuard: (@Sendable () -> Bool)?
     private let action: @Sendable () throws -> Void
+    /// What this process knows of its runs, for Lyn Studio
+    let known = Locked<(going: Int, last: ActivityStore.LastRun?)>((0, nil))
 
     public init(name: String, expression: String = "* * * * *", description: String = "", action: @escaping @Sendable () throws -> Void) {
         self.name = name
         self.description = description
         self.action = action
+        self.expression = expression
         do { cron = try CronExpression(expression) } catch {
             cron = try! CronExpression("0 0 31 2 *") // (never)
             problem = error.localizedDescription
         }
     }
 
-    @discardableResult public func cron(_ expr: String) throws -> ScheduledTask { self.cron = try CronExpression(expr); problem = nil; return self }
-    @discardableResult public func everyMinute() -> ScheduledTask { self.cron = try! CronExpression("* * * * *"); return self }
-    @discardableResult public func everyFiveMinutes() -> ScheduledTask { self.cron = try! CronExpression("*/5 * * * *"); return self }
-    @discardableResult public func hourly() -> ScheduledTask { self.cron = try! CronExpression("0 * * * *"); return self }
-    @discardableResult public func daily() -> ScheduledTask { self.cron = try! CronExpression("0 0 * * *"); return self }
-    @discardableResult public func dailyAt(_ hour: Int, _ minute: Int = 0) -> ScheduledTask {
-        self.cron = try! CronExpression("\(max(0, min(59, minute))) \(max(0, min(23, hour))) * * *"); return self
-    }
-    @discardableResult public func weeklyOn(_ dow: Int, hour: Int = 0, minute: Int = 0) -> ScheduledTask {
-        do { cron = try CronExpression("\(minute) \(hour) * * \(dow)") } catch { problem = error.localizedDescription }
+    private func at(_ expression: String) -> ScheduledTask {
+        do { cron = try CronExpression(expression) } catch { problem = error.localizedDescription }
+        self.expression = expression
         return self
     }
-    @discardableResult public func weekdays() -> ScheduledTask { self.cron = try! CronExpression("0 9 * * 1-5"); return self }
+
+    @discardableResult public func cron(_ expr: String) throws -> ScheduledTask { cron = try CronExpression(expr); expression = expr; problem = nil; return self }
+    @discardableResult public func everyMinute() -> ScheduledTask { at("* * * * *") }
+    @discardableResult public func everyFiveMinutes() -> ScheduledTask { at("*/5 * * * *") }
+    @discardableResult public func hourly() -> ScheduledTask { at("0 * * * *") }
+    @discardableResult public func daily() -> ScheduledTask { at("0 0 * * *") }
+    @discardableResult public func dailyAt(_ hour: Int, _ minute: Int = 0) -> ScheduledTask { at("\(max(0, min(59, minute))) \(max(0, min(23, hour))) * * *") }
+    @discardableResult public func weeklyOn(_ dow: Int, hour: Int = 0, minute: Int = 0) -> ScheduledTask { at("\(minute) \(hour) * * \(dow)") }
+    @discardableResult public func weekdays() -> ScheduledTask { at("0 9 * * 1-5") }
     @discardableResult public func timezone(_ id: String) -> ScheduledTask {
         if let tz = TimeZone(identifier: id) { self.timeZone = tz } else { problem = "There is no time zone '\(id)': write it as Europe/Berlin" }
         return self
@@ -167,7 +179,7 @@ public final class ScheduledTask: @unchecked Sendable {
     }
 }
 
-/// Scheduled Cron Task Runner with non-blocking `flock` overlap protection.
+/// Runs the scheduled tasks. A task that must not overlap holds a lock (`flock`) that the system gives back with the process.
 public enum Schedule {
     public struct RunResult: Sendable {
         public let name: String
@@ -181,14 +193,6 @@ public enum Schedule {
     }
 
     private static let state = Locked(State())
-
-    /// What to ask of fcntl for a lock (or none) on all of a file.
-    private static func wholeFile(_ type: Int32) -> flock {
-        var all = flock()
-        all.l_type = Int16(type)
-        all.l_whence = Int16(SEEK_SET)
-        return all
-    }
 
     public static func reset() {
         state.withLock { $0.tasks.removeAll() }
@@ -223,47 +227,52 @@ public enum Schedule {
 
     @discardableResult
     public static func runDue(at date: Date = Date(), forceAll: Bool = false) -> [RunResult] {
-        let (tasks, lockDir) = state.withLock { ($0.tasks, $0.lockDir) }
         var results: [RunResult] = []
-        for task in tasks where forceAll || task.problem != nil || task.isDue(at: date) {
-            if let p = task.problem {
-                results.append(RunResult(name: task.name, status: "failed", error: p))
-                continue
-            }
-            if task.withoutOverlappingFlag {
-                try? FilePermissions.ensurePrivateDirectory(lockDir)
-                let lockPath = (lockDir as NSString).appendingPathComponent("\(LynCrypto.sha256Hex(task.name)).lock")
-                let fd = FilePermissions.isOurs(lockDir) ? open(lockPath, O_CREAT | O_RDWR, 0o600) : -1
-                guard fd >= 0 else {
-                    results.append(RunResult(name: task.name, status: "skipped_lock", error: "Could not open lock file"))
-                    continue
-                }
-                var fl = Self.wholeFile(F_WRLCK)
-                if fcntl(fd, F_SETLK, &fl) != 0 {
-                    _ = close(fd)
-                    results.append(RunResult(name: task.name, status: "skipped_lock", error: nil))
-                    continue
-                }
-                defer {
-                    var unl = Self.wholeFile(F_UNLCK)
-                    _ = fcntl(fd, F_SETLK, &unl)
-                    _ = close(fd)
-                }
-                do {
-                    try task.run()
-                    results.append(RunResult(name: task.name, status: "ran", error: nil))
-                } catch {
-                    results.append(RunResult(name: task.name, status: "failed", error: error.localizedDescription))
-                }
-            } else {
-                do {
-                    try task.run()
-                    results.append(RunResult(name: task.name, status: "ran", error: nil))
-                } catch {
-                    results.append(RunResult(name: task.name, status: "failed", error: error.localizedDescription))
-                }
+        // (one after the other: a condition may ask for what the task before it did)
+        for task in list() where forceAll || task.problem != nil || task.isDue(at: date) {
+            if let p = task.problem { results.append(RunResult(name: task.name, status: "failed", error: p)); continue }
+            switch runNow(task) {
+            case .ended(let run, let error): results.append(RunResult(name: task.name, status: run.status, error: error?.localizedDescription))
+            case .isRunning: results.append(RunResult(name: task.name, status: "skipped_lock", error: nil))
+            case .noLock(let why): results.append(RunResult(name: task.name, status: "failed", error: why))
             }
         }
         return results
+    }
+
+    enum Outcome { case ended(ActivityStore.LastRun, (any Error)?), isRunning, noLock(String) }
+
+    /// Runs a task as the scheduler does, whatever its time says, and notes how it went.
+    /// - started: what to do once its lock is taken
+    static func runNow(_ task: ScheduledTask, started: () -> Void = {}) -> Outcome {
+        var lock: FileLock?
+        if task.withoutOverlappingFlag {
+            let dir = state.withLock { $0.lockDir }
+            try? FilePermissions.ensurePrivateDirectory(dir)
+            guard FilePermissions.isOurs(dir) else { return .noLock("Not run: \(dir), where its lock is, belongs to another user") }
+            switch FileLock.take((dir as NSString).appendingPathComponent("\(LynCrypto.sha256Hex(task.name)).lock")) {
+            case .taken(let taken): lock = taken
+            case .busy: return .isRunning
+            // (what can't be known isn't taken for "still running": nobody would look why it never runs again)
+            case .impossible(let why): return .noLock("Not run: its lock can't be made in \(dir) (\(why))")
+            }
+        }
+        defer { lock?.release() }
+        started()
+
+        let keys = ActivityStore.taskKeys(list().map(\.name)), mine = list().firstIndex { $0 === task }.map { keys[$0] }
+        task.known.withLock { $0.going += 1 }
+        let mark = mine.flatMap { ActivityStore.keeping()?.runStarted($0) }
+        let startedAt = ActivityStore.now(), clock = ContinuousClock.now
+        let before = Set(Db.opened().filter(\.isInOwnTransaction).map(ObjectIdentifier.init))
+        var failure: (any Error)?
+        do { try task.run() } catch { failure = error }
+        // What it left open isn't the next task's
+        for db in Db.opened() where !before.contains(ObjectIdentifier(db)) { db.rollBackWhatIsOpen() }
+        let took = clock.duration(to: .now).components
+        let last = ActivityStore.LastRun.ended(startedAt: startedAt, durationMs: Double(took.seconds) * 1000 + Double(took.attoseconds) / 1e15, failed: failure)
+        task.known.withLock { $0.going -= 1; $0.last = last }
+        mark?.ended(last, among: keys)
+        return .ended(last, failure)
     }
 }

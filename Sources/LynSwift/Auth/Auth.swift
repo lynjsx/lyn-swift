@@ -391,9 +391,16 @@ public enum Auth {
         if let loader = state.withLock({ $0.accountsLoader }) {
             return loader(limit).prefix(limit).map(stripPassword)
         }
-        guard Db.isConnected() else { return [] }
-        let rows = (try? Db.table(tableName).limit(limit).get()) ?? []
-        return rows.map(stripPassword)
+        return (try? accounts(limit: limit)) ?? []
+    }
+
+    /// `impersonatableAccounts`, for who has to know that the database can't be read. Accounts without an id are left out:
+    /// nobody could choose them.
+    static func accounts(limit: Int) throws -> [[String: LynValue]] {
+        func some(_ list: [[String: LynValue]]) -> [[String: LynValue]] { list.prefix(limit).map(stripPassword).filter { !($0["id"] ?? .null).isNull } }
+        if let loader = state.withLock({ $0.accountsLoader }) { return some(loader(limit)) }
+        guard Db.isConnected(), try Db.connection().hasTable(tableName) else { return [] }
+        return some(try Db.table(tableName).limit(limit).get())
     }
 
     // MARK: - Signed Tokens (H-03, H-16, H-17)

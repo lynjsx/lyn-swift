@@ -12,10 +12,11 @@ enum PortInfo {
         "routes.pages", "routes.endpoints", "routes.rpc", "routes.services", "routes.playground",
         "graph",
         "auth.impersonation", "auth.matrix", "auth.global", "auth.builtin",
-        "db.tables", "db.sql", "db.migrations", "db.queue",
+        "db.tables", "db.sql", "db.migrations", "db.queue", "db.connections",
+        "activity.live", "activity.schedules", "activity.mail", // (Lyn Swift has no durable workflows and no tracing)
         "ui.catalog", "ui.remote", "ui.crud", "ui.export", "ui.install",
         "profiler",
-        "diagnostics"
+        "diagnostics", "diagnostics.files"
     ]
 
     /// Every feature of the admin console; the page hides the tabs of those a port leaves out.
@@ -55,6 +56,11 @@ enum PortInfo {
         "dbNotConnected": "No database connected. Call <code>try Db.connect(\"sqlite:database/app.sqlite\")</code> in app/bootstrap.swift, or name the file in lyn.json: <code>\"database\": \"database/app.sqlite\"</code>.",
         "queueEmpty": "No active or delayed jobs. Dispatch one with <code>try dispatch(\"send-receipt\", payload: [\"order\": 7])</code>.",
         "queueProgressEmpty": "No tracked progress yet. Call <code>job.progress(40, message: \"Half way\")</code> in a job's handler.",
+        "liveEmpty": "No channels. Pages may follow one after <code>Live.channel(\"orders\") { user, _ in user != nil }</code> in app/bootstrap.swift.",
+        "liveEventsEmpty": "No events yet. The app sends one with <code>Live.publish(channel: \"orders\", payload: [\"id\": 1])</code>.",
+        "schedulesEmpty": "No scheduled tasks. Add one with <code>Schedule.call(\"clean-up\") { try cleanUp() }.dailyAt(3)</code> in app/bootstrap.swift.",
+        "schedulesNote": "Due tasks run while <code>lyns schedule:work</code> runs, or when cron calls <code>lyns schedule:run</code> every minute. The dev server doesn't start them.",
+        "mailEmpty": "No mail yet. Mail sent with <code>try Mailer.send(message)</code> shows here; queued mail does once <code>lyns queue:work</code> has sent it.",
         "crudAuthLabel": "Protect with <code>@Auth</code>",
         "bundlePlaceholder": "{\"schema\":\"lyn-ui/v1\",\"name\":\"MyCard\",\"source\":\"import LynSwift\\n\\nfunc MyCard() -> LynNode { ... }\"}"
     ]

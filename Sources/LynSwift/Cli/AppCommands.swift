@@ -35,15 +35,15 @@ enum AppCommands {
         Terminal.showLinesAtOnce()
         switch command {
         case "queue:work": return try work(args)
-        case "queue:status": print(LynValue.object(Queue.stats()).toJSONString(pretty: true))
-        case "queue:failed": print(LynValue.array(Queue.failed().map { .object($0) }).toJSONString(pretty: true))
+        case "queue:status": print(LynValue.object(try Queue.counts()).toJSONString(pretty: true))
+        case "queue:failed": print(LynValue.array(try Queue.lastFailed(50).map { .object($0) }).toJSONString(pretty: true))
         case "queue:retry":
             let id = CliApplication.positionals(args).first ?? "all"
             guard id == "all" || Int64(id) != nil else { throw LynFrameworkError("queue:retry takes a job's id, or all") }
             print("Retried \(try Queue.retryFailed(id: Int64(id))) failed job(s).")
         case "schedule:list":
             if Schedule.list().isEmpty { print("No scheduled tasks.") }
-            for t in Schedule.list() { print("  \(t.cron.expression)  \(t.name)\(t.withoutOverlappingFlag ? " [no-overlap]" : "")") }
+            for t in Schedule.list() { print("  \(t.expression)  \(t.name)\(t.withoutOverlappingFlag ? " [no-overlap]" : "")") }
         case "schedule:run": return due()
         case "schedule:work":
             if args.contains("--once") { return due() }

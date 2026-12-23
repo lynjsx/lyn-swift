@@ -140,6 +140,7 @@ These rules became stricter. An app that relied on the old ones has to change so
 - Studio, the console without a sign-in, its quick sign-in and hot reloading answer only a browser at this computer, at a name that is
   this computer's. A request that names an address or a proxy in any header is somebody else's.
 - A role that doesn't exist can't be given to a group or a user any more: `Permissions.createUserGroup` and the others throw.
-- `Response.redirect` with a path stays on your site: `//evil.example` and `/<tab>/evil.example` lose what makes them another one's
-  address. For another site, write `https://…`.
+- `Response.redirect` goes to addresses of your own site only. For another one's, `https://…` too, add `external: true`:
+  `Response.redirect(start.url, external: true)`. Without it the answer is a 500, and the log says why.
+- `Page.redirect` refuses an address that begins with a space.
 - `Request.isProxied` is gone. For the address of whoever asks, use `request.clientIp()`.

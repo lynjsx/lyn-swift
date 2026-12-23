@@ -11,7 +11,7 @@ public struct PageRedirectSignal: Error, Sendable {
 
     public init(url: String, status: Int = 302, external: Bool = false) throws {
         if url.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) {
-            throw LynFrameworkError("Page.redirect URL contains forbidden control characters")
+            throw LynFrameworkError("Refused a redirect: its address has control characters in it")
         }
         self.url = url
         self.status = status
@@ -48,6 +48,8 @@ public struct PageRedirectSignal: Error, Sendable {
     /// Enforces H-09 same-origin redirect policy unless `external: true`.
     public func validateSameOrigin(currentHost: String?) throws {
         if external { return }
+        // (browsers leave out white space in front: " //evil.example" is another site's. It isn't trimmed: who sends one may hide more)
+        if let first = url.unicodeScalars.first, first.properties.isWhitespace { throw LynFrameworkError("Refused a redirect: its address begins with white space (pass external: true for another site's)") }
         guard let target = Self.targetHost(of: url) else { return }
         let siteHost = currentHost.flatMap { Request.hostOnly($0) }
         if target.isEmpty || siteHost == nil || target != siteHost {

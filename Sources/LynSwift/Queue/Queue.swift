@@ -358,28 +358,37 @@ public enum Queue {
         return LynCrypto.constantTimeEquals(owner, uid)
     }
 
-    /// How many jobs there are: `pending`, `delayed`, `reserved`, `failed`, and in `queues` those of each queue.
-    public static func stats() -> [String: LynValue] {
-        guard Db.isConnected() else {
-            return ["pending": .int(0), "delayed": .int(0), "reserved": .int(0), "failed": .int(0), "queues": [:]]
+    /// How many jobs there are: `pending`, `delayed`, `reserved`, `failed`, and in `queues` those of each queue. All are 0
+    /// without a database, and when it can't be read.
+    public static func stats() -> [String: LynValue] { (try? counts()) ?? noCounts }
+
+    private static let noCounts: [String: LynValue] = ["pending": 0, "delayed": 0, "reserved": 0, "failed": 0, "queues": [:]]
+
+    /// `stats()`, for who has to know that the database can't be read. It makes no tables.
+    static func counts() throws -> [String: LynValue] {
+        guard Db.isConnected() else { return noCounts }
+        let db = try Db.connection()
+        var out = noCounts
+        if try db.hasTable("_lyn_jobs") {
+            let now = LynValue.int(Int64(Date().timeIntervalSince1970))
+            let row = try db.query("""
+                SELECT COUNT(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN 1 END) AS pending,
+                    COUNT(CASE WHEN reserved_at IS NULL AND available_at > ? THEN 1 END) AS delayed, COUNT(reserved_at) AS reserved FROM _lyn_jobs
+                """, [now, now]).first ?? [:]
+            for key in ["pending", "delayed", "reserved"] { out[key] = row[key] ?? 0 }
+            out["queues"] = .object(OrderedMap(try db.query("SELECT queue, COUNT(*) AS c FROM _lyn_jobs GROUP BY queue ORDER BY queue").map { ($0["queue"]?.coercedString ?? "", $0["c"] ?? 0) }))
         }
-        try? ensureTables()
-        let now = Int64(Date().timeIntervalSince1970)
-        let pending = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NULL AND available_at <= ?", bindings: [.int(now)]).first?["c"]?.int64Value) ?? 0
-        let delayed = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NULL AND available_at > ?", bindings: [.int(now)]).first?["c"]?.int64Value) ?? 0
-        let reserved = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NOT NULL").first?["c"]?.int64Value) ?? 0
-        let failedCount = (try? Db.table("_lyn_failed_jobs").count()) ?? 0
-        let queues = (try? Db.select("SELECT queue, COUNT(*) AS c FROM _lyn_jobs GROUP BY queue ORDER BY queue")) ?? []
-        return [
-            "pending": .int(pending), "delayed": .int(delayed), "reserved": .int(reserved), "failed": .int(Int64(failedCount)),
-            "queues": .object(OrderedMap(queues.map { ($0["queue"]?.coercedString ?? "", $0["c"] ?? 0) }))
-        ]
+        if try db.hasTable("_lyn_failed_jobs") { out["failed"] = try db.query("SELECT COUNT(*) AS c FROM _lyn_failed_jobs").first?["c"] ?? 0 }
+        return out
     }
 
-    public static func failed(limit: Int = 50) -> [[String: LynValue]] {
-        guard Db.isConnected() else { return [] }
-        try? ensureTables()
-        return (try? Db.table("_lyn_failed_jobs").orderBy("id", "DESC").limit(limit).get()) ?? []
+    /// The jobs that were given up, the newest first.
+    public static func failed(limit: Int = 50) -> [[String: LynValue]] { (try? lastFailed(limit)) ?? [] }
+
+    /// `failed()`, for who has to know that the database can't be read. It makes no tables.
+    static func lastFailed(_ limit: Int) throws -> [[String: LynValue]] {
+        guard Db.isConnected(), try Db.connection().hasTable("_lyn_failed_jobs") else { return [] }
+        return try Db.query("SELECT * FROM _lyn_failed_jobs ORDER BY id DESC LIMIT ?", [.int(Int64(max(0, limit)))])
     }
 
     /// Puts a failed job, or all of them, back into its queue. Returns how many.
@@ -394,7 +403,8 @@ public enum Queue {
 
     /// Puts one failed job back and returns its new id; nil when there is none (any more).
     static func retry(_ id: Int64) throws -> Int64? {
-        try Db.transaction {
+        guard try Db.connection().hasTable("_lyn_failed_jobs") else { return nil }
+        return try Db.transaction {
             guard let row = try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).first(), let name = row["name"]?.stringValue, let queue = row["queue"]?.stringValue,
                   // (two at once: the one that takes it away puts it back)
                   try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).delete() > 0 else { return nil }
@@ -416,13 +426,13 @@ public enum Queue {
     /// Returns how many there were.
     @discardableResult
     public static func forgetFailed(id: Int64) throws -> Int {
-        try ensureTables()
+        guard try Db.connection().hasTable("_lyn_failed_jobs") else { return 0 }
         return try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).delete()
     }
 
     @discardableResult
     public static func forgetAllFailed() throws -> Int {
-        try ensureTables()
+        guard try Db.connection().hasTable("_lyn_failed_jobs") else { return 0 }
         return try Db.table("_lyn_failed_jobs").delete()
     }
 }

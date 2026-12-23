@@ -147,7 +147,7 @@ public final class AdminPanel: @unchecked Sendable {
     }
 
     func error(_ message: String, _ status: Int, headers: [(String, String)] = []) -> Response {
-        Response.json(["ok": false, "error": .string(message)], status: status, headers: headers)
+        Response.json(["ok": false, "error": .string(Mask.message(message))], status: status, headers: headers)
     }
     func notAllowed(_ methods: String) -> Response { error("Method Not Allowed", 405, headers: [("Allow", methods)]) }
 
@@ -197,7 +197,7 @@ public final class AdminPanel: @unchecked Sendable {
     private func accessError(_ request: Request, _ session: [String: LynValue]?, _ user: [String: LynValue]?, isApi: Bool) -> Response? {
         func signInFirst() -> Response {
             if isApi || request.expectsJson { return error("Unauthenticated", 401) }
-            return config.builtInLogin ? Response.html(signInPage(request)) : Response.redirect(Auth.loginRedirectPath, status: 302)
+            return config.builtInLogin ? Response.html(signInPage(request)) : Response.redirect(Auth.loginRedirectPath, status: 302, external: true)
         }
         if let guardFn = config.guardFn { return guardFn(request) ? nil : forbidden("Your request was rejected by the configured admin guard.", isApi: isApi) }
         if let ability {

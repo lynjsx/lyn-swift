@@ -146,12 +146,23 @@ public enum FilePermissions {
             try ensurePrivateDirectory(dir)
         }
         let tmp = "\(path).\(LynCrypto.randomHex(8)).tmp"
-        FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp)
-        if rename(tmp, path) != 0 {
-            try? FileManager.default.removeItem(atPath: tmp)
+        // (nobody else can read it, from its first byte on)
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        var isWhole = fd >= 0
+        if fd >= 0 {
+            isWhole = data.withUnsafeBytes { bytes in
+                var at = 0
+                while at < bytes.count {
+                    let n = Foundation.write(fd, bytes.baseAddress! + at, bytes.count - at)
+                    if n > 0 { at += n } else if errno != EINTR { return false }
+                }
+                return true
+            }
+            close(fd)
+        }
+        if !isWhole || rename(tmp, path) != 0 {
+            unlink(tmp)
             throw LynFrameworkError("Failed to atomically write file at \(path)")
         }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
     }
 }

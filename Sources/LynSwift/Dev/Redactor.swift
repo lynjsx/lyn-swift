@@ -3,12 +3,16 @@ import Foundation
 /// Takes the secrets out of what the profiler keeps of one request. A value under a sensitive name is masked, and then wherever
 /// else the request has it: the URL, a header, an SQL binding, an error's text.
 struct Redactor {
-    static let mask = "••••••••"
+    static let mask = Mask.text
+    /// A statement is kept up to this length
+    private static let longestSql = 100_000
     private static let words = ["password", "passwd", "pwd", "passphrase", "secret", "token", "apikey", "privatekey", "credential", "authorization", "creditcard", "cardnumber", "cvv"]
     private static let headers: Set<String> = ["cookie", "set-cookie", "authorization", "x-csrf-token", "x-api-key", "proxy-authorization"]
 
     /// The values masked so far
     private(set) var secrets: Set<String> = []
+    /// The settings that are secret
+    private let known = Mask.known()
 
     /// Whether a value of this name is a secret: apiKey, api_key and api-key are one name.
     static func isSensitive(_ name: String) -> Bool {
@@ -79,7 +83,8 @@ struct Redactor {
         return .object(map)
     }
 
-    /// A text without the values masked elsewhere. (Not ones so short that they are in every text.)
+    /// A text without the values masked elsewhere, the addresses' passwords and the secret settings. (Not values so short
+    /// that they are in every text.)
     func forget(_ text: String) -> String {
         var text = text
         for secret in secrets.filter({ $0.utf8.count >= 4 }).sorted(by: { $0.count > $1.count }) {
@@ -89,7 +94,7 @@ struct Redactor {
                 text = text.replacingOccurrences(of: form, with: Self.mask)
             }
         }
-        return text
+        return Mask.secrets(text, known: known)
     }
     private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
@@ -114,14 +119,22 @@ struct Redactor {
         Self.headers.contains(name.lowercased()) || Self.isSensitive(name) ? Self.mask : text(value)
     }
 
-    /// A query's bindings: those of a sensitive column, those masked elsewhere, and password hashes.
+    /// A statement as it is kept: the texts in it that are secret are gone, and what is too long is cut.
+    func sql(_ sql: String) -> String { Mask.cut(forget(sql), Self.longestSql, "… (cut at 100,000 characters)") }
+
+    /// A query's values: hidden when a column they are stored in or compared with is a sensitive one, or may be; when they
+    /// are masked elsewhere; and password hashes.
     func bindings(_ sql: String, _ values: [LynValue], columns: (String) -> [String]) -> [LynValue] {
         if values.isEmpty { return [] }
-        let names = SqlGuard.bindingColumns(sql, columns: columns)
-        return values.enumerated().map { i, value in
-            if i < names.count, let name = names[i], Self.isSensitive(name), !value.isNull { return .string(Self.mask) }
-            guard let s = value.stringValue else { return secrets.contains(value.coercedString) && value != .bool(true) && value != .bool(false) ? .string(Self.mask) : value.pageSafe }
-            return secrets.contains(s) ? .string(Self.mask) : .string(Self.cut(text(s), 1024, "…"))
+        let names = SqlPlaceholders.columns(sql, count: values.count, tableColumns: columns)
+        return zip(values, names).map { value, names in
+            if value.isNull { return .null }
+            if names.contains(where: Self.isSensitive) { return .string(Self.mask) }
+            guard let s = value.stringValue else {
+                if case .bool = value { return value }
+                return secrets.contains(value.coercedString) ? .string(Self.mask) : value.pageSafe
+            }
+            return secrets.contains(s) || names.contains(SqlPlaceholders.unknown) ? .string(Self.mask) : .string(Self.cut(text(s), 1024, "…"))
         }
     }
 

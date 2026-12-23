@@ -205,13 +205,21 @@ public struct Response: Sendable {
         Response(status: 204)
     }
 
-    /// A location that starts with `/` stays on this site: browsers leave out tabs and line breaks and read `\` as `/`, so
-    /// `/<tab>/evil.example` and `/\evil.example` would be another one's address. For another site, write it out: https://…
-    public static func redirect(_ location: String, status: Int = 302) -> Response {
-        var to = String(String.UnicodeScalarView(location.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })).trimmingCharacters(in: .whitespaces)
-        if let first = to.first, "/\\".contains(first) { to = "/" + to.drop { "/\\".contains($0) } }
+    /// Sends the visitor to another address of this site. An address of another site (also `//evil.example`, `/\evil.example`
+    /// and one with a space in front, which browsers leave out) is an error, as in `Page.redirect`: the answer is a 500, and
+    /// the log says why. `external: true` allows other sites: never with an address that a visitor sent. A control character
+    /// is an error in every case.
+    public static func redirect(_ location: String, status: Int = 302, external: Bool = false) -> Response {
+        redirect(location, status: status, external: external, host: RequestScope.request?.host)
+    }
+
+    static func redirect(_ location: String, status: Int, external: Bool, host: String?) -> Response {
+        do { try PageRedirectSignal(url: location, status: status, external: external).validateSameOrigin(currentHost: host) } catch {
+            ErrorLog.report(error, at: "Response.redirect")
+            return Response.text("Internal Server Error", status: 500, headers: [("Cache-Control", "no-store")])
+        }
         var res = Response(status: status)
-        res.setHeader("Location", to)
+        res.setHeader("Location", location)
         return res
     }
 

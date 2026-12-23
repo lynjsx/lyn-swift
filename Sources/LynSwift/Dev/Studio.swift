@@ -85,6 +85,7 @@ public final class Studio: @unchecked Sendable {
 
     private func answer(_ request: Request) -> Response {
         if let refused = refuseRequest(request) ?? refuseVisitor(request) { return refused }
+        store?.renew() // (Studio is in use: mails and runs are kept for the next day)
         let sub = String(request.path.dropFirst(Self.prefix.count))
         if sub.isEmpty || sub == "/" { return Response.html(SharedPages.studio()) }
         guard sub.hasPrefix("/api/") else { return Response.text("Not Found", status: 404) }
@@ -98,17 +99,21 @@ public final class Studio: @unchecked Sendable {
             }
             switch action {
             // These get code from GitHub, and the demo runs it: an <img> or <script> on any page can send a GET to 127.0.0.1
+            // These hold what the app sent to people
+            case "live": return try refuseCall(request) ?? Response.json(live())
+            case "mail": return try refuseCall(request) ?? Response.json(mail())
+            case "mail/message": return try refuseCall(request) ?? Response.json(mailMessage(request))
             case "ui/remote": return try refuseCall(request) ?? Response.json(remote(request))
             case "ui/remote/preview": return try refuseCall(request) ?? Response.json(remotePreview(request))
             case "ui/remote/demo": return remoteDemo(request)
             default: return refusal("Unknown studio endpoint", 404)
             }
         } catch let e as RpcError {
-            return refusal(e.message, e.status) // what is wrong with the request
+            return refusal(Mask.message(e.message), e.status) // what is wrong with the request
         } catch let e as CompileError {
-            return refusal("\(e.file.isEmpty ? "" : "\(shown(e.file)):\(e.line): ")\(e.message)", 500)
+            return refusal(Mask.message("\(e.file.isEmpty ? "" : "\(shown(e.file)):\(e.line): ")\(e.message)"), 500)
         } catch {
-            return refusal(error.localizedDescription, 500)
+            return refusal(Mask.message(error), 500)
         }
     }
 
@@ -119,8 +124,9 @@ public final class Studio: @unchecked Sendable {
         [
             "overview": { _ in try self.overview() }, "routes": { _ in self.routeList() }, "graph": { _ in try self.theProject().graph() },
             "services": { _ in self.services() }, "middlewares": { _ in self.middlewares() },
-            "impersonation": { _ in LynValue.object(self.identity() + [("accounts", .array(Auth.impersonatableAccounts(limit: 50).map { LynValue.object($0).pageSafe }))]) },
-            "db/tables": { _ in try self.tables() }, "db/rows": { try self.rows($0) }, "migrations": { _ in try self.migrations() },
+            "impersonation": { _ in LynValue.object(self.identity() + [("accounts", .array(try Auth.accounts(limit: 50).map { LynValue.object($0).pageSafe }))]) },
+            "db/connections": { _ in self.connections() }, "schedules": { _ in self.schedules() },
+            "db/tables": { try self.tables(self.connection($0)) }, "db/rows": { try self.rows($0, self.connection($0)) }, "migrations": { try self.migrations(self.connection($0)) },
             "queue": { _ in try self.queue() }, "cache": { _ in self.cache() }, "profiler": { _ in ["entries": .array(self.profiler.entries())] },
             "ui/catalog": { _ in try self.catalog() }, "diagnostics": { _ in try self.diagnostics() }
         ]
@@ -130,16 +136,22 @@ public final class Studio: @unchecked Sendable {
         [
             "impersonation/start": { try self.impersonate($0) },
             "impersonation/stop": { _ in Auth.stopImpersonating(); return LynValue.object([("ok", true)] + self.identity()) },
-            "env/reveal": { try self.reveal($0) }, "db/query": { try self.query($0) },
-            "migrations/run": { _ in try self.migrate(back: false) }, "migrations/rollback": { _ in try self.migrate(back: true) },
+            "env/reveal": { try self.reveal($0) }, "db/query": { try self.query($0, self.connection($0)) },
+            "migrations/run": { try self.migrate(self.connection($0), back: false) }, "migrations/rollback": { try self.migrate(self.connection($0), back: true) },
+            "live/send": { try self.liveSend($0) }, "schedules/run": { try self.runTask($0) }, "mail/clear": { _ in self.store?.clearMails(); return ["ok": true] },
             "queue/work": { try self.work($0) }, "queue/retry": { try self.retry($0) }, "queue/forget": { try self.forget($0) },
             "cache/forget": { body in
                 let key = try body.text("key")
                 if key.isEmpty { throw RpcError("Missing key", status: 422) }
-                Cache.forget(key)
+                let kept = Cache.store
+                if let kept = kept as? any CacheDropping { try kept.drop(key) } else { kept.forget(key) }
                 return ["ok": true]
             },
-            "cache/flush": { _ in Cache.flush(); return ["ok": true] },
+            "cache/flush": { _ in
+                let kept = Cache.store
+                if let kept = kept as? any CacheDropping { try kept.dropAll() } else { kept.flush() }
+                return ["ok": true]
+            },
             "profiler/clear": { _ in self.profiler.clear(); return ["ok": true] },
             "ui/remote/install": { try self.remoteInstall($0) }, "ui/add": { try self.add($0) }, "ui/crud": { try self.crud($0) },
             "ui/export": { try self.export($0) }, "ui/install": { try self.install($0) }
@@ -168,15 +180,15 @@ public final class Studio: @unchecked Sendable {
         let components = known.count + others.count
         let interactive = (source?.components.filter(\.isInteractive).count ?? 0) + others.filter(\.isInteractive).count
         let entries = profiler.entries()
-        let isConnected = Db.isConnected()
-        let connection = isConnected ? try? Db.connection() : nil
+        // This is what Studio asks for first, so a database that can't be reached is no error here
+        let tables = Db.isConnected() ? try? Db.connection().tableNames().count : nil
         return [
             "root": .string(project?.rootDir ?? FileManager.default.currentDirectoryPath),
             "navigation": .string(routes.navigationMode == "mpa" ? "mpa" : "spa"),
             "filesCount": .int(Int64(source?.paths.count ?? 0)),
             "componentsCount": .int(Int64(components)), "interactiveComponentsCount": .int(Int64(interactive)), "staticComponentsCount": .int(Int64(components - interactive)),
             "pagesCount": .int(Int64(routes.pages.count)), "endpointsCount": .int(Int64(routes.endpoints.count)), "serverFunctionsCount": .int(Int64(serverFunctions().count)),
-            "dbConnected": .bool(connection != nil), "dbDriver": connection.map { .string($0.dialect.rawValue) } ?? .null, "tablesCount": .int(Int64(connection?.tables().count ?? 0)),
+            "dbConnected": .bool(tables != nil), "dbDriver": Db.driver(of: "default").map { .string($0) } ?? .null, "tablesCount": .int(Int64(tables ?? 0)),
             "recentRequests": .int(Int64(entries.count)),
             "recentErrors": .int(Int64(entries.filter { ($0["status"]?.intValue ?? 0) >= 500 || !($0["error"] ?? .null).isNull }.count)),
             "lastCompile": profiler.lastCompile, "refreshMs": .double(refreshMs),
@@ -264,9 +276,15 @@ public final class Studio: @unchecked Sendable {
 
     private func diagnostics() throws -> LynValue {
         let source = try theProject().source()
-        return ["files": .int(Int64(source.paths.count)), "problems": .array(source.problems.map { p in
-            ["message": .string(p.message), "file": .string(shown(p.file)), "line": .int(Int64(p.line)), "column": .int(Int64(p.column))]
-        })]
+        var found: [String: Int] = [:]
+        for path in source.paths { found[shown(path)] = 0 }
+        for p in source.problems { found[shown(p.file), default: 0] += 1 } // (also lyn.json)
+        // (its check knows errors only)
+        return [
+            "files": .int(Int64(source.paths.count)),
+            "checked": .array(found.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map { ["file": .string($0.key), "errors": .int(Int64($0.value)), "warnings": 0] }),
+            "problems": .array(source.problems.map { ["message": .string($0.message), "file": .string(shown($0.file)), "line": .int(Int64($0.line)), "column": .int(Int64($0.column))] })
+        ]
     }
 
     // MARK: Who is signed in, .env
@@ -281,6 +299,7 @@ public final class Studio: @unchecked Sendable {
     private func impersonate(_ body: JsonBody) throws -> LynValue {
         let id = try body.id(), email = try body.trimmed("email")
         if id == nil && email.isEmpty { throw RpcError("Specify an account id or email to impersonate", status: 400) }
+        _ = try Auth.accounts(limit: 1) // (a database that can't be read isn't "no such account")
         // Nothing about the session changes before there is an account to change to
         guard let account = id.map({ Auth.account(id: $0.coercedString) }) ?? Auth.account(email: email) else {
             throw RpcError("No account with \(id.map { "the id '\($0.coercedString)'" } ?? "the email '\(email)'")", status: 404)
@@ -300,32 +319,47 @@ public final class Studio: @unchecked Sendable {
 
     // MARK: Database
 
-    private func database() throws -> DbConnection {
-        guard Db.isConnected() else { throw RpcError("Database is not connected", status: 400) }
-        return try Db.connection()
+    private func database(_ name: String = "default") throws -> DbConnection {
+        guard Db.isConnected(name) else { throw RpcError("Database is not connected", status: 400) }
+        return try Db.connection(name)
+    }
+
+    /// The connection a request names, exactly as the app registered it; the default one when it names none.
+    private func connection(_ request: Request) throws -> String { try connection(named: request.query["connection"] ?? "") }
+    private func connection(_ body: JsonBody) throws -> String { try connection(named: body.text("connection")) }
+    private func connection(named given: String) throws -> String {
+        if given.isEmpty { return "default" }
+        guard let name = Db.connectionNames().first(where: { $0.utf8.elementsEqual(given.utf8) }) else { throw RpcError("No connection is called \"\(Mask.cut(given, 100))\"", status: 404) }
+        return name
+    }
+
+    private func connections() -> LynValue {
+        let names = Db.connectionNames()
+        return ["default": names.contains("default") ? "default" : .null, "connections": .array(names.map { ["name": .string($0), "driver": Db.driver(of: $0).map { .string($0) } ?? .null] })]
     }
 
     private func columns(_ db: DbConnection, _ table: String) throws -> LynValue {
         .array(try db.describe(table).map { ["name": .string($0.name), "type": .string($0.type), "nullable": .bool($0.nullable), "default": $0.fallback.isNull ? .null : .string($0.fallback.coercedString), "pk": .bool($0.isKey)] })
     }
 
-    private func tables() throws -> LynValue {
-        guard Db.isConnected() else { return ["connected": false, "tables": []] }
-        let db = try Db.connection()
-        return ["connected": true, "driver": .string(db.dialect.rawValue), "tables": .array(db.tables().map { name in
+    private func tables(_ connection: String) throws -> LynValue {
+        guard Db.isConnected(connection) else { return ["connected": false, "tables": []] }
+        let db = try Db.connection(connection)
+        return ["connected": true, "driver": .string(db.dialect.rawValue), "tables": .array(try db.tableNames().map { name in
             do {
-                let count = try db.query("SELECT COUNT(*) AS n FROM \(DbConnection.quoted(name))").first?["n"] ?? 0
+                // (another database than the app's own can have tables of billions: they aren't counted)
+                let count = connection == "default" ? try db.query("SELECT COUNT(*) AS n FROM \(DbConnection.quoted(name))").first?["n"] ?? 0 : .null
                 return ["name": .string(name), "rows": count.pageSafe, "columns": try columns(db, name)]
             } catch {
                 // One that can't be read doesn't hide the others
-                return ["name": .string(name), "rows": .null, "columns": [], "error": .string(error.localizedDescription)]
+                return ["name": .string(name), "rows": .null, "columns": [], "error": .string(Mask.message(error))]
             }
         })]
     }
 
-    private func rows(_ request: Request) throws -> LynValue {
-        let db = try database()
-        guard let table = request.query["table"], db.tables().contains(table) else { throw RpcError("Unknown table", status: 404) }
+    private func rows(_ request: Request, _ connection: String) throws -> LynValue {
+        let db = try database(connection)
+        guard let table = request.query["table"], try db.tableNames().contains(table) else { throw RpcError("Unknown table", status: 404) }
         func number(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int { min(range.upperBound, max(range.lowerBound, Int(request.query[key] ?? "") ?? fallback)) }
         let page = number("page", 1, 1...1_000_000_000), per = number("perPage", 25, 1...100)
         let from = DbConnection.quoted(table)
@@ -337,8 +371,8 @@ public final class Studio: @unchecked Sendable {
         ]
     }
 
-    private func query(_ body: JsonBody) throws -> LynValue {
-        let db = try database()
+    private func query(_ body: JsonBody, _ connection: String) throws -> LynValue {
+        let db = try database(connection)
         let sql = try body.trimmed("sql"), mayWrite = try body.flag("allowWrite")
         if sql.isEmpty { throw RpcError("SQL query is required", status: 400) }
         let problem = SqlGuard.problem(sql)
@@ -354,28 +388,30 @@ public final class Studio: @unchecked Sendable {
 
     private func migrationsDir() throws -> String { try theProject().config.migrationsDir }
 
-    private func migrationList() throws -> LynValue {
-        .array(try Migrator.status(directory: migrationsDir()).map {
+    private func migrationList(_ connection: String) throws -> LynValue {
+        .array(try Migrator.status(directory: migrationsDir(), connection: connection).map {
             ["migration": .string($0.name), "status": $0.ran ? "ran" : "pending", "batch": $0.batch.map { .int(Int64($0)) } ?? .null, "ran_at": $0.ranAt.map { .string($0) } ?? .null]
         })
     }
 
-    private func migrations() throws -> LynValue {
-        guard Db.isConnected() else { return ["connected": false, "migrations": []] }
-        return ["connected": true, "directory": .string(try migrationsDir()), "migrations": try migrationList()]
+    private func migrations(_ connection: String) throws -> LynValue {
+        guard Db.isConnected(connection) else { return ["connected": false, "migrations": []] }
+        return ["connected": true, "directory": .string(try migrationsDir()), "runnable": true, "migrations": try migrationList(connection)]
     }
 
-    private func migrate(back: Bool) throws -> LynValue {
-        _ = try database()
-        let done = try back ? Migrator.rollback(directory: migrationsDir(), steps: 1) : Migrator.migrate(directory: migrationsDir())
-        return ["ok": true, back ? "rolledBack" : "applied": Self.strings(done), "migrations": try migrationList()]
+    /// (Migrations are files of SQL: each statement goes to the connection that they run on, and none to another.)
+    private func migrate(_ connection: String, back: Bool) throws -> LynValue {
+        _ = try database(connection)
+        let done = try back ? Migrator.rollback(directory: migrationsDir(), steps: 1, connection: connection) : Migrator.migrate(directory: migrationsDir(), connection: connection)
+        return ["ok": true, back ? "rolledBack" : "applied": Self.strings(done), "migrations": try migrationList(connection)]
     }
 
     // MARK: Queue and cache
 
     private func queue() throws -> LynValue {
         guard Db.isConnected() else { return ["connected": false, "initialized": false, "stats": .null, "jobs": [], "failed": [], "progress": []] }
-        let there = Set(try Db.connection().tables())
+        let there = Set(try Db.connection().tableNames()), known = Mask.known()
+        func masked(_ v: LynValue?) -> LynValue { v?.stringValue.map { .string(Mask.secrets($0, known: known)) } ?? v ?? .null }
         guard there.contains("_lyn_jobs") else {
             return ["connected": true, "initialized": false, "stats": ["pending": 0, "delayed": 0, "reserved": 0, "failed": 0, "queues": [:]], "jobs": [], "failed": [], "progress": []]
         }
@@ -385,31 +421,31 @@ public final class Studio: @unchecked Sendable {
             [
                 "id": r["id"] ?? .null, "queue": r["queue"] ?? "", "name": r["name"] ?? "", "payload": json(r["payload"]), "attempts": r["attempts"] ?? 0, "maxAttempts": r["max_attempts"] ?? 0,
                 "priority": r["priority"] ?? 0, "availableAt": r["available_at"] ?? 0, "reservedAt": r["reserved_at"] ?? .null, "reservedBy": r["reserved_by"] ?? .null,
-                "uniqueKey": r["unique_key"] ?? .null, "lastError": r["last_error"] ?? .null, "createdAt": r["created_at"] ?? 0
+                "uniqueKey": r["unique_key"] ?? .null, "lastError": masked(r["last_error"]), "createdAt": r["created_at"] ?? 0
             ]
         }
-        let failed: [LynValue] = Queue.failed(limit: 50).map { r in
+        let failed: [LynValue] = try Queue.lastFailed(50).map { r in
             [
                 "id": r["id"] ?? .null, "queue": r["queue"] ?? "", "name": r["name"] ?? "", "payload": text(r["payload"]), "attempts": r["attempts"] ?? 0,
-                "exception_class": text(r["exception_class"] ?? r["exception"]), "error_message": text(r["error_message"] ?? r["error"]), "trace": r["trace"] ?? .null, "failed_at": r["failed_at"] ?? 0
+                "exception_class": text(r["exception_class"] ?? r["exception"]), "error_message": masked(text(r["error_message"] ?? r["error"])), "trace": masked(r["trace"]), "failed_at": r["failed_at"] ?? 0
             ]
         }
         let progress: [LynValue] = !there.contains("_lyn_job_progress") ? [] : try Db.query("SELECT * FROM _lyn_job_progress ORDER BY updated_at DESC, id DESC LIMIT 25").map { r in
             [
-                "jobId": r["job_id"] ?? .null, "queue": r["queue"] ?? "", "name": r["name"] ?? "", "status": r["status"] ?? "", "progress": r["progress"] ?? 0, "message": text(r["message"]),
-                "result": json(r["result"]), "error": r["error"] ?? .null, "updatedAt": r["updated_at"] ?? 0
+                "jobId": r["job_id"] ?? .null, "queue": r["queue"] ?? "", "name": r["name"] ?? "", "status": r["status"] ?? "", "progress": r["progress"] ?? 0, "message": masked(text(r["message"])),
+                "result": json(r["result"]), "error": masked(r["error"]), "updatedAt": r["updated_at"] ?? 0
             ]
         }
-        return ["connected": true, "initialized": true, "stats": .object(Queue.stats()), "jobs": .array(jobs.map(\.pageSafe)), "failed": .array(failed.map(\.pageSafe)), "progress": .array(progress.map(\.pageSafe))]
+        return ["connected": true, "initialized": true, "stats": .object(try Queue.counts()), "jobs": .array(jobs.map(\.pageSafe)), "failed": .array(failed.map(\.pageSafe)), "progress": .array(progress.map(\.pageSafe))]
     }
 
     private func work(_ body: JsonBody) throws -> LynValue {
         _ = try database()
         var queues = try body.trimmed("queue").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if queues.isEmpty { queues = Queue.stats()["queues"]?.objectValue?.map(\.0) ?? [] }
+        if queues.isEmpty { queues = try Queue.counts()["queues"]?.objectValue?.map(\.0) ?? [] }
         let most = try body.number("maxJobs", default: 25, in: 1...100)
         let done = try Queue.work(queues: queues.isEmpty ? ["default"] : queues, maxJobs: most)
-        return ["ok": true, "processed": .int(Int64(done)), "stats": .object(Queue.stats())]
+        return ["ok": true, "processed": .int(Int64(done)), "stats": .object(try Queue.counts())]
     }
 
     private func failedJob(_ body: JsonBody) throws -> Int64 {
@@ -420,25 +456,25 @@ public final class Studio: @unchecked Sendable {
 
     private func retry(_ body: JsonBody) throws -> LynValue {
         _ = try database()
-        if try body.flag("all") { return ["ok": true, "retried": .int(Int64(try Queue.retryFailed())), "stats": .object(Queue.stats())] }
+        if try body.flag("all") { return ["ok": true, "retried": .int(Int64(try Queue.retryFailed())), "stats": .object(try Queue.counts())] }
         let id = try failedJob(body)
         guard let new = try Queue.retry(id) else { throw isGone(id) }
-        return ["ok": true, "retried": 1, "jobId": LynValue.int(new).pageSafe, "stats": .object(Queue.stats())]
+        return ["ok": true, "retried": 1, "jobId": LynValue.int(new).pageSafe, "stats": .object(try Queue.counts())]
     }
 
     private func forget(_ body: JsonBody) throws -> LynValue {
         _ = try database()
-        if try body.flag("all") { return ["ok": true, "removed": .int(Int64(try Queue.forgetAllFailed())), "stats": .object(Queue.stats())] }
+        if try body.flag("all") { return ["ok": true, "removed": .int(Int64(try Queue.forgetAllFailed())), "stats": .object(try Queue.counts())] }
         let id = try failedJob(body)
         guard try Queue.forgetFailed(id: id) > 0 else { throw isGone(id) }
-        return ["ok": true, "removed": 1, "stats": .object(Queue.stats())]
+        return ["ok": true, "removed": 1, "stats": .object(try Queue.counts())]
     }
 
     /// The keys of the cache, not the values: those may be what one visitor saw.
     private func cache() -> LynValue {
         let store = Cache.store, listing = store as? any CacheListing
         var entries: [LynValue] = [], problem = LynValue.null
-        do { entries = try listing?.entries(limit: 200).map { ["key": .string($0.key), "bytes": .int(Int64($0.bytes)), "expiresAt": $0.expiresAt.map { .int(Int64($0)) } ?? .null] } ?? [] } catch { problem = .string(error.localizedDescription) }
+        do { entries = try listing?.entries(limit: 200).map { ["key": .string($0.key), "bytes": .int(Int64($0.bytes)), "expiresAt": $0.expiresAt.map { .int(Int64($0)) } ?? .null] } ?? [] } catch { problem = .string(Mask.message(error)) }
         return ["store": .string("\(type(of: store))"), "listed": .bool(listing != nil), "entries": .array(entries), "now": .int(Int64(Date().timeIntervalSince1970)), "error": problem]
     }
 
@@ -460,7 +496,7 @@ public final class Studio: @unchecked Sendable {
 
     private func catalog() throws -> LynValue {
         let project = try theProject()
-        let tables = Db.isConnected() ? (try? Db.connection().tables().filter { !CrudPage.isFrameworks($0) }) ?? [] : []
+        let tables = Db.isConnected() ? (try? Db.connection().tableNames().filter { !CrudPage.isFrameworks($0) }) ?? [] : []
         return .object(target(project) + [
             ("catalog", .array(UiKit.catalog().map { ["name": .string($0.name), "version": .string($0.version), "category": .string($0.category), "description": .string($0.description), "tags": Self.strings($0.tags), "installed": has(project, $0.name)] })),
             ("tables", Self.strings(tables)), ("files", Self.strings(project.discoverSourceFiles().map(project.relativePath).sorted()))
@@ -558,7 +594,7 @@ public final class Studio: @unchecked Sendable {
             let page = try RemoteDemo.page(component: component.source, demo: example.source, title: RemoteRegistry.baseName(file) + " Demo", project: project, scratch: demoScratch)
             return Response(status: 200, headers: [("Content-Type", "text/html; charset=utf-8")] + RemoteDemo.headers, body: Data(page.utf8))
         } catch {
-            return text(error.localizedDescription, 500)
+            return text(Mask.message(error), 500)
         }
     }
     /// Where demos are compiled: with the app itself (the tests' apps share a folder)
