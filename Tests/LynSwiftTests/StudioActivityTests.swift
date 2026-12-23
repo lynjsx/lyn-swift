@@ -258,6 +258,8 @@ final class StudioActivityTests: ServerTestCase {
         XCTAssertEqual(try task(f, "a")["lastRun"]?["error"], "no"); XCTAssertEqual(try task(f, "b")["lastRun"]?["status"], "ran"); XCTAssertEqual(try task(f, "new")["lastRun"], .null)
         // A process that died in the middle: its file is there, and nobody holds it
         let store = ActivityStore(cacheDir: cache), key = ActivityStore.taskKeys(["new"])[0]
+        let keys = ActivityStore.taskKeys(["a", "b", "a"])
+        XCTAssertEqual(Set(keys).count, 3, "two of one name have their own runs"); XCTAssertEqual(ActivityStore.taskKeys(["new", "a", "a"]).suffix(2), [keys[0], keys[2]], "and keep them when another task is added")
         let run = try XCTUnwrap(store.runStarted(key))
         XCTAssertEqual(try task(f, "new")["running"], true)
         run.lock.release()
@@ -347,6 +349,13 @@ final class StudioActivityTests: ServerTestCase {
         try "x".write(toFile: folder + "/half.tmp", atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: folder + "/half.tmp")
         XCTAssertEqual(try mails(f).first?["subject"], "big39"); XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/half.tmp"))
+        // One that is over a day old goes, though somebody looked all the time
+        let old = "\(folder)/\(String(format: "%016lld", ActivityStore.now() - 25 * 3600 * 1_000_000))-00000000.json"
+        try FileManager.default.removeItem(atPath: "\(folder)/9999999999999999-00000000.json")
+        _ = store.mails(); try "{\"sentAt\": 1}".write(toFile: old, atomically: true, encoding: .utf8)
+        for file in try FileManager.default.contentsOfDirectory(atPath: folder) where file != (old as NSString).lastPathComponent { try FileManager.default.removeItem(atPath: folder + "/" + file) }
+        store.prune(); XCTAssertFalse(FileManager.default.fileExists(atPath: old))
+        try Mailer.send(mail("of today")); XCTAssertEqual(try mails(f).map { $0["subject"] }, ["of today"])
         // A day later: who looks finds nothing, and the files are gone
         let later = ActivityStore.now() + 25 * 3600 * 1_000_000
         ActivityStore.clock.current = { later }
