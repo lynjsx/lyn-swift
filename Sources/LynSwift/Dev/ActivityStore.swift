@@ -16,7 +16,7 @@ import Glibc
 ///   copied to a server would go on collecting mail there;
 /// - the process is the dev server or one of the `lyns` commands (`keepIn`), not a test run.
 ///
-/// Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than 100 ms.
+/// Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than half a second.
 struct ActivityStore: Sendable {
     private static let keepSeconds: Int64 = 24 * 3600
     private static let maxMails = 50, maxBody = 256 << 10, maxText = 1000, maxItems = 100, maxBytes = 8 << 20
@@ -225,7 +225,7 @@ struct ActivityStore: Sendable {
     }
 
     private func remember(_ task: String, _ run: LynValue, _ tasks: [String]) {
-        guard case .taken(let lock) = FileLock.soon(path("schedule.lock")) else { return } // the task isn't held up for this
+        guard case .taken(let lock) = FileLock.soon(path("schedule.lock")) else { return } // the task isn't held up for longer
         defer { lock.release() }
         let marks = marks()
         let all = Self.newest(Self.newest(lastRuns(), marks.dead), [task: run]).filter { tasks.contains($0.key) }
@@ -329,13 +329,12 @@ struct FileLock: Sendable {
         return why == EWOULDBLOCK ? .busy : .impossible(String(cString: strerror(why)))
     }
 
-    /// `take`, tried for at most 100 ms.
+    /// `take`, tried for at most half a second: enough on a busy computer.
     static func soon(_ path: String) -> Try {
-        var left = 20
+        let end = ContinuousClock.now + .milliseconds(500)
         while true {
             let found = take(path)
-            guard case .busy = found, left > 0 else { return found }
-            left -= 1
+            guard case .busy = found, ContinuousClock.now < end else { return found }
             usleep(5000)
         }
     }

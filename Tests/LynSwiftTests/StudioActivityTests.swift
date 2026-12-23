@@ -281,6 +281,17 @@ final class StudioActivityTests: ServerTestCase {
         XCTAssertEqual(try task(f, "new")["running"], true)
         run.lock.release()
         XCTAssertEqual(try task(f, "new")["running"], false); XCTAssertEqual(try task(f, "new")["lastRun"]?["error"], "The task's process ended before it finished")
+        // Somebody has the list for a moment: the end is noted all the same. One that keeps it holds no task up
+        guard case .taken(let list) = FileLock.take(cache + "/studio/schedule.lock") else { return XCTFail("the lock is free") }
+        let brief = try XCTUnwrap(store.runStarted(key))
+        Thread.detachNewThread { Thread.sleep(forTimeInterval: 0.2); list.release() }
+        brief.ended(.ended(startedAt: 1_700_000_000_000, durationMs: 1, failed: nil), among: [key])
+        XCTAssertEqual(try task(f, "new")["lastRun"]?["status"], "ran")
+        guard case .taken(let kept) = FileLock.take(cache + "/studio/schedule.lock") else { return XCTFail("the lock is free again") }
+        let begun = ContinuousClock.now
+        try XCTUnwrap(store.runStarted(key)).ended(.ended(startedAt: 1_700_000_000_000, durationMs: 1, failed: CancellationError()), among: [key])
+        XCTAssertLessThan(ContinuousClock.now - begun, .seconds(3)); XCTAssertEqual(try task(f, "new")["lastRun"]?["status"], "ran")
+        kept.release()
         // Broken files are as if they weren't there
         for text in ["", "{", "[]", #"{"x": 1}"#, "{\"\(ActivityStore.taskKeys(["a"])[0])\": {\"at\": \"../../x\", \"status\": \"ran\"}}"] {
             try text.write(toFile: cache + "/studio/schedule.json", atomically: true, encoding: .utf8)
