@@ -18,6 +18,13 @@ final class BehaviourTests: ServerTestCase {
         return AppTester(app)
     }
 
+    func testAKeyForAValueThatIsntAnObject() {
+        var v = LynValue.null
+        v["a"] = nil; XCTAssertTrue(v.isNull)
+        v["a"] = 1; v["b"] = 2; XCTAssertEqual(v.toJSONString(), #"{"a":1,"b":2}"#)
+        for same in [LynValue.array(["x"]), "x", 5] as [LynValue] { var w = same; w["k"] = 1; XCTAssertEqual(w, same) }
+    }
+
     func testAPageThatIsntFound() throws {
         component("Item") { props in
             guard props["id"]?.stringValue == "1" else { try Page.notFound() }

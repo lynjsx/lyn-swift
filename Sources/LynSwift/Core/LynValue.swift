@@ -144,6 +144,7 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
         }
     }
 
+    /// `.null` becomes an object when it gets a key. A list, a text or a number has no keys: it stays as it is.
     public subscript(key: String) -> LynValue? {
         get {
             if case .object(let o) = self { return o[key] }
@@ -153,6 +154,8 @@ public enum LynValue: Sendable, Equatable, CustomStringConvertible {
             if case .object(var o) = self {
                 o[key] = newValue
                 self = .object(o)
+            } else if case .null = self, let newValue {
+                self = .object([(key, newValue)])
             }
         }
     }

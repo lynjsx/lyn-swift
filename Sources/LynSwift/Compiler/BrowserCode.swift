@@ -1186,7 +1186,13 @@ extension ComponentCompiler {
         case .index(let b, let args, false) where !args.isEmpty:
             let base = try passed(b, cx)
             let p = try place(b, cx)
-            let i = try code(args[0].value, cx)
+            let i = try code(args[0].value, cx), at = args[0].value.r.lowerBound
+            switch base.type.wrapped {
+            case .array where i.type != .int && dry == 0: throw error("An array's index is an Int, and this is \(article(i.type))", at)
+            case .dict where i.type != .string && dry == 0: throw error("This dictionary's keys are Strings, and this is \(article(i.type))", at)
+            case .value where i.type == .int: throw error("A LynValue gets a value by a text key only, as in Swift", at)
+            default: break
+            }
             let t = infer(e, cx.env)
             return Place(type: t, shared: p.shared) { p.set(self.sw("swSet", base.js, i.js, $0)) }
         default: throw error("A handler can't assign to this", e.r.lowerBound)
