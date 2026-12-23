@@ -284,7 +284,7 @@ public enum OAuth {
             throw RpcError("Failed to fetch OAuth user profile", status: 401)
         }
 
-        return normalizeUser(provider: cfg.name.lowercased(), raw: raw, accessToken: accessToken)
+        return try normalizeUser(provider: cfg.name.lowercased(), raw: raw, accessToken: accessToken)
     }
 
     public static func verifyStateCookie(_ cookieVal: String, provider: String, incomingState: String, secret: String) throws -> String {
@@ -320,8 +320,16 @@ public enum OAuth {
         return claims["v"]?.stringValue ?? ""
     }
 
-    private static func normalizeUser(provider: String, raw: [String: LynValue], accessToken: String) -> OAuthUser {
-        let id = (raw["id"] ?? raw["sub"])?.coercedString ?? ""
+    static func normalizeUser(provider: String, raw: [String: LynValue], accessToken: String) throws -> OAuthUser {
+        // (without one, everybody whose profile has none would be the same user)
+        let id = [raw["id"], raw["sub"]].lazy.compactMap { v -> String? in
+            switch v {
+            case .string(let s): return s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : s
+            case .int, .double: return v?.coercedString
+            default: return nil
+            }
+        }.first
+        guard let id else { throw RpcError("The profile from \(provider) has no id, so nobody can be signed in with it", status: 502) }
         let name = (raw["name"] ?? raw["displayName"] ?? raw["login"] ?? raw["username"])?.stringValue
         let avatar = (raw["avatar_url"] ?? raw["picture"])?.stringValue
         var verifiedEmail: String?

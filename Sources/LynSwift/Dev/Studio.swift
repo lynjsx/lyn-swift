@@ -371,6 +371,9 @@ public final class Studio: @unchecked Sendable {
         ]
     }
 
+    /// How long a statement of the SQL Runner may take: the app's requests wait for their turn on the same connection
+    static let sqlSeconds = Locked(5.0)
+
     private func query(_ body: JsonBody, _ connection: String) throws -> LynValue {
         let db = try database(connection)
         let sql = try body.trimmed("sql"), mayWrite = try body.flag("allowWrite")
@@ -380,10 +383,10 @@ public final class Studio: @unchecked Sendable {
         let start = Date()
         func ms() -> LynValue { .double(Profiler.rounded(Date().timeIntervalSince(start) * 1000)) }
         if problem == nil {
-            let read = try db.readOnly(sql, keep: 200)
+            let read = try db.within(seconds: Self.sqlSeconds.current) { try db.readOnly(sql, keep: 200) }
             return ["type": "select", "rows": .array(read.rows.map(\.pageSafe)), "count": .int(Int64(read.count)), "durationMs": ms()]
         }
-        return ["type": "statement", "affected": .int(Int64(try db.execute(sql))), "durationMs": ms()]
+        return ["type": "statement", "affected": .int(Int64(try db.within(seconds: Self.sqlSeconds.current) { try db.execute(sql) })), "durationMs": ms()]
     }
 
     private func migrationsDir() throws -> String { try theProject().config.migrationsDir }

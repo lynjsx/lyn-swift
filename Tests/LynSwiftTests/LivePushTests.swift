@@ -27,6 +27,21 @@ final class LivePushTests: ServerTestCase {
         XCTAssertTrue(ok(), what)
     }
 
+    /// A page that was away for a while: all that waits comes at once, not a hundred at a time.
+    func testMoreThanAHundredThatWait() throws {
+        try Db.connect("sqlite:" + TestFolders.all + "push-\(UUID().uuidString).sqlite")
+        Live.channel("news") { _, _ in true }
+        try start()
+        let first = Live.publish(channel: "news", payload: 0).id
+        try Db.transaction { for i in 1...450 { Live.publish(channel: "news", payload: .int(Int64(i))) } }
+        let begin = Date(), c = try listen("channels=news&since=\(first)&stream=1")
+        for i in 1...450 { XCTAssertEqual(try data(c)["payload"], .int(Int64(i))) }
+        XCTAssertLessThan(Date().timeIntervalSince(begin), 5)
+        c.close()
+        for _ in 0..<3 { Live.publish(channel: "news", payload: "bye"); Thread.sleep(forTimeInterval: 0.05) }
+        waitUntil("the closed connection is given back") { LivePush.shared.count == 0 }
+    }
+
     func testEventsArriveAtOnceAndInOrder() throws {
         try Db.connect("sqlite:" + TestFolders.all + "push-\(UUID().uuidString).sqlite")
         Live.channel("news") { _, _ in true }

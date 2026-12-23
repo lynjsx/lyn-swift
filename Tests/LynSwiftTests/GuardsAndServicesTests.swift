@@ -265,11 +265,11 @@ final class GuardsAndServicesTests: ServerTestCase {
             answers.current = [answer(status, text), answer(status, text)]
             XCTAssertEqual(try call(), "\(said) Service 'billing' call to charge() failed (HTTP \(status))"); answers.current = []
         }
-        // None answers: only development says why
-        for (env, said) in [("development", "no route to 10.0.0.7"), ("production", "Remote service 'billing' unavailable")] {
+        // None answers: only the developer reads why
+        for (env, peer, said) in [("development", "127.0.0.1", "no route to 10.0.0.7"), ("development", "192.0.2.7", "Remote service 'billing' unavailable"), ("production", "127.0.0.1", "Remote service 'billing' unavailable")] {
             Env.set("LYN_ENV", env); ServerRegistry.configure(debug: true)
             answers.current = Array(repeating: .failure(LynFrameworkError("no route to 10.0.0.7")), count: 2)
-            XCTAssertEqual(try call(), "502 \(said)")
+            XCTAssertEqual(try RequestScope.run(Request(uri: "/", headers: ["host": "localhost"], remoteAddr: peer)) { try call() }, "502 \(said)", "\(env) \(peer)")
         }
     }
 

@@ -87,16 +87,19 @@ public struct LynMarkup {
 /// condition the server decided, or -id - 1 when it has to be no.
 public struct LynPlan: Sendable {
     public let interactive: Bool
+    /// Whether it has live values, or a component in its markup does
+    public let live: Bool
     public let values: [(key: String, id: Int, when: [[Int]], whole: [[Int]])]
     public let states: [(name: String, when: [[Int]], whole: [[Int]])]
     /// The fields of the values that browser code reads: the keys that lead to one, from any value, and whether all that is
     /// there is used. The others stay on the server.
     public let fields: [(path: [String], whole: Bool, when: [[Int]])]
     public init(
-        interactive: Bool, values: [(key: String, id: Int, when: [[Int]], whole: [[Int]])] = [], states: [(name: String, when: [[Int]], whole: [[Int]])] = [],
+        interactive: Bool, live: Bool = false, values: [(key: String, id: Int, when: [[Int]], whole: [[Int]])] = [], states: [(name: String, when: [[Int]], whole: [[Int]])] = [],
         fields: [(path: [String], whole: Bool, when: [[Int]])] = []
     ) {
         self.fields = fields
+        self.live = live
         self.interactive = interactive
         self.values = values
         self.states = states
@@ -145,6 +148,7 @@ extension ComponentContext {
     public func begin(_ plan: LynPlan) {
         self.plan = plan
         if plan.interactive { markInteractive() }
+        if plan.live { _ = Live.pageCursor() } // (before its own code reads anything)
     }
 
     /// Keeps a value the browser may need. It is sent only to pages where browser code can read it.
@@ -205,7 +209,7 @@ extension ComponentContext {
         }
         var out: T?
         if let channel {
-            let cursor = Live.currentCursor(), v = try load()
+            let cursor = Live.pageCursor(), v = try load()
             out = v
             _ = live(name, channel: channel, initial: try LynJson.encode(v), rpc: rpc, args: rpc == nil ? [] : try args(), cursor: cursor)
         } else {

@@ -96,15 +96,21 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
     public func since(channels: [String], after: Int64, limit: Int = 100) -> (cursor: Int64, events: [LiveEvent]) {
         let chSet = Set(channels)
         if Db.isConnected() {
-            ensureTable()
-            let cur = currentCursor()
-            guard !channels.isEmpty else { return (cur, []) }
-            let rows = (try? Db.table("_lyn_live_events")
-                .whereIn("channel", channels.map { .string($0) })
-                .where("id", ">", .int(after))
-                .orderBy("id", "ASC")
-                .limit(limit)
-                .get()) ?? []
+            let cur: Int64, rows: [[String: LynValue]]
+            do {
+                try makeTable()
+                cur = try newest()
+                guard !channels.isEmpty else { return (cur, []) }
+                rows = try Db.table("_lyn_live_events")
+                    .whereIn("channel", channels.map { .string($0) })
+                    .where("id", ">", .int(after))
+                    .orderBy("id", "ASC")
+                    .limit(limit)
+                    .get()
+            } catch {
+                ErrorLog.reportNowAndThen(error, at: "reading live events")
+                return (after, []) // (nothing was seen: the page asks for the same again)
+            }
             let evs = rows.compactMap { row -> LiveEvent? in
                 guard let id = row["id"]?.int64Value, let ch = row["channel"]?.stringValue, let ev = row["event"]?.stringValue else { return nil }
                 let payload = row["payload"]?.stringValue.flatMap { try? LynValue.parseJSON($0) } ?? .null
@@ -123,15 +129,14 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
     }
 
     public func currentCursor() -> Int64 {
-        if Db.isConnected() {
-            ensureTable()
-            if let rows = try? Db.select("SELECT COALESCE(MAX(id), 0) AS c FROM _lyn_live_events"),
-               let c = rows.first?["c"]?.int64Value {
-                return c
-            }
+        guard Db.isConnected() else { return mem.withLock { $0.seq } }
+        do { try makeTable(); return try newest() } catch {
+            ErrorLog.reportNowAndThen(error, at: "reading live events")
+            return 0 // (a page that starts with it hears of everything that is kept)
         }
-        return mem.withLock { $0.seq }
     }
+
+    private func newest() throws -> Int64 { try Db.query("SELECT COALESCE(MAX(id), 0) AS c FROM _lyn_live_events").first?["c"]?.int64Value ?? 0 }
 
     public func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?) {
         (nil, nil, nil)
@@ -183,7 +188,10 @@ public final class RedisLiveTransport: LiveTransportProtocol, @unchecked Sendabl
     }
 
     public func currentCursor() -> Int64 {
-        (try? client.command(["GET", "\(prefix):seq"]).stringValue).flatMap(Int64.init) ?? 0
+        do { return try client.command(["GET", "\(prefix):seq"]).stringValue.flatMap(Int64.init) ?? 0 } catch {
+            ErrorLog.reportNowAndThen(error, at: "reading live events")
+            return 0
+        }
     }
 
     public func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?) {
@@ -383,6 +391,18 @@ public enum Live {
         transport.currentCursor()
     }
 
+    /// The number that the live values of this page start with: one for all of them, from before the first component that has
+    /// some ran its code. A list that a component read and hands on to another is older than this number would be later.
+    private static let pageStart = PerRequest<Int64?>(nil)
+    static func clearRequest() { pageStart.clear() }
+    static func pageCursor() -> Int64 {
+        guard RequestScope.isActive else { return currentCursor() }
+        if let taken = pageStart.current { return taken }
+        let now = currentCursor()
+        pageStart.current = now
+        return now
+    }
+
     /// Prunes expired realtime events older than `olderThanSeconds` from `_lyn_live_events`.
     @discardableResult
     public static func prune(olderThanSeconds: Int = 3600) -> Int {
@@ -428,8 +448,13 @@ public enum Live {
     }
 
     public static func notifyTableWrite(table: String, event: String, rowId: String?, connection: DbConnection) {
+        guard transport is DefaultLiveTransport, let store = try? Db.connection(), store !== connection else {
+            return connection.afterCommit { notifyTableWrite(table: table, event: event, rowId: rowId) }
+        }
+        // The events are kept in the default database, and this write is in another one: what happens to a transaction that is
+        // open in either isn't the other's. (One begun with BEGIN: its event comes at its end, however it ends)
         connection.afterCommit {
-            notifyTableWrite(table: table, event: event, rowId: rowId)
+            connection.whenFree { store.whenFree { notifyTableWrite(table: table, event: event, rowId: rowId) } }
         }
     }
 
@@ -476,7 +501,7 @@ public enum Live {
         since = max(0, since)
 
         let transport = transport
-        let (cursor, events) = transport.since(channels: channels, after: since, limit: 100)
+        let (cursor, events) = transport.since(channels: channels, after: since, limit: LivePush.atOnce)
         let hubInfo = transport.hubConnection(for: channels)
         let isSse = request.query["stream"] == "1" || (request.header("accept") ?? "").lowercased().contains("text/event-stream")
 
@@ -493,7 +518,7 @@ public enum Live {
             answer.stream = { [channels] write in
                 LivePush.shared.serve(channels, after: after, first, write: write, mayGoOn: {
                     (session.map(Session.sessionExists) ?? true) && channels.allSatisfy { canSubscribe($0, user: user) }
-                }, events: { transport.since(channels: channels, after: $0, limit: 100).events })
+                }, events: { transport.since(channels: channels, after: $0, limit: LivePush.atOnce).events })
             }
             return answer
         }

@@ -74,7 +74,7 @@ final class SwiftEmitter {
         let states = c.states.filter { $0.need != Bdd.no }.map { "(\(swiftLiteral($0.name)), \(c.literal($0.need)), \(c.literal($0.whole)))" }
         let fields = c.uses.filter { $0.value != Bdd.no }.sorted { ($0.key.path.count, $0.key.path.joined(separator: "."), $0.key.whole ? 1 : 0) < ($1.key.path.count, $1.key.path.joined(separator: "."), $1.key.whole ? 1 : 0) }
             .map { "([\($0.key.path.map(swiftLiteral).joined(separator: ", "))], \($0.key.whole), \(c.literal($0.value)))" }
-        return "LynPlan(interactive: \(c.isInteractive), values: [\(values.joined(separator: ", "))], states: [\(states.joined(separator: ", "))]\(fields.isEmpty ? "" : ", fields: [\(fields.joined(separator: ", "))]"))"
+        return "LynPlan(interactive: \(c.isInteractive), \(symbols.hasLive(c.fn) ? "live: true, " : "")values: [\(values.joined(separator: ", "))], states: [\(states.joined(separator: ", "))]\(fields.isEmpty ? "" : ", fields: [\(fields.joined(separator: ", "))]"))"
     }
 
     private var throwing = false

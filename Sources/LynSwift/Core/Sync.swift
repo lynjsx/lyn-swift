@@ -40,10 +40,24 @@ public struct RpcError: Error, Sendable, LocalizedError {
 public struct LynFrameworkError: Error, Sendable, LocalizedError {
     public let message: String
     public let status: Int
+    /// What SQLite calls it (its extended result code), when it comes from the database
+    public private(set) var sqliteCode: Int32?
 
     public init(_ message: String, status: Int = 500) {
         self.message = message
         self.status = status
+    }
+
+    init(_ message: String, sqlite code: Int32) {
+        self.init(message)
+        sqliteCode = code
+    }
+
+    /// The same error with more in front of its message.
+    func said(in place: String) -> LynFrameworkError {
+        var e = LynFrameworkError("\(place): \(message)", status: status)
+        e.sqliteCode = sqliteCode
+        return e
     }
 
     public var errorDescription: String? { message }

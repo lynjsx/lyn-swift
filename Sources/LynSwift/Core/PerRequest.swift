@@ -40,6 +40,7 @@ enum RequestScope {
         if depth.current == 0 {
             Auth.clearRequest()
             Context.clearRequest()
+            Live.clearRequest()
             LynPlace.clear()
         }
         depth.current += 1

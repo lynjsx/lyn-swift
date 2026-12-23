@@ -12,6 +12,9 @@ final class LivePush: @unchecked Sendable {
     /// A connection ends after this time; the page opens the next one, which asks for the session and the rules again
     static let lasts: TimeInterval = 60
 
+    /// How many events are read at a time
+    static let atOnce = 100
+
     private let lock = NSCondition()
     private var max = 0
     private var open = 0
@@ -92,11 +95,13 @@ final class LivePush: @unchecked Sendable {
         guard write(first) else { return }
         let end = Date().addingTimeInterval(Self.lasts)
         var cursor = after, seen = -1 // (so that the first look is at once: something may have come since the answer began)
+        var isMore = false
         while Date() < end {
-            seen = waitForNews(after: seen, until: min(end, Date().addingTimeInterval(Self.beatEvery)))
+            if !isMore { seen = waitForNews(after: seen, until: min(end, Date().addingTimeInterval(Self.beatEvery))) }
             guard mayGoOn() else { return }
             let news = events(cursor)
             cursor = news.last?.id ?? cursor
+            isMore = news.count >= Self.atOnce
             guard write(news.isEmpty ? ": still here\n\n" : news.map(Self.line).joined()) else { return }
         }
     }

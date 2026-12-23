@@ -428,6 +428,7 @@ public enum Mesh {
                 }
             }
         }
+        if let lastError { ErrorLog.report(lastError, at: "calling \(fn)() of the service '\(service)'") }
         let msg = lastError.flatMap { ErrorDetails.message($0) } ?? "Remote service '\(service)' unavailable"
         throw RpcError(msg, status: 502)
     }

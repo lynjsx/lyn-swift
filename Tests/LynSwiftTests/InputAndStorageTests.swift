@@ -209,7 +209,7 @@ final class InputAndStorageTests: ServerTestCase {
             tries += 1
             try Db.execute("INSERT INTO items VALUES (?)", [.string("try \(tries)")])
             return try Db.transaction { () -> String in
-                if tries == 1 { try Db.execute("ROLLBACK"); throw LynFrameworkError("database is locked") }
+                if tries == 1 { try Db.execute("ROLLBACK"); throw LynFrameworkError("database is locked", sqlite: 5) }
                 return "second"
             }
         }, "second")

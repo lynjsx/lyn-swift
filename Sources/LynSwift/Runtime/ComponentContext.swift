@@ -57,7 +57,7 @@ public final class ComponentContext: @unchecked Sendable {
         state[name] = initial
         var entry = OrderedMap()
         entry["channel"] = .string(channel)
-        entry["cursor"] = .int(cursor ?? Live.currentCursor())
+        entry["cursor"] = .int(cursor ?? Live.pageCursor())
         if let rpc {
             entry["rpc"] = .string(rpc)
             entry["args"] = .array(args)
@@ -73,7 +73,7 @@ public final class ComponentContext: @unchecked Sendable {
         loader: () throws -> LynValue
     ) throws -> LynValue {
         isInteractive = true
-        let cursor = Live.currentCursor() // (before the value is read: what changes meanwhile is still to come)
+        let cursor = Live.pageCursor() // (from before the value is read: what changes meanwhile is still to come)
         let (value, channels) = try Live.trackReads(loader)
         state[name] = value
         var entry = OrderedMap()
