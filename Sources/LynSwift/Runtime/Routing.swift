@@ -307,10 +307,12 @@ public final class RouteTable: @unchecked Sendable {
             for (k, v) in request.query where mergedArgs[k] == nil {
                 mergedArgs[k] = .string(v)
             }
+            var sent: [String: LynValue] = [:]
             if ["POST", "PUT", "PATCH"].contains(request.method) && !request.body.isEmpty && request.isJsonContentType {
                 do {
                     let bodyJson = try request.json(maxDepth: LynValue.maxJsonDepth)
                     if case .object(let map) = bodyJson {
+                        sent = map.dictionary
                         for (k, v) in map where mergedArgs[k] == nil { mergedArgs[k] = v }
                     }
                 } catch let err as RpcError {
@@ -330,7 +332,8 @@ public final class RouteTable: @unchecked Sendable {
                     scope: ep.name,
                     attributes: ep.attributes,
                     request: finalReq,
-                    isPage: false
+                    isPage: false,
+                    sent: sent
                 ) { _ in
                     try ep.handler(finalReq, finalArgs)
                 }

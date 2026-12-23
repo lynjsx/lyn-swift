@@ -127,7 +127,7 @@ func Reports() -> LynNode {
 | `@Auth` | Signed-in users |
 | `@Auth("ability")` | Users who can do that: a [gate](#gates), or else a permission |
 | `@Permission("key")` | Users with that [permission](#permissions) |
-| `@RateLimit(max: 60, decaySeconds: 60)` | So many calls in that time from one address |
+| `@RateLimit(max: 60, decaySeconds: 60)` | So many calls in that time from one address, or from one network (/64) of IPv6 |
 | `@Middleware("Name")` | What [your middleware](#middleware) lets through |
 
 Several can stand together; they run in this order: rate limit, `@Auth`, `@Permission`, `@Middleware`.
@@ -149,8 +149,9 @@ ui/pages/pay.lyns:3:1: @Auth guards calls from the browser, and no event handler
 ```
 
 Values in guards are written out: `@RateLimit(max: limit)` is an error. `@RateLimit(max: 5, decaySeconds: 300, by: "email")` counts by the argument
-`email` instead of the address. Counters are in memory; `RateLimiter.useDirectory("storage/limits")` in the bootstrap file keeps them in files, for
-several processes or after a restart.
+`email` instead of the address, wherever the call has it: in the URL, the JSON or the form. A call without one counts by the address.
+
+Counters are in memory; `RateLimiter.useDirectory("storage/limits")` in the bootstrap file keeps them in files, for several processes or after a restart.
 
 What else a function needs to check, it asks itself. An id from the browser may be anyone's:
 
@@ -253,7 +254,7 @@ func stockLevels() -> [String: Int] { ["tea": 40] }
 
 They run in the order of `app.use`. A name that isn't registered refuses every request: `Unknown middleware 'ApiKy'`.
 
-On a function called from a handler, `next` gives an empty answer, not the result, and an answer of 400 or more becomes the caller's error.
+On a function called from a handler, `next` gives an empty answer, not the result, and an answer of 400 or more becomes the caller's error, with its `error` as the message.
 
 ### Logging errors
 

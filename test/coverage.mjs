@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
 // Percent of the lines that must run: today's, rounded down
-const MINIMUM = 84;
+const MINIMUM = 86.5;
 
 const root = resolve(import.meta.dirname, '..');
 const sources = join(root, 'Sources', 'LynSwift');

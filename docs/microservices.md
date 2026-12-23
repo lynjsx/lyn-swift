@@ -64,8 +64,8 @@ In code: `Mesh.register(name: "analytics", urls: ["http://10.0.0.5:8081/_lyn/rpc
 - Only calls **from the browser**. When your own server code calls `visits(days: 7)`, also for the first value of a `state()` or `live()`, it runs where the caller runs.
 - The signed-in user and the client's address go along. The [guards](auth-and-middleware.md#guards) of the function are asked on the service, with its own gates and
   roles. Nothing is asked before.
-- With several addresses, calls take turns. When one can't be reached or answers with a 5xx, the next is tried. When none is left, the caller gets 502
-  (`Remote service 'analytics' unavailable`). Errors such as 403 or 422 are passed back.
+- With several addresses, calls take turns. When one can't be reached or answers with a 5xx, the next is tried. When none could be
+  reached, the caller gets 502 (`Remote service 'analytics' unavailable`). Errors such as 403 or 422 are passed back, and the last 5xx.
 - A service may call another one. After 4 steps that is taken for a loop, and refused with 508.
 
 A service runs the whole app, so it needs the same source and its own connection to the database. **Its pages and endpoints still answer anyone**: only calls to functions
