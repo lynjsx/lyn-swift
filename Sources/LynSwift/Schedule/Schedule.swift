@@ -70,25 +70,25 @@ public struct CronExpression: Sendable, Equatable {
         var probe = Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 60).rounded(.down) * 60 + 60)
         let end = probe.addingTimeInterval(1461 * 86_400)
         while probe < end {
-            let day = cal.startOfDay(for: probe), tomorrow = cal.date(byAdding: .day, value: 1, to: day) ?? probe.addingTimeInterval(86_400)
+            // (the start of the day after it: at midnight itself, or later where the clocks skip midnight)
+            let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: probe)).map(cal.startOfDay(for:)) ?? probe
+            let next = tomorrow > probe ? tomorrow : probe.addingTimeInterval(60)
             let c = cal.dateComponents([.day, .month, .weekday], from: probe)
-            if months.contains(c.month ?? 0) && isDay(c.day ?? 0, (c.weekday ?? 1) - 1) {
-                // (each minute of the day is asked for by itself: where the clocks change, an hour comes twice or not at all)
-                while probe < tomorrow {
-                    if isDue(at: probe, timeZone: timeZone) { return probe }
-                    probe = probe.addingTimeInterval(60)
-                }
+            guard months.contains(c.month ?? 0) && isDay(c.day ?? 0, (c.weekday ?? 1) - 1) else { probe = next; continue }
+            // (each minute of the day is asked for by itself: where the clocks change, an hour comes twice or not at all)
+            while probe < next {
+                if isDue(at: probe, timeZone: timeZone) { return probe }
+                probe = probe.addingTimeInterval(60)
             }
-            probe = max(tomorrow, probe.addingTimeInterval(60))
         }
         return nil
     }
 
     private static func parseField(_ field: String, min: Int, max: Int) throws -> Set<Int> {
         var out = Set<Int>()
-        for part in field.split(separator: ",") {
-            let stepParts = part.split(separator: "/")
-            guard (1...2).contains(stepParts.count) else { throw LynFrameworkError("Invalid cron field '\(field)'") }
+        for part in field.split(separator: ",", omittingEmptySubsequences: false) {
+            let stepParts = part.split(separator: "/", omittingEmptySubsequences: false)
+            guard (1...2).contains(stepParts.count), !stepParts.contains("") else { throw LynFrameworkError("Invalid cron field '\(field)'") }
             let step = stepParts.count == 2 ? (Int(stepParts[1]) ?? -1) : 1
             guard step >= 1 else { throw LynFrameworkError("Invalid cron step in '\(field)'") }
 
@@ -110,11 +110,7 @@ public struct CronExpression: Sendable, Equatable {
                 lo = single
                 hi = stepParts.count == 2 ? max : single
             }
-            var v = lo
-            while v <= hi {
-                out.insert(v)
-                v += step
-            }
+            out.formUnion(stride(from: lo, through: hi, by: step)) // (`through` stops by itself, also with a step near Int.max)
         }
         guard !out.isEmpty else { throw LynFrameworkError("Empty cron field '\(field)'") }
         return out

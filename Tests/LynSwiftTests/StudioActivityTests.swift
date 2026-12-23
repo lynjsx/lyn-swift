@@ -307,6 +307,40 @@ final class StudioActivityTests: ServerTestCase {
         XCTAssertEqual(night.nextRunDate(after: try at("2026-10-25T00:30:00Z"), timeZone: berlin), try at("2026-10-25T01:30:00Z"))
     }
 
+    func testTheNextRunIsTheFirstMinuteThatIsDue() throws {
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC")), noon = Date(timeIntervalSince1970: 1_798_027_200) // 23 December 2026, 12:00
+        for (cron, hours) in [("@daily", 12.0), ("0 0 * * *", 12), ("0 */2 * * *", 2), ("*/20 * * * *", 1.0 / 3), ("0 0 24 12 *", 12), ("@monthly", 9 * 24 - 12)] {
+            XCTAssertEqual(try CronExpression(cron).nextRunDate(after: noon, timeZone: utc), noon.addingTimeInterval(hours * 3600), cron)
+        }
+        let midnight = noon.addingTimeInterval(43_200)
+        XCTAssertEqual(try CronExpression("*/20 * * * *").nextRunDate(after: midnight.addingTimeInterval(-600), timeZone: utc), midnight)
+        XCTAssertEqual(try CronExpression("@daily").nextRunDate(after: midnight, timeZone: utc), midnight.addingTimeInterval(86_400), "the one after it, not itself")
+        // Around each change of the clocks: half an hour of it, at midnight, back over midnight
+        for zone in ["Europe/Berlin", "Australia/Lord_Howe", "America/Havana", "America/Santiago", "Asia/Beirut", "America/New_York", "Africa/Cairo"] {
+            let tz = try XCTUnwrap(TimeZone(identifier: zone))
+            var change = noon
+            for _ in 0..<2 {
+                change = try XCTUnwrap(tz.nextDaylightSavingTimeTransition(after: change), zone)
+                let start = Date(timeIntervalSince1970: (change.timeIntervalSince1970 / 60).rounded(.down) * 60 - 26 * 3600)
+                for text in ["@daily", "30 0,2 * * *", "0 */2 * * *", "*/20 23,0,1 * * *"] {
+                    let cron = try CronExpression(text)
+                    let due = (1...(60 * 60)).map { start.addingTimeInterval(Double($0) * 60) }.filter { cron.isDue(at: $0, timeZone: tz) }
+                    XCTAssertGreaterThan(due.count, 1, "\(zone) \(text)")
+                    var probe = start, found: [Date] = []
+                    while let next = cron.nextRunDate(after: probe, timeZone: tz), next <= start.addingTimeInterval(60 * 3600) { found.append(next); probe = next }
+                    XCTAssertEqual(found, due, "\(zone) \(text) near \(change)")
+                }
+            }
+        }
+    }
+
+    func testStepsOfATime() throws {
+        XCTAssertNoThrow(try CronExpression("1/9223372036854775807 * * * *"))
+        for wrong in ["*/ * * * *", "*/x * * * *", "*/0 * * * *", "*/-1 * * * *", "1,,2 * * * *", "/5 * * * *", "1/2/3 * * * *", "*/9223372036854775808 * * * *", ", * * * *"] {
+            XCTAssertThrowsError(try CronExpression(wrong), wrong)
+        }
+    }
+
     // MARK: Mail
 
     private func mail(_ subject: String = "Hello") throws -> MailMessage { try MailMessage().from("shop@example.com").to("ann@example.com").subject(subject).text("Hi") }
