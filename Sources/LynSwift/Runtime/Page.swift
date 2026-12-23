@@ -21,7 +21,7 @@ public struct PageRedirectSignal: Error, Sendable {
     /// Extracts a foreign host if URL specifies a scheme or protocol-relative host (`//host`, `/\host`, `\\host`).
     /// Returns `nil` for safe relative paths, `""` for schemed URLs without host (`javascript:`, `mailto:`), or lowercase host.
     public static func targetHost(of rawUrl: String) -> String? {
-        var s = rawUrl
+        var s = Html.signs(rawUrl)
         while let first = s.first, first == " " || first == "\t" { s.removeFirst() }
         let norm = s.replacingOccurrences(of: "\\", with: "/")
         if norm.hasPrefix("//") {

@@ -116,6 +116,12 @@ public enum FilePermissions {
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
     }
 
+    /// The folder that a file is in; "" for a name alone. By bytes: a name may begin with a combining mark, which makes one
+    /// character of it and the `/`, and Foundation on Linux then takes the folder above.
+    static func folder(of path: String) -> String {
+        path.utf8.lastIndex(of: UInt8(ascii: "/")).map { $0 == path.startIndex ? "/" : String(path[..<$0]) } ?? ""
+    }
+
     /// A folder for the app in the system's folder for temporary files.
     ///
     /// On macOS each user has a temporary folder of their own. On Linux it is /tmp, for all users: there the name has the
@@ -141,7 +147,7 @@ public enum FilePermissions {
     }
 
     public static func writePrivateFile(_ data: Data, to path: String) throws {
-        let dir = (path as NSString).deletingLastPathComponent
+        let dir = folder(of: path)
         if !dir.isEmpty {
             try ensurePrivateDirectory(dir)
         }

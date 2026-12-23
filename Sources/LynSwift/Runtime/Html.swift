@@ -94,10 +94,10 @@ public indirect enum LynNode: Sendable {
                 inner = Html.escape(tv)
             } else if lowerTag == "style" {
                 inner = children.map { $0.renderRawText() }.joined()
-                    .replacingOccurrences(of: "</style", with: "<\\/style", options: .caseInsensitive)
+                    .replacingOccurrences(of: "</style", with: "<\\/style", options: [.caseInsensitive, .literal])
             } else if lowerTag == "script" {
                 inner = children.map { $0.renderRawText() }.joined()
-                    .replacingOccurrences(of: "</script", with: "<\\/script", options: .caseInsensitive)
+                    .replacingOccurrences(of: "</script", with: "<\\/script", options: [.caseInsensitive, .literal])
             } else {
                 inner = children.map { $0.renderHtml(selectValues: childSelectValues) }.joined()
             }
@@ -146,7 +146,7 @@ public enum Html {
     ]
 
     public static let urlAttrs: Set<String> = [
-        "href", "xlink:href", "src", "action", "formaction", "poster", "cite", "srcset"
+        "href", "xlink:href", "src", "action", "formaction", "poster", "cite", "srcset", "data"
     ]
 
     public static let imageUrlAttrs: Set<String> = [
@@ -157,20 +157,29 @@ public enum Html {
         "http", "https", "mailto", "tel", "sms", "blob"
     ]
 
+    /// Text as it can stand in HTML, also in an attribute's quotes. By bytes, not by Swift's characters: a quote with a
+    /// combining mark behind it is one Character that isn't `"`, and a browser reads a quote.
     public static func escape(_ s: String) -> String {
-        var out = ""
-        out.reserveCapacity(s.count)
-        for ch in s {
-            switch ch {
-            case "&": out.append("&amp;")
-            case "<": out.append("&lt;")
-            case ">": out.append("&gt;")
-            case "\"": out.append("&quot;")
-            case "'": out.append("&#039;")
-            default: out.append(ch)
+        var out: [UInt8] = []
+        out.reserveCapacity(s.utf8.count)
+        for b in s.utf8 {
+            switch b {
+            case UInt8(ascii: "&"): out += "&amp;".utf8
+            case UInt8(ascii: "<"): out += "&lt;".utf8
+            case UInt8(ascii: ">"): out += "&gt;".utf8
+            case UInt8(ascii: "\""): out += "&quot;".utf8
+            case UInt8(ascii: "'"): out += "&#039;".utf8
+            default: out.append(b)
             }
         }
-        return out
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// A text in which to look for signs such as / : . and \. A sign with a mark behind it (U+0301, U+FE0F) is one of Swift's
+    /// characters and isn't that sign, while browsers and file systems see the sign. Here all that isn't ASCII is U+FFFD, which
+    /// joins nothing.
+    static func signs(_ s: String) -> String {
+        s.utf8.allSatisfy { $0 < 0x80 } ? s : String(String.UnicodeScalarView(s.unicodeScalars.map { $0.isASCII ? $0 : "\u{FFFD}" }))
     }
 
     public static func normalizeAttrName(_ name: String) -> String {
@@ -191,7 +200,7 @@ public enum Html {
     public static func safeUrl(_ rawUrl: String, attr: String = "href") -> String {
         let lowerAttr = attr.lowercased()
         if lowerAttr == "srcset" {
-            let candidates = rawUrl.split(separator: ",", omittingEmptySubsequences: true)
+            let candidates = signs(rawUrl).split(separator: ",", omittingEmptySubsequences: true)
             for candidate in candidates {
                 let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
@@ -210,7 +219,7 @@ public enum Html {
         // Strip leading bytes <= 0x20 and remove \t, \n, \r anywhere
         var cleanedScalars: [UnicodeScalar] = []
         var skippingLeading = true
-        for scalar in rawUrl.unicodeScalars {
+        for scalar in signs(rawUrl).unicodeScalars {
             let v = scalar.value
             if v == 0x09 || v == 0x0A || v == 0x0D { continue }
             if skippingLeading && v <= 0x20 { continue }
@@ -277,8 +286,7 @@ public enum Html {
                 var cssParts: [String] = []
                 for (k, v) in map {
                     if v.isNull { continue }
-                    let valStr = escapeCssValue(v.coercedString)
-                    cssParts.append("\(k):\(valStr);")
+                    cssParts.append("\(escapeCss(k)):\(escapeCss(v.coercedString));")
                 }
                 if cssParts.isEmpty { return nil }
                 return "style=\"\(escape(cssParts.joined()))\""
@@ -302,21 +310,21 @@ public enum Html {
         return "\(name)=\"\(escape(strVal))\""
     }
 
-    private static func escapeCssValue(_ s: String) -> String {
-        var out = ""
-        for ch in s {
-            if ch == ";" || ch == "{" || ch == "}" {
-                out.append("\\")
-            }
+    /// Puts a backslash before ; { } and before a backslash that ends the text (it would escape the ; after it). Escapes that
+    /// are in it already (\201C, \;) stay as they are.
+    private static func escapeCss(_ s: String) -> String {
+        var out = String.UnicodeScalarView(), isEscape = false // (by code points, as in escape)
+        for ch in s.unicodeScalars {
+            if isEscape { isEscape = false } else if ch == "\\" { isEscape = true } else if ch == ";" || ch == "{" || ch == "}" { out.append("\\") }
             out.append(ch)
         }
-        if out.hasSuffix("\\") { out.append("\\") }
-        return out
+        if isEscape { out.append("\\") }
+        return String(out)
     }
 
     /// Escapes inline JS for safe inclusion inside `<script>...</script>` (H-27).
     public static func safeInlineScript(_ js: String) -> String {
-        js.replacingOccurrences(of: "</script", with: "<\\/script", options: .caseInsensitive)
-            .replacingOccurrences(of: "<!--", with: "<\\!--")
+        js.replacingOccurrences(of: "</script", with: "<\\/script", options: [.caseInsensitive, .literal])
+            .replacingOccurrences(of: "<!--", with: "<\\!--", options: .literal)
     }
 }
