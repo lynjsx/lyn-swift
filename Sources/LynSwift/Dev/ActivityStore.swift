@@ -196,11 +196,21 @@ struct ActivityStore: Sendable {
         let marks = marks()
         var out: [String: TaskState] = [:]
         for (task, run) in Self.newest(lastRuns(), marks.dead) {
-            let at = Int64(run["at"]?.stringValue?.prefix(16) ?? "") ?? 0
-            out[task, default: TaskState()].last = LastRun(startedAt: at / 1_000_000, durationMs: run["durationMs"]?.doubleValue, error: run["error"]?.stringValue)
+            out[task, default: TaskState()].last = Self.lastRun(run)
         }
         for task in marks.going { out[task, default: TaskState()].isRunning = true }
         return out
+    }
+
+    /// The last run of a task that came to its end; nil when none is kept.
+    func lastEnd(of task: ScheduledTask) -> LastRun? {
+        let all = Schedule.list(), keys = Self.taskKeys(all.map(\.name))
+        return all.firstIndex { $0 === task }.flatMap { lastRuns()[keys[$0]] }.map(Self.lastRun)
+    }
+
+    private static func lastRun(_ run: LynValue) -> LastRun {
+        let at = Int64(run["at"]?.stringValue?.prefix(16) ?? "") ?? 0
+        return LastRun(startedAt: at / 1_000_000, durationMs: run["durationMs"]?.doubleValue, error: run["error"]?.stringValue)
     }
 
     /// Takes the lock of Run now for the task with this key; nil while somebody else has it. Without a folder for locks there

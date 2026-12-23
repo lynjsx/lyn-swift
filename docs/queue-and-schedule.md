@@ -73,7 +73,7 @@ An error in the handler puts the job back, to try again after 5, then 10 seconds
 These commands are there for `lyns` too:
 
 ```bash
-./dist/app queue:status       # {"delayed": 0, "failed": 1, "pending": 0, "reserved": 0}
+./dist/app queue:status       # {"pending": 0, "delayed": 0, "reserved": 0, "failed": 1, "queues": {}}
 ./dist/app queue:failed       # the failed ones with their errors, as JSON
 ./dist/app queue:retry 4      # one again, or: queue:retry all
 ```

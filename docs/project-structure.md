@@ -29,7 +29,20 @@ The app has no `Package.swift`: `lyns` makes one in the cache folder and builds 
 see [Getting Started](getting-started.md).
 
 Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every
-`.lyns` file under a source folder belongs to the project, and so does every `.swift` file there and in `app/`.
+`.lyns` or `.lswift` file under a source folder belongs to the project, and so does every `.swift` file there and in `app/`.
+
+## File extensions
+
+A source file ends in `.lyns` or in `.lswift`: `Card.lyns` and `Card.lswift` are the same kind of file. Use the one you
+like, or both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the
+files: nothing in them changes, and addresses stay the same (`ui/pages/about.lswift` is still `/about`).
+
+`"extension"` in lyn.json says which one the generators write (`lyns make`, `lyns make:crud`, `lyns ui:add`, Studio's
+UI kit). `lyns new my-app --ext=lswift` starts an app with it. A component can't be in two files, so having both
+`Card.lyns` and `Card.lswift` declare `Card` is an error that names both files; the generators replace or refuse the
+file that is there, whichever extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lpy`, `.lrs`, `.lgo`).
 
 ## lyn.json
 
@@ -39,6 +52,7 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
   "sources": { "ui": "App" },
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lyns",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -63,6 +77,7 @@ doesn't know are ignored; one that looks like a misspelled `bootstrap` is named,
 | `sources` | The source folders. The name each one maps to isn't used in Swift, so a list (`["ui"]`) is as good | `{"ui": "App"}` |
 | `pages` | The pages folder; `false` for none (`@Route` endpoints still work) | `pages` in the first source folder |
 | `components` | The components folder: where `lyns ui:add`, Studio's UI kit and the generators put components | `components` in the first source folder |
+| `extension` | What the generators' files end in: `lyns` or `lswift`. Both are always read | `lyns` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | Generated code, builds and Studio's lists. A folder of its own: `lyns clear` removes it | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
@@ -149,6 +164,18 @@ These rules became stricter. An app that relied on the old ones has to change so
 - `@RateLimit` counts the addresses of one IPv6 network (/64) together. With `by: "email"`, the limit of an endpoint counts by the `email` in its JSON or form too, not only by one in the URL.
 - When a middleware refuses a function that a handler calls, the message of the caller's error is the `error` of the middleware's JSON. It was the JSON as text.
 - `${NAME}` in `.env` is what the program was started with, or else the file's `NAME`, wherever it stands. The file's came first, and only from a line above.
+- A `.env` that is there but can't be read, or that has a quote without an end, stops the app with a message that names the line. It ran without those settings before, so without production mode too.
+  A line that isn't UTF-8 is read as Latin-1.
+- Two files for one place are an error that names both: two pages or endpoints at one address, two layouts or two 404 pages in one folder. One of them won before, and nothing said which.
+- [Errors](security.md#development-tools) in development show their details only to a browser at this computer, and without passwords. Anybody else, also through a tunnel, reads what visitors read in production.
+- A request whose body ends before its `Content-Length` is answered with 400, and your code doesn't see it. A chunked body is decoded; it was passed on as it came. A body without a length is empty.
+- A line break or another control character in a header's value is left out, and an address in `Location` is written with `%…` for everything outside ASCII.
+- While the table `users` can't be read, the console answers 403, and its API 503. It opened without asking for whoever developed at that computer.
+- [Transactions](database.md#transactions) are tried again when SQLite says that the database is busy or locked. The word "locked" in any other error was enough before. After SQLite has ended a transaction by itself (a full disk), the
+  statements that follow in it are errors; they were written one by one. So is a script with a `COMMIT` of its own inside `Db.transaction`.
+- In a task's time, an empty part or step (`1,,2`, `*/`) can't be read: such a task never runs, and the log says so.
+- A sign-in with OAuth is refused with 502 when the provider's profile has no id. All such people had the same one, an empty text.
+- In the browser, a component can't make a `<script>` or a `<base>`, and an address in `data` is checked as the one in `src` is.
 - With an empty `LYN_ENV`, `APP_ENV` says whether this is production. An empty one meant that it isn't.
 - `Live.useRedis` publishes and reads with scripts. A Redis user whose rights are limited (ACL) needs `+eval`.
 
@@ -165,4 +192,23 @@ What else is new:
   until the numbers had passed those they had seen. A page also hears of a change that came while its first value was being read.
 - Studio's tab [Activity](studio.md#activity) shows sent mail and scheduled tasks. For that, the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio` while developing, and nothing in production
   ([what is kept](studio.md#what-is-kept-for-these-pages)).
-- `Request.isProxied` is gone. For the address of whoever asks, use `request.clientIp()`.
+- A quote with a combining mark behind it (`"` and U+0301) was not escaped in markup, so text of a visitor could end an attribute. It is now. **Update for this one**, whatever else you use. The same went for quotes in CSV files.
+- The app's database file may be replaced while the app runs: the next statement opens the new one.
+- One [island's](components.md#static-and-interactive) error in the browser leaves the others on the page alone, and a row that moves in a list keeps the focus and the selection of its field.
+- The next run of a task is right at midnight and when the clocks change.
+- An error names the file and the line of the statement in your `.lyns` file, also within a component and after markup of several lines.
+- The message of a migration that fails begins with its file's name. One whose file can't be read isn't rolled back; it counted as undone.
+- A `.lyns` file may end in `.lswift`: see [File extensions](#file-extensions).
+
+These public names are gone or have another shape. An app that uses one of them doesn't compile until it is changed:
+
+| Before | Now |
+| --- | --- |
+| `Request.isProxied` | `request.clientIp()` is the address of whoever asks |
+| `ProfiledRequest`, `ProfiledQuery`, `Profiler`'s `all()`, `record(…)`, `redactPayload(…)`, `redactSqlBindings(…)` | Gone: what the profiler keeps is for Studio's own page. [`ErrorLog.use`](auth-and-middleware.md#logging-errors) gets each error |
+| `AdminPanel.handle(_:rawPeerIp:)` | `handle(_:)`: the address is the request's own |
+| `AdminPanelConfig.requireLogin` is a `Bool` | A `Bool?`: `nil` asks for a sign-in once there is the table `users` |
+| `ComponentRegistry.collectRenderedAssets()` gives three values | Four: `hasSource` too |
+| `Permissions.deleteCustomPermission(_:)`, `deleteRole(id:)`, `deleteUserGroup(id:)` | The first one throws too, and all say whether there was one |
+| `PermissionObjectRecord.sources` is `[String]` | `[PermissionSource]` |
+| `try` before `.cron("…")` | Isn't needed: the compiler warns |

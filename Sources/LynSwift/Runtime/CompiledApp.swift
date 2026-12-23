@@ -44,6 +44,7 @@ public enum CompiledApp {
             let production = Env.isProduction()
             if let program = Bundle.main.executablePath, !ActivityStore.isTestRun { RunNow.app.current = .init(program: program, root: project.rootDir, service: CliApplication.flagValue("--service", in: args)) }
             if !production {
+                RunNow.removeOldRequests()
                 app.buildStatus = CliApplication.flagValue("--status", in: args)
                 if !args.contains("--no-hot") { try app.hot() }
                 try app.enableStudio()

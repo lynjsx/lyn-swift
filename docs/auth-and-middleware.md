@@ -382,4 +382,4 @@ func oauthDone(provider: String, req: Request) throws -> Response {
 OAuth 2. The sign-in uses PKCE and a signed state cookie of 10 minutes.
 
 `person.email` is only set when the provider says the address is confirmed. Microsoft doesn't say, so it is in `person.unverifiedEmail`: never use that to find an
-existing account.
+existing account. A profile without an id is refused (502).

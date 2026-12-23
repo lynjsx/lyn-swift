@@ -128,7 +128,7 @@ Every Lyn port answers it in this shape and draws it with the same view.
 Studio can read your database and act as any user, so it is strict:
 
 - It isn't there in production: `App.enableStudio() cannot be enabled in production (H-01)`.
-- Only a browser at this computer is answered (`Lyn Studio only accepts loopback connections`). A request that names another address, or a proxy, in any header came from elsewhere.
+- Only a browser at this computer is answered (`Lyn Studio is restricted to localhost unless an explicit guard is configured`). A request that names another address, or a proxy, in any header came from elsewhere.
 - The address has to be `localhost`, a name ending in `.localhost`, or an IP address. A name such as `myapp.test` is refused, since any website could point its name at your machine. Allow yours with
   `LYN_STUDIO_HOSTS=myapp.test`.
 - Requests from pages of other sites are refused.
@@ -156,4 +156,4 @@ The middle of a value in `.env` is hidden when its name contains `SECRET`, `KEY`
 The Profiler keeps its list in `.lyn-cache/studio-profiler.json`, readable by you only. What is under a name such as `password`, `token` or `apiKey` is taken out, wherever the request has it: the body, the URL, a function's
 arguments, a column in the SQL. So are the cookie and authorization headers and password hashes. A secret under another name stays: don't share the file.
 
-An error's text in Studio has no passwords either: those in an address (`redis://••••••••@cache.example`), after a name such as `token=`, and the secret values of `.env` are replaced. The server's log has the text as it was.
+An error's text in Studio has no passwords either: those in an address (`redis://••••••••@cache.example`), after `password=`, `passwd=` or `pwd=`, secrets in an address (`/reset?token=…`), and the secret values of `.env` are replaced. The server's log has the text as it was.

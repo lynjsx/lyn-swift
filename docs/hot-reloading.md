@@ -9,7 +9,7 @@
 
 | You change | What happens |
 | --- | --- |
-| A `.lyns` file, a `.swift` file in `ui/` or `app/`, `lyn.json`, `.env` | The app is built and started again. Open pages swap in the new page: what is in `state()` and `context()` stays, and so does the scroll position |
+| A `.lyns` or `.lswift` file, a `.swift` file in `ui/` or `app/`, `lyn.json`, `.env` | The app is built and started again. Open pages swap in the new page: what is in `state()` and `context()` stays, and so does the scroll position |
 | A `.css` file in `public/` | Only the style sheets are loaded again. Nothing is built |
 | Another file in `public/` | Nothing. Reload the page |
 

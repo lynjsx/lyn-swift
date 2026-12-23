@@ -48,7 +48,7 @@ enum RunNow {
         guard going.withLock({ $0.insert(id).inserted }) else { return .skipped }
         let answer = Locked<Result?>(nil), done = DispatchSemaphore(value: 0), app = app.current
         let thread = Thread {
-            answer.current = app.map { inProcess(of: $0, id, task) } ?? run(task, store)
+            answer.current = app.map { inProcess(of: $0, id, task, store) } ?? run(task, store)
             going.withLock { _ = $0.remove(id) }
             done.signal()
         }
@@ -58,10 +58,10 @@ enum RunNow {
         return answer.current ?? Result(status: "running")
     }
 
-    private static func inProcess(of app: App, _ id: String, _ task: ScheduledTask) -> Result {
+    private static func inProcess(of app: App, _ id: String, _ task: ScheduledTask, _ store: ActivityStore) -> Result {
         var template = Array((FilePermissions.temporaryFolder.current as NSString).appendingPathComponent("lyn-run-now-XXXXXX").utf8CString)
         guard let made = mkdtemp(&template) else { return .failed("Not run: there is no folder for its request (\(String(cString: strerror(errno))))") } // (only this user can open it)
-        let folder = String(cString: made), file = folder + "/run.json"
+        let folder = String(cString: made), file = folder + "/run.json", asked = ActivityStore.now() / 1_000_000
         defer { unlink(file); rmdir(folder) }
         do {
             try FilePermissions.writePrivateFile(LynValue.object(["id": .string(id), "server": .int(Int64(getpid()))]).toJSONData(), to: file)
@@ -77,7 +77,11 @@ enum RunNow {
                     return found.result
                 }
                 guard let ended else { continue }
-                // (without the file: the task cleared the folder for temporary files)
+                // Without the file: the task cleared the folder for temporary files. How it went is kept elsewhere too
+                if found == nil, access(file, F_OK) != 0, let last = store.lastEnd(of: task), last.startedAt >= asked {
+                    task.known.withLock { $0.last = last }
+                    return Result(status: last.status, durationMs: last.durationMs, error: last.error)
+                }
                 if found == nil && access(file, F_OK) == 0 { return .failed("The app ended before it ran the task (\(ended)): the server's log may say why") }
                 let why = "The task ended its process (\(ended))"
                 task.known.withLock { $0.last = ActivityStore.LastRun(startedAt: began ?? ActivityStore.now() / 1_000_000, durationMs: nil, error: why) }
@@ -93,6 +97,22 @@ enum RunNow {
         return (status, result, said["startedAt"]?.int64Value.map { ActivityStore.LastRun(startedAt: $0, durationMs: result.durationMs, error: result.error) })
     }
 
+    /// Removes the requests of servers that ended together with the task's process: nobody else does. Called when a server
+    /// starts, so one with this process' number is an earlier server's (in a container they all have the same).
+    static func removeOldRequests() {
+        let all = FilePermissions.temporaryFolder.current, me = Int64(getpid())
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: all)) ?? [] where name.wholeMatch(of: /lyn-run-now-[A-Za-z0-9]{6}/) != nil {
+            let folder = (all as NSString).appendingPathComponent(name), file = folder + "/run.json"
+            var info = stat()
+            guard lstat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else { continue }
+            // (one that was made just now may be without its file, or its task's process hasn't read it yet)
+            guard let made = (try? FileManager.default.attributesOfItem(atPath: folder))?[.modificationDate] as? Date, Date().timeIntervalSince(made) > 60 else { continue }
+            let server = FileManager.default.contents(atPath: file).flatMap { try? LynValue.parseJSON($0) }?["server"]?.int64Value
+            if let server, server > 0, server != me, server <= Int64(Int32.max), kill(pid_t(server), 0) == 0 || errno == EPERM { continue }
+            unlink(file); rmdir(folder)
+        }
+    }
+
     // MARK: The task's process
 
     /// `schedule:run --studio=<file>`: runs the one task that the file names.
@@ -106,7 +126,7 @@ enum RunNow {
         defer { removeWhenAlone() }
         func answer(_ r: Result, _ startedAt: Int64? = nil) {
             guard access(file, F_OK) == 0 else { return }
-            let said: LynValue = ["status": .string(r.status), "startedAt": startedAt.map { .int($0) } ?? .null, "durationMs": r.durationMs.map { .double($0) } ?? .null, "error": r.error.map { .string($0) } ?? .null]
+            let said: LynValue = ["server": server.map { .int($0) } ?? .null, "status": .string(r.status), "startedAt": startedAt.map { .int($0) } ?? .null, "durationMs": r.durationMs.map { .double($0) } ?? .null, "error": r.error.map { .string($0) } ?? .null]
             try? FilePermissions.writePrivateFile(said.toJSONData(), to: file)
         }
         guard let id = request?["id"]?.stringValue else {

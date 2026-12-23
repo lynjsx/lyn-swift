@@ -48,7 +48,10 @@ extension Studio {
         if json.utf8.count > 64 << 10 { throw RpcError("\"payload\" is longer than 64 KiB", status: 422) }
         let isBlank = json.utf8.allSatisfy { [0x20, 0x09, 0x0A, 0x0D].contains($0) }
         guard let payload = isBlank ? .null : try? LynValue.parseJSON(json, maxDepth: 100) else { throw RpcError("\"payload\" isn't valid JSON", status: 422) }
-        do { try Live.send(channel: channel, payload: payload) } catch { throw LynFrameworkError("The event wasn't published: \(error.localizedDescription)") }
+        do { try Live.send(channel: channel, payload: payload) } catch {
+            ErrorLog.report(error, at: "live/send in Lyn Studio")
+            throw LynFrameworkError("The event wasn't published: the server's log says why")
+        }
         return ["ok": true, "registered": .bool(Live.isRegistered(channel))]
     }
 

@@ -99,7 +99,8 @@ visitor without checking it.
 [Studio](studio.md) and `/_lyn/hmr` exist only outside production. They answer this computer only, refuse unknown host names (which stops DNS rebinding), requests from other sites and those that a proxy passed on, and
 are outside your middleware, so a CORS rule can't open them. A raw TCP forward (`ssh -R`, `ngrok tcp`) and a proxy that passes no address on look like you: see [Who can open Studio](studio.md#who-can-open-it).
 
-Only the same browser gets the source of your components for its debugger. Development error pages show code and SQL to whoever can reach the server: run each copy that others can reach in production mode.
+Only the same browser gets the source of your components for its debugger. An error's details (its text, the code around it, the SQL) are shown to a browser at this computer only,
+by the same rule, and without passwords and the secret values of `.env`; anybody else reads `Internal Server Error`. Still, run each copy that others can reach in production mode.
 
 ## What isn't safe yet
 

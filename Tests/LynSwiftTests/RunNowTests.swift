@@ -3,7 +3,7 @@ import XCTest
 
 /// Run now in an app that `lyns` made: the task runs in a process of its own. lyn-php's docs/studio-api.md, "Activity".
 final class RunNowTests: ServerTestCase {
-    private static let names = ["fine", "throws", "ends", "ends well", "crashes", "slow", "leaves", "who", "alone", "clears"]
+    private static let names = ["fine", "throws", "ends", "ends well", "crashes", "slow", "leaves", "goes on", "who", "alone", "clears", "clears and ends", "clears and throws"]
     private static let bootstrap = """
     import Foundation
     import LynSwift
@@ -36,11 +36,23 @@ final class RunNowTests: ServerTestCase {
             note("leaves")
             exit(3)
         }.withoutOverlapping()
+        Schedule.call("goes on") {
+            try "\\(ProcessInfo.processInfo.processIdentifier)".write(toFile: "pid", atomically: true, encoding: .utf8)
+            atexit { while access("end", F_OK) != 0 { usleep(20_000) } }
+        }
         Schedule.call("who") { note(Auth.user() == nil ? "nobody" : "somebody") }
         Schedule.call("alone") { note("alone") }.withoutOverlapping()
         Schedule.call("clears") {
             let file = CommandLine.arguments.first { $0.hasPrefix("--studio=") }!.dropFirst(9)
             try FileManager.default.removeItem(atPath: (String(file) as NSString).deletingLastPathComponent)
+        }
+        for name in ["clears and ends", "clears and throws"] {
+            Schedule.call(name) {
+                let file = CommandLine.arguments.first { $0.hasPrefix("--studio=") }!.dropFirst(9)
+                try FileManager.default.removeItem(atPath: (String(file) as NSString).deletingLastPathComponent)
+                if name == "clears and ends" { exit(4) }
+                throw LynFrameworkError("it threw")
+            }
         }
         app.routes.addEndpoint(EndpointRoute(pattern: "/signin", name: "signin", params: []) { request, _ in
             Auth.login(["id": "7", "name": "Ann"], request: request)
@@ -98,7 +110,11 @@ final class RunNowTests: ServerTestCase {
         XCTAssertEqual(try run(t, "ends")["error"], "The task ended its process (exit code 5)")
         XCTAssertEqual(try run(t, "ends well")["error"], "The task ended its process (exit code 0)", "exit(0) isn't the end of a task")
         XCTAssertTrue(try run(t, "crashes")["error"]?.stringValue?.hasPrefix("The task ended its process (signal ") ?? false)
-        XCTAssertEqual(try run(t, "clears")["error"], "The task ended its process (exit code 0)", "its result was in one of the temporary files that it cleared")
+        let clears = try run(t, "clears")
+        XCTAssertEqual(clears["status"], "ran", "how it went is known, though the task cleared the temporary files: \(clears)"); XCTAssertEqual(clears["error"], .null); XCTAssertNotNil(clears["durationMs"]?.doubleValue)
+        XCTAssertEqual(try task(t, "clears")["lastRun"]?["status"], "ran")
+        XCTAssertEqual(try run(t, "clears and ends")["error"], "The task ended its process (exit code 4)", "not how it went before")
+        XCTAssertEqual(try run(t, "clears and throws")["error"], "it threw")
         XCTAssertEqual(try task(t, "clears")["running"], false)
         for name in ["ends", "ends well", "crashes"] { XCTAssertEqual(try task(t, name)["lastRun"]?["status"], "failed", name); XCTAssertEqual(try task(t, name)["running"], false, name) }
         XCTAssertTrue(app.process.isRunning)
@@ -181,6 +197,27 @@ final class RunNowTests: ServerTestCase {
         XCTAssertEqual(p.terminationStatus, 5, "it ran"); XCTAssertEqual(runs(dir).last, "ends")
         XCTAssertFalse(FileManager.default.fileExists(atPath: alone), "nobody else would remove its request")
 
+        // Its server ends while the task runs: the request is removed when the task has ended
+        let orphan = try folder() + "/run", request = orphan + "/run.json", server = Process()
+        try FileManager.default.createDirectory(atPath: orphan, withIntermediateDirectories: true)
+        try FileManager.default.removeItem(atPath: dir + "/go")
+        server.executableURL = URL(fileURLWithPath: "/bin/sh"); server.arguments = ["-c", "printf '{\"id\": \"\(Self.names.firstIndex(of: "slow")!):slow\", \"server\": %s}' $$ > '\(request)'; '\(program)' schedule:run '\(RunNow.flag)\(request)' --dir '\(dir)' & wait"]
+        let began = runs(dir).filter { $0 == "slow began" }.count
+        try server.run()
+        waitUntil("it began") { runs(dir).filter { $0 == "slow began" }.count == began + 1 }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: request), "its server may still read it")
+        kill(server.processIdentifier, SIGKILL); server.waitUntilExit() // (terminate() would end the task too)
+        try "".write(toFile: dir + "/go", atomically: true, encoding: .utf8)
+        waitUntil("its request is removed") { !FileManager.default.fileExists(atPath: orphan) }
+        XCTAssertEqual(runs(dir).last, "slow ended")
+
+        // A process that goes on when its task has ended: the system is told that somebody noticed its end
+        XCTAssertEqual(try start("goes on").status, "ran")
+        let pid = try XCTUnwrap(pid_t(try String(contentsOfFile: dir + "/pid", encoding: .utf8)))
+        XCTAssertEqual(kill(pid, 0), 0, "it goes on")
+        try "".write(toFile: dir + "/end", atomically: true, encoding: .utf8)
+        waitUntil("no process is left, not one that has ended either") { kill(pid, 0) != 0 }
+
         // A task that the bootstrap doesn't know, and a program that isn't there
         let other = Schedule.call("made elsewhere") {}
         XCTAssertEqual(RunNow.start("\(Self.names.count):made elsewhere", other, store).error, "`schedule:run` doesn't know this task: register it in the bootstrap")
@@ -188,6 +225,31 @@ final class RunNowTests: ServerTestCase {
         XCTAssertTrue(try start("who").error?.contains("Can't start") ?? false)
         RunNow.app.current = .init(program: "/usr/bin/true", root: dir, service: nil)
         XCTAssertEqual(try start("who").error, "The app ended before it ran the task (exit code 0): the server's log may say why")
+    }
+
+    func testRequestsOfServersThatEndedAreRemoved() throws {
+        let all = FilePermissions.temporaryFolder.current, old = Date().addingTimeInterval(-120)
+        func request(_ name: String, _ said: String?, made: Date) throws -> String {
+            let folder = all + name
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            addTeardownBlock { try? FileManager.default.removeItem(atPath: folder) }
+            try said?.write(toFile: folder + "/run.json", atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: made], ofItemAtPath: folder)
+            return folder
+        }
+        let gone = Process(); gone.executableURL = URL(fileURLWithPath: "/usr/bin/true"); try gone.run(); gone.waitUntilExit()
+        let ended = gone.processIdentifier
+        let removed = [
+            try request("lyn-run-now-aaaaaa", "{\"id\": \"0:a\", \"server\": \(ended)}", made: old), try request("lyn-run-now-aaaaab", "{\"status\": \"running\", \"server\": \(ended)}", made: old),
+            try request("lyn-run-now-aaaaac", "{\"id\": \"0:a\", \"server\": \(getpid())}", made: old), try request("lyn-run-now-aaaaad", nil, made: old), try request("lyn-run-now-aaaaae", "{\"id\"", made: old),
+        ]
+        let kept = [
+            try request("lyn-run-now-aaaaba", "{\"id\": \"0:a\", \"server\": \(getppid())}", made: old), try request("lyn-run-now-aaaabb", "{\"id\": \"0:a\", \"server\": \(ended)}", made: Date()),
+            try request("lyn-run-now-aaaabc", nil, made: Date()), try request("lyn-run-now-of-mine", nil, made: old),
+        ]
+        RunNow.removeOldRequests()
+        for f in removed { XCTAssertFalse(FileManager.default.fileExists(atPath: f), f) }
+        for f in kept { XCTAssertTrue(FileManager.default.fileExists(atPath: f), f) }
     }
 
     func testAProgramThatATaskStartsHasNoneOfItsLocks() throws {

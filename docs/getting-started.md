@@ -174,6 +174,8 @@ print(key ?? "none", port, verbose, mode, Env.isProduction())
 Values may be quoted, and lines may start with `export`. `${OTHER}` in a value is what the program was started with, or else the file's own `OTHER`, also when it stands
 further down; `${OTHER:-fallback}` is for when that is empty. In single quotes it is text.
 
+A `.env` that can't be read, or in which a quote has no end, stops the app with a message, and until then counts as production. A line that isn't UTF-8 is read as Latin-1.
+
 What the program is started with wins over the file: `APP_ENV=production ./dist/app` runs in production, whatever `.env` says.
 
 | Variable | Used for |

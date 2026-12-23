@@ -104,13 +104,17 @@ final class StudioActivityTests: ServerTestCase {
             let live = f.ask("live"), sent = f.ask("live/send", #"{"channel": "news", "payload": "1"}"#)
             XCTAssertEqual(live.status, 200); XCTAssertEqual(sent.status, 500)
             XCTAssertEqual(try live.json()["events"], .null); XCTAssertNotNil(try live.json()["error"]?.stringValue); XCTAssertEqual(try live.json()["channels"]?.arrayValue?.count, 1)
-            XCTAssertTrue(sent.body.contains("The event wasn't published: "), sent.body)
+            XCTAssertTrue(sent.body.contains("The event wasn't published: the server's log says why"), sent.body)
             for part in ["S3cr", "et@1", "et%401"] { XCTAssertFalse((live.body + sent.body).contains(part), "\(live.body) \(sent.body)") }
         }
         Live.useMercure(hubUrl: "https://hub.example/.well-known/mercure", publisherKey: "k3y-of-the-hub")
         Outbound.mock { _, _, _, _ in .init(status: 401) }
         XCTAssertEqual(try f.studio("live")["error"], "The events are with the Mercure hub, which gives no list of them"); XCTAssertEqual(try f.studio("live")["scope"], "process")
-        XCTAssertEqual(try f.refused("live/send", #"{"channel": "news", "payload": "1"}"#), "500 The event wasn't published: The Mercure hub answered 401")
+        let logged = Locked<[String]>([])
+        ErrorLog.use { e, place in logged.withLock { $0.append("\(place): \(e.localizedDescription)") } }
+        defer { ErrorLog.use(nil) }
+        XCTAssertEqual(try f.refused("live/send", #"{"channel": "news", "payload": "1"}"#), "500 The event wasn't published: the server's log says why")
+        XCTAssertEqual(logged.current.first, "live/send in Lyn Studio: The Mercure hub answered 401")
         Outbound.mock { _, _, _, _ in .init(status: 200) }
         XCTAssertEqual(try f.studio("live/send", ["channel": "news", "payload": "1"])["registered"], true)
         // One whose error has a password in it

@@ -6,7 +6,7 @@
 
 | Command | Does |
 | --- | --- |
-| `lyns new <dir>` | Makes an app. `--minimal` leaves out the database migration, `--api` makes endpoints and no pages. `--saas` makes the same as without an option. See [Project Structure](project-structure.md#what-lyns-new-writes) |
+| `lyns new <dir>` | Makes an app. `--minimal` leaves out the database migration, `--api` makes endpoints and no pages. `--ext=lswift`: files that end in [`.lswift`](project-structure.md#file-extensions). `--saas` makes the same as without an option. See [Project Structure](project-structure.md#what-lyns-new-writes) |
 | `lyns serve [dir]` | Builds the app, runs it, and does both again when a file changes: [Hot Reloading](hot-reloading.md) |
 | `lyns build [dir]` | Makes one optimized program, `dist/app`: [Building and Deploying](building-and-deploying.md). `--out=release` for another folder |
 | `lyns check [dir]` | Looks for mistakes: see [below](#check) |
@@ -27,7 +27,7 @@
 | `--split` | Off | Start each [service](microservices.md) as a program of its own too. `--replicas 2`: each twice |
 | `--service analytics` | | Run as this [service](microservices.md) |
 
-Options take their value after a space or `=`. If the port is taken: `Failed to bind 127.0.0.1:8080 (errno 48)`.
+Options take their value after a space or `=`. If the port is taken: `Port 8080 is in use: another program listens there. Stop it, or take another port with --port`.
 
 ### check
 
@@ -86,7 +86,7 @@ They work on the database of the app in the current folder, or in `[dir]` or `--
 | `lyns make:crud Post [dir]` | `ui/pages/PostManager.lyns`, a page over a table. `--virtual`, `--public`, `--fields=title,price:float`: see [UI Components](ui-components.md#a-page-over-a-table) |
 | `lyns ui:list`, `ui:add`, `ui:export`, `ui:install` | [UI Components](ui-components.md) |
 
-They go to the folders that `lyn.json` names. A file that is there stays, unless you add `--force`.
+They go to the folders that `lyn.json` names, with the ending that its [`extension`](project-structure.md#file-extensions) says. A file that is there stays, unless you add `--force`; `Card.lswift` counts as `Card.lyns` does.
 
 ## Jobs, schedules, services
 
@@ -108,5 +108,5 @@ These run in your app, which `lyns` builds first. The program that `lyns build` 
 | --- | --- |
 | `lyns version` | |
 | `lyns lsp` | The [language server](editors.md) |
-| `lyns cache` | Compiles the `.lyns` files to `.lyn-cache/generated/`, for a look. Nothing uses them |
+| `lyns cache` | Compiles the `.lyns` and `.lswift` files to `.lyn-cache/generated/`, for a look. Nothing uses them |
 | `lyns hmr` | Prints a line about hot reloading |

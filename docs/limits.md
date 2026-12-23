@@ -66,6 +66,7 @@ Call functions such as `fileSize` from `.lyns` files: the word `await` itself is
 | JSON or plain form to an endpoint | 1 MB |
 | Form with files | 50 MB and 1000 parts, read into memory; one file for each field name |
 | Request headers | 64 KB |
+| A body that is shorter than its `Content-Length` | 400. A chunked one is decoded, and has the same limits |
 | Time to send a request | 15 seconds between two parts of it |
 | Live channels | 32 in a page |
 | Rate limit counters in memory | 10,000 |

@@ -160,7 +160,7 @@ Answers are sent whole. There are no streams: see [Limits](limits.md#requests).
 | --- | --- |
 | `RpcError("Gone", status: 410, data: ["since": 2024])` | 410 `{"data":{"since":2024},"error":"Gone"}`. The status is 400 if you leave it out |
 | `ValidationError`, from `validate` | 422, with the messages in `data.errors` |
-| Any other error | 500 `{"error":"Internal Server Error"}`. In development, the error's text |
+| Any other error | 500 `{"error":"Internal Server Error"}`. In development, at the same computer, the error's text |
 
 ## Validation
 

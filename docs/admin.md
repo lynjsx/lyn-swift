@@ -148,7 +148,7 @@ Other settings: `title`, `prefix: "/back-office"`, `builtInLogin: false` (no sig
 Who signs in at the console is signed in there only: in your app `Auth.user()` stays who it was. A user of your app who has the `ability` needs no second sign-in.
 
 Abilities, of the console and of items, are asked of everyone, also of those who sign in with `LYN_ADMIN_PASSWORD`: without the role `Admin` above they see
-`Your account does not hold the required ability 'admin.access'`. Someone who is in may use every item without an `ability`. Roles are [another matter](#who-may-change-roles).
+`Signed-in account lacks the required 'admin.access' permission.`. Someone who is in may use every item without an `ability`. Roles are [another matter](#who-may-change-roles).
 
 ### Signing in
 
@@ -156,7 +156,8 @@ With a password from the environment, the name is `LYN_ADMIN_USER`, or `admin`. 
 it contains `$`. More than 10 attempts a minute from one address get 429, and so do more than 20 in five minutes at one account. An address that signed in to the account before isn't held up by the others.
 
 Who signed in stays signed in until the password changes, or the account is gone or no admin any more: the next click then asks again.
-When the database with the accounts can't be read, the answer is an error (500): nobody comes in, also not at this computer, and who was signed in still is once it is back.
+When the table with the accounts can't be read, nobody comes in, also not at this computer: the pages answer 403 and the API 503, and the server's log says why. Who was signed in still is once it is back. A password from the
+environment, a `guard` and an `authenticate` need no table, so they go on.
 
 While developing, on this machine:
 
@@ -233,4 +234,4 @@ curl -b jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' -d '{"id":"b
 | `DELETE rbac/permissions`, `rbac/roles`, `rbac/groups` | `{"key": …}` or `{"id": …}` |
 | `GET rbac/inspect?userId=7&check=orders.view` | The roles and permissions of a user |
 
-Errors look like `{"error":"Forbidden: missing ability 'orders.purge'"}`, with 401 for nobody signed in, 403 for not allowed and 422 for failed validation.
+Errors look like `{"error":"Forbidden"}`, with 401 for nobody signed in, 403 for not allowed, 422 for failed validation, and 503 while the accounts can't be read.
