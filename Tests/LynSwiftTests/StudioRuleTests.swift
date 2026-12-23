@@ -68,7 +68,7 @@ final class StudioRuleTests: ServerTestCase {
         XCTAssertEqual(columns("SELECT * FROM t WHERE (SELECT * FROM t LIMIT 1) = ?"), ["?"])
         // Brackets that nobody closes, and many values: a request waits for them
         let start = Date()
-        for (begin, part, times) in [("(", "(", 190_000), ("VALUES (", "(", 190_000), ("CASE ", "CASE ", 38_000), ("", "? ", 90_000), ("", "$a ", 60_000), ("", "a=?1 OR ", 20_000), ("INSERT INTO t (a, b) SELECT 1, 2 ", "UNION SELECT ?, ? ", 10_000), (String(repeating: "a = (", count: 490), "?,", 90_000)] {
+        for (begin, part, times) in [("(", "(", 190_000), ("VALUES (", "(", 190_000), ("CASE ", "CASE ", 38_000), ("", "? ", 90_000), ("", "$a ", 60_000), ("", "a=?1 OR ", 20_000), ("INSERT INTO t (a, b) SELECT 1, 2 ", "UNION SELECT ?, ? ", 10_000), (String(repeating: "a = (", count: 490), "?,", 90_000), ("SELECT ", "'it', ", 30_000), ("SELECT ", "a AS b, ? AS a, ", 10_000)] {
             _ = columns(begin + String(repeating: part, count: times) + " ?", 100)
         }
         XCTAssertEqual(columns(String(repeating: "(", count: 600) + " ?"), ["?"])

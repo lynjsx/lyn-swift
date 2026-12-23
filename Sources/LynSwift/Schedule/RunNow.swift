@@ -99,9 +99,11 @@ enum RunNow {
     static func child(_ file: String, cacheDir: String) -> Int32 {
         signal(SIGPIPE, SIG_IGN) // (what it prints goes to a server that may end before it)
         let request = FileManager.default.contents(atPath: file).flatMap { try? LynValue.parseJSON($0) }
-        // When that server is gone, also before this began, nobody else removes the file
+        // When that server is gone, nobody else removes the file: it may be gone already, and the task may end this process
         let server = request?["server"]?.int64Value
-        defer { if let server, getppid() != server { unlink(file); rmdir((file as NSString).deletingLastPathComponent) } }
+        func removeWhenAlone() { if let server, getppid() != server { unlink(file); rmdir((file as NSString).deletingLastPathComponent) } }
+        removeWhenAlone()
+        defer { removeWhenAlone() }
         func answer(_ r: Result, _ startedAt: Int64? = nil) {
             guard access(file, F_OK) == 0 else { return }
             let said: LynValue = ["status": .string(r.status), "startedAt": startedAt.map { .int($0) } ?? .null, "durationMs": r.durationMs.map { .double($0) } ?? .null, "error": r.error.map { .string($0) } ?? .null]

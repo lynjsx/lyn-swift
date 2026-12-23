@@ -170,6 +170,15 @@ final class RunNowTests: ServerTestCase {
         XCTAssertEqual(try start("who").status, "skipped"); release()
         XCTAssertEqual(try start("who").status, "ran")
 
+        // The server that asked is gone, and the task ends its process
+        let alone = try folder() + "/run", file = alone + "/run.json", p = Process()
+        try FileManager.default.createDirectory(atPath: alone, withIntermediateDirectories: true)
+        try LynValue.object(["id": Self.id("ends"), "server": 1]).toJSONString().write(toFile: file, atomically: true, encoding: .utf8)
+        p.executableURL = URL(fileURLWithPath: program); p.arguments = ["schedule:run", RunNow.flag + file, "--dir", dir]
+        try p.run(); p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 5, "it ran"); XCTAssertEqual(runs(dir).last, "ends")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: alone), "nobody else would remove its request")
+
         // A task that the bootstrap doesn't know, and a program that isn't there
         let other = Schedule.call("made elsewhere") {}
         XCTAssertEqual(RunNow.start("\(Self.names.count):made elsewhere", other, store).error, "`schedule:run` doesn't know this task: register it in the bootstrap")

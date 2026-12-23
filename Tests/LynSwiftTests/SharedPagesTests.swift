@@ -7,7 +7,7 @@ final class SharedPagesTests: ServerTestCase {
     override func setUp() { super.setUp(); Cache.reset(); RemoteRegistry.reset() }
     override func tearDown() { Cache.reset(); RemoteRegistry.reset(); super.tearDown() }
 
-    /// lyn-php's src/Dev/ui at the commit named in Fixtures/studio-api.shapes: the one place with their hashes.
+    /// lyn-php's src/Dev/ui at 526536b: the one place with their hashes. (test/fake-dom.js and test/pages are its test files of that commit.)
     private static let files = [
         "studio.html": "1af507295f019ce5d2013dccbcea52c4df0565350ab44c1b7bfd67b395355c7c",
         "studio-graph.js": "7fa92d536a4584e9d39c6a51505d993c2cf44e47338fc7f1133c532c4e035125",

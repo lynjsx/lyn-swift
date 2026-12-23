@@ -216,6 +216,14 @@ final class InputAndStorageTests: ServerTestCase {
         XCTAssertEqual(try names(), ["try 2"])
     }
 
+    /// What a visitor sends as JSON: half of a character isn't text.
+    func testHalfASurrogatePairIsRefused() throws {
+        XCTAssertEqual(try LynValue.parseJSON(#"["\ud83d\ude00", "\u00e9", "\uFFFD"]"#), ["\u{1F600}", "é", "\u{FFFD}"])
+        for text in [#""\ud83d""#, #""\ud83dx""#, #""\ud83d\u0041""#, #""\ud83d\ud83d""#, #""\ude00""#, #""\ud83d\ude0""#, #""\ud8""#, #"{"\ud83d": 1}"#] {
+            XCTAssertThrowsError(try LynValue.parseJSON(text), text) { XCTAssertEqual(($0 as? RpcError)?.status, 400, "\(text): \($0)") }
+        }
+    }
+
     func testATextAreasFirstLineBreak() {
         let values: [(LynAttrValue, String)] = [
             (.string("a\n"), "a\n"), (.string("\na"), "\n\na"), (.string("\r\n<"), "\n\r\n&lt;"), (.string("\ra"), "\n\ra"), (.string(""), ""), (.value(.string("\nb")), "\n\nb"),

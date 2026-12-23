@@ -623,6 +623,23 @@ final class StudioContractTests: ServerTestCase {
         XCTAssertTrue([200, 409].contains(answer.status), answer.body)
     }
 
+    /// A database file that is damaged in one place.
+    func testATableThatCantBeReadDoesntHideTheOthers() throws {
+        let f = try FullApp(self), path = f.dir + "/damaged.sqlite"
+        try Db.connect("sqlite:\(path)", wal: false)
+        for sql in ["CREATE TABLE a (id INTEGER PRIMARY KEY)", "INSERT INTO a DEFAULT VALUES", "CREATE TABLE broken (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO broken (name) VALUES ('x')", "CREATE TABLE c (id INTEGER PRIMARY KEY)"] { try Db.execute(sql) }
+        let page = try XCTUnwrap(try Db.query("SELECT rootpage FROM sqlite_master WHERE name = 'broken'").first?["rootpage"]?.int64Value)
+        let size = try XCTUnwrap(try Db.query("PRAGMA page_size").first?["page_size"]?.int64Value)
+        try Db.connection().close()
+        let file = try XCTUnwrap(FileHandle(forUpdatingAtPath: path))
+        try file.seek(toOffset: UInt64((page - 1) * size)); try file.write(contentsOf: Data(repeating: 0xFF, count: Int(size))); try file.close()
+        try Db.connect("sqlite:\(path)", wal: false)
+        let tables = try XCTUnwrap(try f.studio("db/tables")["tables"]?.arrayValue)
+        XCTAssertEqual(tables.map { $0["name"] }, ["a", "broken", "c"]); XCTAssertEqual(tables.map { $0["rows"] }, [1, .null, 0])
+        XCTAssertTrue(tables[1]["error"]?.stringValue?.contains("malformed") ?? false, "\(tables[1])"); XCTAssertNil(tables[0]["error"])
+        XCTAssertTrue(try f.refused("db/rows?table=broken").hasPrefix("500 ")); XCTAssertEqual(try f.studio("db/rows?table=a")["items"]?.arrayValue?.count, 1)
+    }
+
     func testTwoAtOnceDoTheWorkOnce() throws {
         FullApp.gitHub()
         let f = try FullApp(self), app = f.app
