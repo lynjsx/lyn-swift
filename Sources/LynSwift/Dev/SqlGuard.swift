@@ -9,7 +9,7 @@ struct SqlToken: Equatable {
     /// A name without its quotes, a word as it is.
     var plain: String {
         guard kind == .name || kind == .string, let close = text.last else { return text }
-        return String(text.dropFirst().dropLast()).replacingOccurrences(of: "\(close)\(close)", with: "\(close)")
+        return String(text.dropFirst().dropLast()).replacingOccurrences(of: "\(close)\(close)", with: "\(close)", options: .literal)
     }
 
     struct Unclear: Error { let reason: String }

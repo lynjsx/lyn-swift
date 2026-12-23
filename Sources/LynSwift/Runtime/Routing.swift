@@ -144,15 +144,7 @@ public final class RouteTable: @unchecked Sendable {
     /// Canonicalizes paths for H-09 (collapses `//`, strips trailing `/` except root, encodes `\` as `%5C`). Control
     /// characters are encoded too: browsers leave out tabs and line breaks, so `/<tab>/evil.example` would be another site.
     public static func canonicalPath(_ path: String) -> String {
-        var p = path.unicodeScalars.map { $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F ? String(format: "%%%02X", $0.value) : String($0) }.joined()
-        while p.contains("//") {
-            p = p.replacingOccurrences(of: "//", with: "/")
-        }
-        if !p.hasPrefix("/") { p = "/" + p }
-        if p.count > 1 && p.hasSuffix("/") {
-            p.removeLast()
-        }
-        return p
+        "/" + path.parts(at: "/").joined(separator: "/").unicodeScalars.map { $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F ? String(format: "%%%02X", $0.value) : String($0) }.joined()
     }
 
     public static func normalizePattern(_ pattern: String) -> String {
@@ -220,11 +212,7 @@ public final class RouteTable: @unchecked Sendable {
     }
 
     public static func match(segments: [RouteSegment], path: String) -> [String: LynValue]? {
-        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let pathSegs: [String] = trimmed.isEmpty ? [] : trimmed.split(separator: "/").map {
-            let s = String($0)
-            return s.removingPercentEncoding ?? s
-        }
+        let pathSegs: [String] = path.parts(at: "/").map { $0.removingPercentEncoding ?? $0 }
         var params: [String: LynValue] = [:]
         var pi = 0
         for (si, seg) in segments.enumerated() {
@@ -359,7 +347,7 @@ public final class RouteTable: @unchecked Sendable {
     public func handlePage(_ request: Request, hmrPath: String? = nil, rpcPath: String = ServerRegistry.defaultPath, runtimePath: String = BrowserRuntime.defaultPath) -> Response {
         let canonical = Self.canonicalPath(request.path)
         // H-09 canonical redirect (never produces //host or /\host)
-        if request.path != canonical && !request.path.isEmpty {
+        if !request.path.isExactly(canonical) && !request.path.isEmpty {
             let location = request.queryString.isEmpty ? canonical : "\(canonical)?\(request.queryString)"
             return Response.redirect(location, status: 308)
         }

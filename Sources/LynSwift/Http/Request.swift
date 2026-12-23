@@ -122,13 +122,13 @@ public struct Request: Sendable {
     public static func splitTarget(_ uri: String) -> (path: String, query: String) {
         var target = uri
         // Strip explicit scheme://host only (RFC 9112 absolute-form)
-        if let schemeRange = target.range(of: "://") {
+        if let schemeRange = target.range(of: "://", options: .literal) {
             let schemePart = target[..<schemeRange.lowerBound]
             if !schemePart.isEmpty && schemePart.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == "." }) {
                 let afterScheme = target[schemeRange.upperBound...]
-                if let slashIdx = afterScheme.firstIndex(of: "/") {
+                if let slashIdx = afterScheme.firstPlace(of: "/") {
                     target = String(afterScheme[slashIdx...])
-                } else if let qIdx = afterScheme.firstIndex(of: "?") {
+                } else if let qIdx = afterScheme.firstPlace(of: "?") {
                     target = "/" + String(afterScheme[qIdx...])
                 } else {
                     target = "/"
@@ -136,12 +136,12 @@ public struct Request: Sendable {
             }
         }
         // Strip fragment
-        if let hashIdx = target.firstIndex(of: "#") {
+        if let hashIdx = target.firstPlace(of: "#") {
             target = String(target[..<hashIdx])
         }
-        if let qIdx = target.firstIndex(of: "?") {
+        if let qIdx = target.firstPlace(of: "?") {
             let p = String(target[..<qIdx])
-            let q = String(target[target.index(after: qIdx)...])
+            let q = target.rest(after: qIdx)
             return (p.isEmpty ? "/" : p, q)
         }
         return (target.isEmpty ? "/" : target, "")
@@ -150,10 +150,10 @@ public struct Request: Sendable {
     public static func parseQueryString(_ qs: String) -> [String: String] {
         guard !qs.isEmpty else { return [:] }
         var out: [String: String] = [:]
-        for pair in qs.split(separator: "&", omittingEmptySubsequences: true) {
-            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            let rawKey = String(parts[0]).replacingOccurrences(of: "+", with: " ", options: .literal)
-            let rawVal = parts.count > 1 ? String(parts[1]).replacingOccurrences(of: "+", with: " ", options: .literal) : ""
+        for pair in qs.parts(at: "&") {
+            let parts = pair.parts(at: "=", maxSplits: 1, omittingEmpty: false)
+            let rawKey = parts[0].replacingOccurrences(of: "+", with: " ", options: .literal)
+            let rawVal = parts.count > 1 ? parts[1].replacingOccurrences(of: "+", with: " ", options: .literal) : ""
             let k = rawKey.removingPercentEncoding ?? rawKey
             let v = rawVal.removingPercentEncoding ?? rawVal
             out[k] = v
@@ -164,11 +164,11 @@ public struct Request: Sendable {
     public static func parseCookies(_ header: String) -> [String: String] {
         guard !header.isEmpty else { return [:] }
         var out: [String: String] = [:]
-        for part in header.split(separator: ";") {
+        for part in header.parts(at: ";") {
             let trimmed = part.trimmingCharacters(in: .whitespaces)
-            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            guard let eq = trimmed.firstPlace(of: "=") else { continue }
             let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
-            let val = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            let val = trimmed.rest(after: eq).trimmingCharacters(in: .whitespaces)
             if !name.isEmpty {
                 out[name] = val.removingPercentEncoding ?? val
             }
@@ -364,7 +364,7 @@ public struct Request: Sendable {
     // MARK: - Bounded Multipart Parser (H-06: MAX_MULTIPART_PARTS = 1000)
 
     public static func extractBoundary(from contentType: String) -> String? {
-        for part in contentType.split(separator: ";").dropFirst() {
+        for part in contentType.parts(at: ";").dropFirst() {
             let trimmed = part.trimmingCharacters(in: .whitespaces)
             if trimmed.lowercased().hasPrefix("boundary=") {
                 var b = String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespaces)
@@ -437,10 +437,10 @@ public struct Request: Sendable {
 
             var disp = ""
             var partMime = "application/octet-stream"
-            for line in rawHeaders.split(whereSeparator: { $0 == "\r" || $0 == "\n" }) {
-                if let colon = line.firstIndex(of: ":") {
+            for line in rawHeaders.parts(at: "\n").flatMap({ $0.parts(at: "\r") }) {
+                if let colon = line.firstPlace(of: ":") {
                     let hk = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                    let hv = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    let hv = line.rest(after: colon).trimmingCharacters(in: .whitespaces)
                     if hk == "content-disposition" { disp = hv }
                     if hk == "content-type" { partMime = hv }
                 }
@@ -458,9 +458,9 @@ public struct Request: Sendable {
 
     private static func extractHeaderParam(_ param: String, from header: String) -> String? {
         let needle = "\(param)=\""
-        guard let r = header.range(of: needle, options: .caseInsensitive) else { return nil }
+        guard let r = header.range(of: needle, options: [.caseInsensitive, .literal]) else { return nil }
         let rest = header[r.upperBound...]
-        guard let endQuote = rest.firstIndex(of: "\"") else { return nil }
+        guard let endQuote = rest.firstPlace(of: "\"") else { return nil }
         return String(rest[..<endQuote])
     }
 }

@@ -129,7 +129,7 @@ public struct Cors: MiddlewareProtocol, Sendable {
             let res = try next(request)
             return isWildcard ? res : res.addingVary("Origin") // (or a cache gives this answer, without the headers, to the sites allowed)
         }
-        let matched = isWildcard || allowedOrigins.contains { $0.caseInsensitiveCompare(origin) == .orderedSame }
+        let matched = isWildcard || allowedOrigins.contains { $0.lowercased().isExactly(origin.lowercased()) }
 
         if request.method == "OPTIONS" {
             var res = Response.noContent()

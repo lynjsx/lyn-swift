@@ -134,10 +134,10 @@ public final class HttpServer: @unchecked Sendable {
         var byName: [String: String] = [:]
         var sent: [(name: String, value: String)] = []
         for line in lines {
-            guard let colon = line.firstIndex(of: ":"), colon != line.startIndex, !line.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else { return nil }
+            guard let colon = line.firstPlace(of: ":"), colon != line.startIndex, !line.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else { return nil }
             let name = String(line[..<colon])
             guard name.utf8.allSatisfy(isToken) else { return nil }
-            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            let value = line.rest(after: colon).trimmingCharacters(in: .whitespaces)
             sent.append((name: name, value: value))
             let key = name.lowercased()
             if let before = byName[key] {
@@ -246,7 +246,7 @@ public final class HttpServer: @unchecked Sendable {
         let decoded = once.removingPercentEncoding ?? once
         let plain = Html.signs(decoded)
         if plain.contains("\0") || plain.contains("\\") { return nil }
-        let segments = decoded.split(separator: "/", omittingEmptySubsequences: true)
+        let segments = decoded.parts(at: "/")
         guard !segments.isEmpty else { return nil }
         for (idx, seg) in plain.split(separator: "/").enumerated() {
             if seg == "." || seg == ".." { return nil }
@@ -266,7 +266,7 @@ public final class HttpServer: @unchecked Sendable {
             return nil
         }
         let fileReal = URL(fileURLWithPath: candidate).standardizedFileURL.resolvingSymlinksInPath().path
-        guard fileReal.hasPrefix(rootReal + "/") else {
+        guard fileReal.startsExactly(with: rootReal + "/") else {
             return nil
         }
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: fileReal)) else {

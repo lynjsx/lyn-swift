@@ -37,8 +37,8 @@ public final class MemoryCache: CacheStoreProtocol, CacheListing, @unchecked Sen
         let expiresAt: TimeInterval?
     }
     private struct State {
-        var entries: [String: Entry] = [:]
-        var tags: [String: Set<String>] = [:]
+        var entries: [ExactText: Entry] = [:]
+        var tags: [ExactText: Set<ExactText>] = [:]
     }
     private let state = Locked(State())
 
@@ -47,9 +47,9 @@ public final class MemoryCache: CacheStoreProtocol, CacheListing, @unchecked Sen
     public func get(_ key: String) -> LynValue? {
         let now = Date().timeIntervalSince1970
         return state.withLock { st in
-            guard let entry = st.entries[key] else { return nil }
+            guard let entry = st.entries[ExactText(key)] else { return nil }
             if let exp = entry.expiresAt, exp <= now {
-                st.entries.removeValue(forKey: key)
+                st.entries.removeValue(forKey: ExactText(key))
                 return nil
             }
             return entry.value
@@ -58,33 +58,33 @@ public final class MemoryCache: CacheStoreProtocol, CacheListing, @unchecked Sen
 
     public func put(_ key: String, _ value: LynValue, ttlSeconds: Int? = nil) {
         let exp = ttlSeconds.map { Date().timeIntervalSince1970 + Double(max(1, $0)) }
-        state.withLock { $0.entries[key] = Entry(value: value, expiresAt: exp) }
+        state.withLock { $0.entries[ExactText(key)] = Entry(value: value, expiresAt: exp) }
     }
 
     public func putTagged(_ key: String, _ value: LynValue, tags: [String], ttlSeconds: Int? = nil) {
         let exp = ttlSeconds.map { Date().timeIntervalSince1970 + Double(max(1, $0)) }
         state.withLock { st in
-            st.entries[key] = Entry(value: value, expiresAt: exp)
-            for t in tags { st.tags[t, default: []].insert(key) }
+            st.entries[ExactText(key)] = Entry(value: value, expiresAt: exp)
+            for t in tags { st.tags[ExactText(t), default: []].insert(ExactText(key)) }
         }
     }
 
     public func flushTag(_ tag: String) {
         state.withLock { st in
-            guard let keys = st.tags.removeValue(forKey: tag) else { return }
+            guard let keys = st.tags.removeValue(forKey: ExactText(tag)) else { return }
             for k in keys { st.entries.removeValue(forKey: k) }
         }
     }
 
     public func forget(_ key: String) {
-        _ = state.withLock { $0.entries.removeValue(forKey: key) }
+        _ = state.withLock { $0.entries.removeValue(forKey: ExactText(key)) }
     }
 
     public func entries(limit: Int) -> [CacheEntry] {
         let now = Date().timeIntervalSince1970
         return state.withLock { st in
-            st.entries.filter { ($0.value.expiresAt ?? .infinity) > now }.keys.sorted().prefix(limit).map { key in
-                CacheEntry(key: key, bytes: st.entries[key]!.value.toJSONData().count, expiresAt: st.entries[key]!.expiresAt.map { Int64($0) })
+            st.entries.filter { ($0.value.expiresAt ?? .infinity) > now }.keys.sorted { $0.text < $1.text }.prefix(limit).map { key in
+                CacheEntry(key: key.text, bytes: st.entries[key]!.value.toJSONData().count, expiresAt: st.entries[key]!.expiresAt.map { Int64($0) })
             }
         }
     }
@@ -313,16 +313,16 @@ public final class RedisCache: CacheStoreProtocol, CacheListing, CacheDropping, 
     public func forget(_ key: String) { _ = ask(["DEL", prefix + key]) }
     func drop(_ key: String) throws { _ = try redis.command(["DEL", prefix + key]) }
 
-    private var pattern: String { prefix.map { "*?[]\\".contains($0) ? "\\\($0)" : String($0) }.joined() + "*" }
+    private var pattern: String { prefix.unicodeScalars.map { "*?[]\\".unicodeScalars.contains($0) ? "\\\($0)" : String($0) }.joined() + "*" }
 
     public func entries(limit: Int) throws -> [CacheEntry] {
-        var out: [CacheEntry] = [], seen: Set<String> = [], cursor = "0"
+        var out: [CacheEntry] = [], seen: Set<ExactText> = [], cursor = "0"
         repeat {
             guard let part = try redis.command(["SCAN", cursor, "MATCH", pattern, "COUNT", "200"]).arrayValue, part.count == 2, let next = part[0].stringValue else { break }
-            for key in (part[1].arrayValue ?? []).compactMap(\.stringValue) where key.hasPrefix(prefix) && out.count < limit && seen.insert(key).inserted {
+            for key in (part[1].arrayValue ?? []).compactMap(\.stringValue) where key.startsExactly(with: prefix) && out.count < limit && seen.insert(ExactText(key)).inserted {
                 let left = try redis.command(["TTL", key]).int64Value ?? -2
                 if left == -2 { continue } // (gone meanwhile)
-                out.append(CacheEntry(key: String(key.dropFirst(prefix.count)), bytes: try redis.command(["STRLEN", key]).intValue ?? 0, expiresAt: left < 0 ? nil : Int64(Date().timeIntervalSince1970) + left))
+                out.append(CacheEntry(key: String(decoding: key.utf8.dropFirst(prefix.utf8.count), as: UTF8.self), bytes: try redis.command(["STRLEN", key]).intValue ?? 0, expiresAt: left < 0 ? nil : Int64(Date().timeIntervalSince1970) + left))
             }
             cursor = next
         } while cursor != "0" && out.count < limit
@@ -335,7 +335,7 @@ public final class RedisCache: CacheStoreProtocol, CacheListing, CacheDropping, 
         var cursor = "0"
         repeat {
             guard let part = try redis.command(["SCAN", cursor, "MATCH", pattern, "COUNT", "500"]).arrayValue, part.count == 2, let next = part[0].stringValue else { return }
-            let keys = (part[1].arrayValue ?? []).compactMap(\.stringValue).filter { $0.hasPrefix(prefix) }
+            let keys = (part[1].arrayValue ?? []).compactMap(\.stringValue).filter { $0.startsExactly(with: prefix) }
             if !keys.isEmpty { _ = try redis.command(["DEL"] + keys) }
             cursor = next
         } while cursor != "0"

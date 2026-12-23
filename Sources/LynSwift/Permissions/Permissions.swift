@@ -97,7 +97,7 @@ public enum Permissions {
         var discoveredObjects: [String: PermissionObjectRecord] = [:]
         var roles: [Int: RoleRecord] = [:]
         var groups: [Int: UserGroupRecord] = [:]
-        var userRoles: [String: Set<Int>] = [:]
+        var userRoles: [ExactText: Set<Int>] = [:]
         var nextRoleId: Int = 1
         var nextGroupId: Int = 1
         var grantedOverride: [String]? = nil
@@ -518,7 +518,7 @@ public enum Permissions {
     static func createUserGroup(name: String, slug: String?, description: String, roleIds: [Int], memberIds: [String], replace: Bool) throws -> UserGroupRecord {
         let slug = slugify(slug.flatMap { $0.isEmpty ? nil : $0 } ?? name)
         func group(_ id: Int) -> UserGroupRecord {
-            UserGroupRecord(id: id, slug: slug, name: name, description: description, roleIds: Array(Set(roleIds)).sorted(), memberIds: Array(Set(memberIds)).sorted())
+            UserGroupRecord(id: id, slug: slug, name: name, description: description, roleIds: Array(Set(roleIds)).sorted(), memberIds: memberIds.uniqueExactly.sorted())
         }
         func taken() -> RpcError { RpcError("There is a group '\(slug)' already", status: 422) }
         if Db.isConnected() {
@@ -572,7 +572,7 @@ public enum Permissions {
             guard let old = groups.first(where: { $0.id == id }) else { throw noGroup(id) }
             if let slug, groups.contains(where: { $0.slug == slug && $0.id != id }) { throw RpcError("Another group is called '\(slug)'", status: 422) }
             try check(roleIds, among: roles)
-            return UserGroupRecord(id: id, slug: slug ?? old.slug, name: name, description: description, roleIds: Array(Set(roleIds)).sorted(), memberIds: Array(Set(memberIds)).sorted())
+            return UserGroupRecord(id: id, slug: slug ?? old.slug, name: name, description: description, roleIds: Array(Set(roleIds)).sorted(), memberIds: memberIds.uniqueExactly.sorted())
         }
         if Db.isConnected() {
             try ensureTables()
@@ -605,7 +605,7 @@ public enum Permissions {
             guard try groups().contains(where: { $0.id == groupId }) else { throw noGroup(groupId) }
             if Db.isConnected() {
                 try Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", [.int(Int64(groupId)), .string(userId)])
-            } else { store.withLock { st in if st.groups[groupId]?.memberIds.contains(userId) == false { st.groups[groupId]?.memberIds.append(userId) } } }
+            } else { store.withLock { st in if st.groups[groupId]?.memberIds.containsExactly(userId) == false { st.groups[groupId]?.memberIds.append(userId) } } }
         }
     }
 
@@ -617,7 +617,7 @@ public enum Permissions {
             } else {
                 store.withLock { st in
                     st.active = true
-                    st.userRoles[userId, default: []].insert(roleId)
+                    st.userRoles[ExactText(userId), default: []].insert(roleId)
                 }
             }
         }
@@ -659,7 +659,7 @@ public enum Permissions {
 
     /// The roles that a user has by themselves, not through a group.
     private static func ownRoles(_ user: String) throws -> Set<Int> {
-        guard Db.isConnected() else { return store.withLock { $0.userRoles[user] ?? [] } }
+        guard Db.isConnected() else { return store.withLock { $0.userRoles[ExactText(user)] ?? [] } }
         guard try Db.connection().hasTable("lyn_user_roles") else { return [] }
         return Set(try Db.query("SELECT role_id FROM lyn_user_roles WHERE user_id = ?", [.string(user)]).compactMap { $0["role_id"]?.intValue })
     }
@@ -701,7 +701,7 @@ public enum Permissions {
         // 3. Direct user roles & group roles
         if !uid.isEmpty {
             let groups = allGroups()
-            for g in groups where g.memberIds.contains(uid) {
+            for g in groups where g.memberIds.containsExactly(uid) {
                 for rid in g.roleIds { matchedRoleIds.insert(rid) }
             }
             matchedRoleIds.formUnion((try? ownRoles(uid)) ?? [])
@@ -746,7 +746,7 @@ public enum Permissions {
     }
 
     static func inspection(_ user: [String: LynValue], _ userId: String, _ expression: String?) throws -> LynValue {
-        let groups = try groups().filter { $0.memberIds.contains(userId) }
+        let groups = try groups().filter { $0.memberIds.containsExactly(userId) }
         let roles = try roles()
         var sources: [Int: [String]] = [:]
         for g in groups { for id in g.roleIds { sources[id, default: []].append("group: \(g.name)") } }

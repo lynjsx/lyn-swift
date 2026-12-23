@@ -112,6 +112,11 @@ final class GuardsAndServicesTests: ServerTestCase {
             }
             XCTAssertEqual(ran.current, 2, what); XCTAssertEqual(call(t, "bob@x.example", 9).status, 200, what)
         }
+        // Two that look the same are two, and each counts: beside another one it gives no more calls either
+        for body in ["\u{E9}@x.example", "e\u{301}@x.example"] {
+            let t = app(guards, [RpcParamSpec("email", type: .string)]), beside = body.unicodeScalars.count == 11 ? "e%CC%81@x.example" : "%C3%A9@x.example"
+            XCTAssertEqual((0..<4).map { n in t.fromIp("203.0.113.\(n)").postJson("/url?email=\(n < 2 ? beside : "x\(n)")", ["email": .string(body)]).status }, [200, 200, 429, 429], body)
+        }
         // Without the argument: by address
         let t = app(guards).fromIp("203.0.113.7")
         XCTAssertEqual((0..<3).map { _ in t.postJson("/url", ["email": .null]).status }, [200, 200, 429]); XCTAssertEqual(t.fromIp("203.0.113.8").get("/url").status, 200)

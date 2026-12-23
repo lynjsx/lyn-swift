@@ -99,8 +99,9 @@ final class RequestReadingTests: ServerTestCase {
     // MARK: Headers as they are written
 
     func testNamesOfHeaders() {
-        for bad in ["Coo\u{212A}ie: a=b", "Content-Length : 5", " X: 1", "X", ": 1", "X\tY: 1", "Content-Length:\u{301}5", "É: 1", "X(1): 1"] { XCTAssertNil(HttpServer.headers([bad]), bad) }
+        for bad in ["Coo\u{212A}ie: a=b", "Content-Length : 5", " X: 1", "X", ": 1", "X\tY: 1", "É: 1", "X(1): 1"] { XCTAssertNil(HttpServer.headers([bad]), bad) }
         XCTAssertEqual(HttpServer.headers(["COOKIE: a=b", "Cookie: c=d:e", "x-a_b.c~1:", "X-A: é"])?.0, ["cookie": "a=b; c=d:e", "x-a_b.c~1": "", "x-a": "é"])
+        XCTAssertTrue(HttpServer.headers(["X:\u{301}5"])?.0["x"]?.isExactly("\u{301}5") == true, "the colon is one to every other server too")
         XCTAssertEqual(Request.parseQueryString("a+b=1+\u{301}2&c=%2B"), ["a b": "1 \u{301}2", "c": "+"])
     }
 

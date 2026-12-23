@@ -7,7 +7,7 @@ public struct MailAddress: Sendable, Equatable {
     public init(_ email: String, name: String? = nil) throws {
         // H-28: nothing that could be more than one address, or a command for the mail server
         let email = email.trimmingCharacters(in: CharacterSet(charactersIn: " "))
-        if email.isEmpty || Response.hasControlChars(email) || email.contains(where: { "\"<>,; ".contains($0) }) {
+        if email.isEmpty || Response.hasControlChars(email) || email.unicodeScalars.contains(where: { "\"<>,; ".unicodeScalars.contains($0) }) {
             throw LynFrameworkError("Invalid email address '\(email)'")
         }
         if let n = name, Response.containsCrLfNul(n) {
@@ -25,15 +25,16 @@ public struct MailAddress: Sendable, Equatable {
             if let e = email { out.append(try MailAddress(e, name: plain.isEmpty ? nil : plain)) } else if !plain.isEmpty { out.append(try MailAddress(plain)) }
             (name, email) = ("", nil)
         }
-        for c in text {
-            if escaped { name.append(c); escaped = false; continue }
+        for u in text.unicodeScalars { // (not its characters: a comma with a combining mark behind it ends an address too)
+            let c = String(u)
+            if escaped { name += c; escaped = false; continue }
             switch c {
             case "\\" where inQuotes: escaped = true
             case "\"" where !inAngles: inQuotes.toggle()
             case "<" where !inQuotes: (email, inAngles) = ("", true)
             case ">" where inAngles: inAngles = false
             case "," where !inQuotes && !inAngles: try end()
-            default: if inAngles { email?.append(c) } else { name.append(c) }
+            default: if inAngles { email? += c } else { name += c }
             }
         }
         if inQuotes || inAngles { throw LynFrameworkError("Invalid email addresses '\(text)'") }
@@ -124,7 +125,7 @@ public struct MailMessage: Sendable {
         for (pattern, with) in [
             ("(?is)<(style|script|head)\\b.*?</\\1>", ""), ("\\s+", " "), ("(?i)<br\\s*/?>|</(p|div|h[1-6]|li|tr|table|ul|ol|section|article|header|footer|blockquote)>", "\n"), ("(?i)</t[dh]>", " "), ("<[^>]+>", "")
         ] { t = t.replacingOccurrences(of: pattern, with: with, options: .regularExpression) }
-        for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#039;", "'"), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] { t = t.replacingOccurrences(of: a, with: b) }
+        for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#039;", "'"), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] { t = t.replacingOccurrences(of: a, with: b, options: .literal) }
         let lines = t.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         return lines.joined(separator: "\n").replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -184,7 +185,7 @@ public struct MailMessage: Sendable {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
-        let host = sender.email.split(separator: "@").last.map(String.init) ?? "localhost"
+        let host = sender.email.parts(at: "@").last ?? "localhost"
         var lines: [String] = [
             "From: \(sender.formatted())",
             "To: \(to.map { $0.formatted() }.joined(separator: ", "))",
@@ -404,7 +405,7 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
             do { try server.write(Data(command.utf8)) } catch { throw LynFrameworkError("The mail server \(host) closed the connection at \(what)") }
             return try answer(code, to: what)
         }
-        let hello = "EHLO \(sender.email.split(separator: "@").last ?? "localhost")\r\n"
+        let hello = "EHLO \(sender.email.parts(at: "@").last ?? "localhost")\r\n"
         try answer("220", to: "the connection")
         let offers = try say(hello, "250", "EHLO")
         if encryption == .tls {

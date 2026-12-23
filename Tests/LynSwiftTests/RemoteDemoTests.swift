@@ -76,7 +76,7 @@ final class RemoteDemoTests: ServerTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 1)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.dir + "/ui/components").sorted(), ["rights.lyns", "shop.lyns"], "nothing gets into the project")
 
-        for (query, status, why) in [("file=Badge.lyns", 400, "Both file and demo"), ("file=gone.lyns&demo=Demo.lyns", 500, "HTTP 404"), ("file=../a.lyns&demo=Demo.lyns", 500, "Invalid remote component file path"), ("file=Badge.lyns&demo=Badge.lyns", 500, "no component Demo")] {
+        for (query, status, why) in [("file=Badge.lyns", 400, "Both file and demo"), ("file=gone.lyns&demo=Demo.lyns", 500, "HTTP 404"), ("file=../a.lyns&demo=Demo.lyns", 500, "Invalid remote component file path"), ("file=%2F%CC%81a.lyns&demo=Demo.lyns", 500, "Invalid remote component file path"), ("file=Badge.lyns&demo=Badge.lyns", 500, "no component Demo")] {
             let r = f.ask("ui/remote/demo?\(query)", nil, ["Sec-Fetch-Site": "same-origin"])
             XCTAssertEqual(r.status, status, query); XCTAssertTrue(r.body.contains(why), "\(query): \(r.body)"); XCTAssertNotNil(r.header("Content-Security-Policy"))
         }

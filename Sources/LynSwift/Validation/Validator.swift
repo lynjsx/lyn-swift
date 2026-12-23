@@ -239,12 +239,12 @@ public enum Validator {
             }
         case "in":
             let allowed = (param ?? "").split(separator: ",").map { String($0) }
-            if !allowed.contains(value.coercedString) {
+            if !allowed.containsExactly(value.coercedString) {
                 errors.append("The selected \(field) is invalid.")
             }
         case "not_in":
             let blocked = (param ?? "").split(separator: ",").map { String($0) }
-            if blocked.contains(value.coercedString) {
+            if blocked.containsExactly(value.coercedString) {
                 errors.append("The selected \(field) is not allowed.")
             }
         case "regex":

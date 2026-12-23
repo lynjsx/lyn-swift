@@ -45,14 +45,11 @@ public struct UploadedFile: Sendable, Equatable {
     /// Sanitizes client filenames: strips directories (`/` and `\`), control chars, leading dots/spaces,
     /// caps at 200 UTF-8 bytes, defaults to `upload.bin` (H-29).
     public static func safeName(_ raw: String) -> String {
-        var s = raw
-        if let idx = s.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
-            s = String(s[s.index(after: idx)...])
-        }
-        // Strip control characters (0x00..0x1F, 0x7F)
-        s = String(s.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })
-        // Strip leading dots and spaces
-        s = String(s.drop { $0 == "." || $0 == " " || $0 == "\t" })
+        // (by code points: a slash with a combining mark behind it is one of Swift's characters and no slash, but one to the file system)
+        var name = raw.unicodeScalars[...]
+        if let slash = name.lastIndex(where: { $0 == "/" || $0 == "\\" }) { name = name[name.index(after: slash)...] }
+        // Strip control characters (0x00..0x1F, 0x7F), then leading dots and spaces
+        var s = String(String.UnicodeScalarView(name.filter { $0.value >= 0x20 && $0.value != 0x7F }.drop { $0 == "." || $0 == " " }))
         s = s.trimmingCharacters(in: .whitespaces)
         // Truncate safely to 200 UTF-8 bytes
         if s.utf8.count > 200 {

@@ -224,7 +224,7 @@ enum RemoteRegistry {
         return branch
     }
 
-    private static func isSafe(_ file: String) -> Bool { !file.isEmpty && !file.hasPrefix("/") && !file.contains("..") && !file.contains("\\") && !file.unicodeScalars.contains { $0.value < 0x20 } }
+    private static func isSafe(_ given: String) -> Bool { let file = Html.signs(given); return !file.isEmpty && !file.hasPrefix("/") && !file.contains("..") && !file.contains("\\") && !file.unicodeScalars.contains { $0.value < 0x20 } }
     private static func isComponent(_ file: String) -> Bool { isSafe(file) && (SourceFile.isSource(file) || file.hasSuffix(".lyn-ui.json")) }
     private static func isReadable(_ file: String) -> Bool { isComponent(file) || isSafe(file) && file.hasSuffix(".md") }
     private static func isImage(_ file: String) -> Bool { isSafe(file) && ["svg", "png", "jpg", "jpeg", "webp"].contains((file as NSString).pathExtension.lowercased()) }

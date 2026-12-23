@@ -153,8 +153,8 @@ public enum Attributes {
     private static func attempt(_ spec: RateLimitSpec, scope: String, request: Request, given: [LynValue?]) -> RateLimiter.Result {
         var counters = ["\(scope):\(spec.decaySeconds)s:\(RateLimiter.addressKey(request.clientIp()))"]
         if spec.by != "ip" && !spec.by.isEmpty {
-            let values = Set(given.compactMap { $0 == .null ? nil : $0?.coercedString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-            if !values.isEmpty { counters = values.sorted().map { "\(scope):\(spec.decaySeconds)s:\(spec.by)=\(LynCrypto.sha256Hex($0))" } }
+            let values = given.compactMap { $0 == .null ? nil : $0?.coercedString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.uniqueExactly
+            if !values.isEmpty { counters = values.map { "\(scope):\(spec.decaySeconds)s:\(spec.by)=\(LynCrypto.sha256Hex($0))" } }
         }
         let results = counters.map { RateLimiter.attempt(key: $0, maxAttempts: spec.max, decaySeconds: spec.decaySeconds) }
         return results.first { !$0.allowed } ?? results[0]

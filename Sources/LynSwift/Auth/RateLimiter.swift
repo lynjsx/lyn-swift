@@ -25,8 +25,8 @@ public enum RateLimiter {
     }
 
     private struct State {
-        var buckets: [String: Bucket] = [:]
-        var insertionOrder: [String] = []
+        var buckets: [ExactText: Bucket] = [:]
+        var insertionOrder: [ExactText] = []
         var directory: String?
     }
 
@@ -61,6 +61,7 @@ public enum RateLimiter {
             return attemptFileBacked(dir: dir, key: key, limit: limit, window: window, now: now)
         }
 
+        let key = ExactText(key)
         return state.withLock { st in
             if var existing = st.buckets[key] {
                 if existing.resetAt <= now {
@@ -80,7 +81,7 @@ public enum RateLimiter {
             // Bounded memory eviction (H-14)
             if st.buckets.count >= maxMemoryBuckets {
                 // 1. Evict expired buckets first
-                var keptOrder: [String] = []
+                var keptOrder: [ExactText] = []
                 for k in st.insertionOrder {
                     if let b = st.buckets[k], b.resetAt > now {
                         keptOrder.append(k)
@@ -107,7 +108,7 @@ public enum RateLimiter {
         let now = Date().timeIntervalSince1970
         return state.withLock { st in
             if let dir = st.directory { return stored(path(dir, key), now)?.hits ?? 0 }
-            return st.buckets[key].flatMap { $0.resetAt > now ? $0.hits : nil } ?? 0
+            return st.buckets[ExactText(key)].flatMap { $0.resetAt > now ? $0.hits : nil } ?? 0
         }
     }
 
@@ -133,8 +134,8 @@ public enum RateLimiter {
 
     public static func clear(key: String) {
         state.withLock { st in
-            st.buckets.removeValue(forKey: key)
-            st.insertionOrder.removeAll { $0 == key }
+            st.buckets.removeValue(forKey: ExactText(key))
+            st.insertionOrder.removeAll { $0 == ExactText(key) }
             if let dir = st.directory { try? FileManager.default.removeItem(atPath: path(dir, key)) }
         }
     }
