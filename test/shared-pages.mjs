@@ -3,9 +3,9 @@
 //
 //   node test/shared-pages.mjs <http://127.0.0.1:port>
 //
-// SharedPagesTests.swift serves the app and runs this. shared-dom.js is lyn-php's tests/js/dom.js, as it is.
+// SharedPagesTests.swift serves the app and runs this. The scripts in pages/ are lyn-php's tests/js, as they are.
 import assert from 'node:assert/strict';
-import dom from './shared-dom.js';
+import dom from './pages/dom.js';
 
 const base = process.argv[2];
 const cookies = new Map();
@@ -75,7 +75,7 @@ async function click(page, label, within = '#studio-main', says = '') {
     ['ui', 'catalog', 'DataTable'], ['ui', 'remote', 'StatusBadge'], ['ui', 'crud', 'notes'], ['ui', 'export', 'ui/components/shop.lyns'], ['ui', 'install', 'lyn-ui/v1'],
     ['profiler', 'all', '/api/boom'], ['profiler', 'errors', '/api/boom'], ['profiler', 'sql', ''], ['profiler', 'rpc', ''], ['diagnostics', null, 'ui/components/broken.lyns'],
   ]) await view(page, main, tab, sub, says);
-  assert.equal(page.all('.top-nav').filter(b => page.visible(b)).length, 8, 'every tab is there');
+  assert.equal(page.all('.top-nav').filter(b => page.visible(b)).length, 9, 'every tab is there');
 
   // A component of the graph, with its place in the code
   await view(page, main, 'graph', null);
@@ -121,6 +121,22 @@ async function click(page, label, within = '#studio-main', says = '') {
   await view(page, main, 'db', 'queue', 'No paper');
   await click(page, 'Flush Failed');
   assert.deepEqual(JSON.parse((await ask('/_lyn/studio/api/queue')).body).failed, []);
+
+  // Activity: an event sent to a channel, a task run now, a mail and what is in it
+  await view(page, main, 'activity', 'live', 'orders:{id}');
+  await page.type('#live-channel', 'orders:7');
+  await page.type('#live-payload', '{"n": 9007199254740993}');
+  await click(page, 'Send', main, '9007199254740993');
+  await view(page, main, 'activity', 'schedules', 'sums');
+  await page.click(page.all(`${main} button`).find(b => b.textContent.trim() === 'Run now' && b.closest('tr').textContent.includes('sums')));
+  assert.ok(!page.find(`${main} [role="alert"]`), page.text(main).slice(0, 400));
+  assert.equal(JSON.parse((await ask('/_lyn/studio/api/schedules')).body).tasks.find(t => t.name === 'sums').lastRun.status, 'ran');
+  await page.click(page.all(`${main} button`).find(b => b.textContent.trim() === 'Run now' && b.closest('tr').textContent.includes('stuck')));
+  assert.ok(page.text(main).includes('No paper left'), page.text(main).slice(0, 400));
+  await view(page, main, 'activity', 'mail', 'Your order');
+  await page.click(page.all(`${main} button[data-id]`)[0]);
+  await page.idle();
+  assert.ok(page.text(main).includes('ann@example.com'), page.text(main).slice(0, 400));
 
   // Being somebody else, and oneself again
   await view(page, main, 'auth', 'impersonation');

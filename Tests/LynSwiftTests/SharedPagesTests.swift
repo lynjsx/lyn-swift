@@ -9,11 +9,11 @@ final class SharedPagesTests: ServerTestCase {
 
     /// lyn-php's src/Dev/ui at the commit named in Fixtures/studio-api.shapes: the one place with their hashes.
     private static let files = [
-        "studio.html": "04cc6107cf1c3238d978b1d9bfcdb471a52253e23639d1922503d72c4b33a1e2",
-        "studio-graph.js": "69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c",
-        "admin.html": "9db13d259400e20d6bf354fabc84efa76c0f2383d833af903db3b1ad12124925",
-        "admin-login.html": "6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530",
-        "admin-forbidden.html": "c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc"
+        "studio.html": "1af507295f019ce5d2013dccbcea52c4df0565350ab44c1b7bfd67b395355c7c",
+        "studio-graph.js": "7fa92d536a4584e9d39c6a51505d993c2cf44e47338fc7f1133c532c4e035125",
+        "admin.html": "f9b534977f4673dbffa9e72bfd425f4fba7b3fb0e84acf7d586c30bf368269ec",
+        "admin-login.html": "5220f7b6c6574481085bf999c6433bf12d7172de22af5c00d9eecd8f4c4ddc14",
+        "admin-forbidden.html": "0bed1b8ecdfe8ff33415ce8d042afc007ca486075eadeed1a5bd02b8ab32e16a"
     ]
     private static let placeholder = "__(STUDIO_GRAPH_JS|BASE_JSON|ADMIN_TITLE|ADMIN_PREFIX|LOGIN_JSON|REASON)__"
 
@@ -107,6 +107,12 @@ final class SharedPagesTests: ServerTestCase {
         try f.studio("queue/work", [:])
         Cache.put("cards.kept", ["a": 1], ttlSeconds: 600)
         Cache.put("forever", "x")
+        Live.channel("orders:{id}") { _, _ in true }
+        Schedule.call("sums", expression: "@daily") { _ = try Db.query("SELECT COUNT(*) FROM users") }
+        Schedule.call("stuck") { throw LynFrameworkError("No paper left") }
+        ActivityStore.keepIn(f.app.project!.cacheDir); try f.studio("overview")
+        Mailer.use(ArrayMailTransport())
+        try Mailer.send(MailMessage().from("shop@example.com").to("ann@example.com").subject("Your order").text("It is on its way"))
         for path in ["/api/boom", "/api/notes/1?token=abc"] { _ = f.tester.get(path) }
 
         let server = try f.app.serve(host: "127.0.0.1", port: 0, blocking: false)

@@ -6,7 +6,7 @@ const dir = process.argv[2];
 const pem = { cert: fs.readFileSync(`${dir}/cert.pem`), key: fs.readFileSync(`${dir}/key.pem`) };
 const heard = []; // what the mail servers were told; the fake Redis gives it for HEARD
 
-const data = new Map(); // key -> [text, ends at]
+const data = new Map(); // key -> [text, ends at]; a sorted set's text is a list of [score, member]
 const bulk = (s) => (s == null ? '$-1\r\n' : `$${Buffer.byteLength(s)}\r\n${s}\r\n`);
 const list = (a) => `*${a.length}\r\n${a.map(bulk).join('')}`;
 function redis(args, c) {
@@ -28,6 +28,10 @@ function redis(args, c) {
       return '+OK\r\n';
     }
     case 'DEL': { let n = 0; for (const k of args.slice(1)) n += data.delete(k) ? 1 : 0; return `:${n}\r\n`; }
+    case 'INCR': { const n = +(data.get(key)?.[0] ?? 0) + 1; data.set(key, [String(n), 0]); return `:${n}\r\n`; }
+    case 'ZADD': { const set = data.get(key)?.[0] ?? []; set.push([+args[2], args[3]]); set.sort((a, b) => a[0] - b[0]); data.set(key, [set, 0]); return ':1\r\n'; }
+    case 'ZREVRANGE': return list([...(data.get(key)?.[0] ?? [])].reverse().slice(+args[2], +args[3] + 1).map((e) => e[1]));
+    case 'ZREMRANGEBYRANK': case 'EXPIRE': case 'PUBLISH': return ':0\r\n';
     case 'TTL': { const v = data.get(key); return `:${!v ? -2 : v[1] ? Math.ceil((v[1] - Date.now()) / 1000) : -1}\r\n`; }
     case 'STRLEN': return `:${Buffer.byteLength(data.get(key)?.[0] ?? '')}\r\n`;
     case 'SCAN': { // two steps; a name can come twice, as in Redis
