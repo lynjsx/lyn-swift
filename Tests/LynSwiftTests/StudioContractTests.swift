@@ -373,9 +373,12 @@ final class StudioContractTests: ServerTestCase {
     }
 
     func testWithoutADatabasePagesOrEnv() throws {
+        // (whoever runs the tests may have set others, as CI has LYN_TEST_REDIS_DSN)
+        let given = Set(ProcessInfo.processInfo.environment.keys).subtracting(["LYN_ENV"])
         let f = try FullApp(self, [:], connected: false)
         let overview = try f.studio("overview")
-        XCTAssertEqual(overview["dbConnected"], false); XCTAssertEqual(overview["env"]?.arrayValue?.compactMap { $0["key"] }, ["LYN_ENV"], "what the test itself set")
+        XCTAssertEqual(overview["dbConnected"], false)
+        XCTAssertEqual(overview["env"]?.arrayValue?.compactMap { $0["key"]?.stringValue }.filter { !given.contains($0) }, ["LYN_ENV"], "what the test itself set")
         XCTAssertEqual(try f.studio("routes")["pages"], [])
         XCTAssertEqual(try f.studio("graph")["components"], [])
         XCTAssertEqual(try f.studio("services")["services"], [])
