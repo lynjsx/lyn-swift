@@ -164,6 +164,8 @@ private func seedLedgers() throws {
     try Store.add(Txn(id: 7, memberId: 2, accountType: "regular_savings", txnType: "deposit", amount: 26500, balanceAfter: 26500, reference: "SAV-2026-002", note: "Monthly payroll savings", createdAt: "2026-11-01T09:00:00.000Z"))
 
     try Store.add(AuditEntry(id: 1, actorId: 1, actorName: "Elena Santos", action: "BOARD_RESOLUTION", target: "RES-2026-01", note: "Passed 4.5% dividend target", createdAt: "2026-10-15T10:30:00.000Z"))
-    try Store.add(AuditEntry(id: 2, actorId: 2, actorName: "Marco Reyes", action: "LOAN_REVIEW", target: "LN-2026-0003", note: "Forwarded high-value loan to Board", createdAt: "2026-11-28T09:00:00.000Z"))
-    try Store.add(AuditEntry(id: 3, actorId: 7, actorName: "Lia Navarro", action: "MEMBER_SIGNUP", target: "COOP-2026-007", note: "New member application submitted", createdAt: "2026-11-29T14:20:00.000Z"))
+    try Store.add(AuditEntry(id: 2, actorId: 3, actorName: "Carla Mendoza", action: "STORE_ORDER", target: "ORD-2026-001", note: "₱3,445.00 via savings_deduct", createdAt: "2026-11-15T09:40:00.000Z"))
+    try Store.add(AuditEntry(id: 3, actorId: 3, actorName: "Carla Mendoza", action: "LOAN_APPLY", target: "LN-2026-0003", note: "Applied for ₱65,000.00", createdAt: "2026-11-27T15:10:00.000Z"))
+    try Store.add(AuditEntry(id: 4, actorId: 2, actorName: "Marco Reyes", action: "LOAN_REVIEW", target: "LN-2026-0003", note: "Forwarded high-value loan to Board", createdAt: "2026-11-28T09:00:00.000Z"))
+    try Store.add(AuditEntry(id: 5, actorId: 7, actorName: "Lia Navarro", action: "MEMBER_SIGNUP", target: "COOP-2026-007", note: "New member application submitted", createdAt: "2026-11-29T14:20:00.000Z"))
 }

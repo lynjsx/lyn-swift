@@ -3,10 +3,10 @@ import LynSwift
 
 @Auth
 func loadBalances() throws -> BalancesData {
-    let me = try activeMember()
+    let me = try activeMember(), sheet = try balanceSheet()
     return try BalancesData(
-        me: me.balances, txns: Store.all(Txn.self).filter { $0.memberId == me.id }, loans: Store.all(Loan.self).filter { $0.memberId == me.id },
-        sheet: me.isStaff ? balanceSheet() : nil
+        me: me.balances, txns: Store.all(Txn.self).filter { $0.memberId == me.id }, loans: Store.all(Loan.self).filter { $0.memberId == me.id }.map { $0.seen(by: me) },
+        sheet: me.isStaff ? sheet : nil
     )
 }
 
@@ -73,6 +73,7 @@ func savingsTransfer(fromAccount: String, toAccount: String, amount: Double) thr
         let reference = "TRF-\(try Store.nextId(Txn.self))"
         try Store.post(&me, from, -sum, "transfer_out", reference: reference, note: "Transfer to \(toAccount)")
         try Store.post(&me, to, sum, "transfer_in", reference: reference, note: "Transfer from \(fromAccount)")
+        try Store.audit(me, "SAVINGS_TRANSFER", me.memberCode, "\(peso(sum)) from \(fromAccount) to \(toAccount)")
     }
     return true
 }

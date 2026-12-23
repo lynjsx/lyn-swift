@@ -49,11 +49,11 @@ func Approvals() -> LynNode {
         } catch { failed(error.localizedDescription) }
     }
 
+    if !data.isStaff { return <StaffOnly what="the approvals queue" /> }
+
     return (
         <div>
             <Notice flash={flash} problem={problem} />
-            {!me.isStaff ? <div class="alert alert-warning">You are viewing the Approvals Queue in read-only mode. Switch to Staff or Director to take action.</div> : nil}
-
             <div class="card">
                 <h2 class="card-title">1. Pending Membership Signups ({data.applicants.count})</h2>
                 {data.applicants.isEmpty ? <p class="muted">No pending signups.</p> : (
@@ -64,12 +64,10 @@ func Approvals() -> LynNode {
                                 {data.applicants.map { m in
                                     <tr key={m.id}>
                                         <td class="mono">{m.memberCode}</td><td>{m.name}</td><td>{m.department}</td><td class="num">₱{formatNumber(m.pledgedShareCapital, 2)}</td>
-                                        <td class="row-actions">{me.isStaff ? (
-                                            <>
-                                                <button type="button" class="btn btn-primary btn-sm" onClick={() => decideMember(m.id, m.name, "approve")}>Approve</button>
-                                                <button type="button" class="btn btn-danger btn-sm" onClick={() => decideMember(m.id, m.name, "reject")}>Reject</button>
-                                            </>
-                                        ) : <span>Read-only</span>}</td>
+                                        <td class="row-actions">
+                                            <button type="button" class="btn btn-primary btn-sm" onClick={() => decideMember(m.id, m.name, "approve")}>Approve</button>
+                                            <button type="button" class="btn btn-danger btn-sm" onClick={() => decideMember(m.id, m.name, "reject")}>Reject</button>
+                                        </td>
                                     </tr>
                                 }}
                             </tbody>
@@ -88,7 +86,7 @@ func Approvals() -> LynNode {
                                 {data.staffLoans.map { l in
                                     <tr key={l.id}>
                                         <td class="mono">{l.loanNumber}</td><td>{l.memberName}</td><td class="num">₱{formatNumber(l.principal, 2)}</td><td><StatusBadge status={l.status} /></td>
-                                        <td class="row-actions">{!me.isStaff ? <span>Read-only</span> : l.status == "pending_staff" ? (
+                                        <td class="row-actions">{l.status == "pending_staff" ? (
                                             <>
                                                 <button type="button" class="btn btn-primary btn-sm" onClick={() => review(l.id, "approve")}>Endorse</button>
                                                 <button type="button" class="btn btn-danger btn-sm" onClick={() => review(l.id, "reject")}>Reject</button>
@@ -136,7 +134,7 @@ func Approvals() -> LynNode {
                             {data.vouchers.map { v in
                                 <tr key={v.id}>
                                     <td class="mono">{v.voucherNumber}</td><td>{v.payee}</td><td class="num">₱{formatNumber(v.amount, 2)}</td><td><StatusBadge status={v.status} /></td>
-                                    <td class="row-actions">{!me.isStaff ? <span>—</span> : v.status == "requested" ? (
+                                    <td class="row-actions">{v.status == "requested" ? (
                                         <>
                                             <button type="button" class="btn btn-primary btn-sm" onClick={() => step(v.id, "approve", "Approved voucher")}>Approve</button>
                                             <button type="button" class="btn btn-danger btn-sm" onClick={() => step(v.id, "reject", "Rejected voucher")}>Reject</button>

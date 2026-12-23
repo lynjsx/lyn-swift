@@ -61,10 +61,10 @@ final class CoopAppTests: XCTestCase {
         XCTAssertTrue(paid.errors.isEmpty, "\(paid.errors)")
         try chair.get("/export/ledger.csv").assertSee("regular_savings,deposit,250.50,44250.50")
 
-        // A member sees the queues, and can't decide in them
+        // A member sees no queues, and can't decide in them
         let member = app.visitor()
         try member.rpc("switchDemo", args: [.string("carla@coop.local")]).assertOk()
-        try member.get("/approvals").assertOk().assertSee("read-only mode").assertDontSee(">Endorse<")
+        try member.get("/approvals").assertOk().assertSee("Only staff and directors see").assertDontSee("PCV-2026-013")
         try member.get("/employees").assertOk().assertDontSee("38,000").assertDontSee("passwordHash")
         let refused: [(String, [LynValue])] = [
             ("submitStaffLoanDecision", [.int(2), .string("approve")]), ("submitBoardLoanDecision", [.int(3), .string("approve")]), ("submitDisburseLoan", [.int(3)]),

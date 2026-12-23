@@ -39,6 +39,8 @@ func Board() -> LynNode {
         } catch { failed(error.localizedDescription) }
     }
 
+    if !data.isStaff { return <StaffOnly what="the board's resolutions and the treasury" /> }
+
     return (
         <div>
             <Notice flash={flash} problem={problem} />

@@ -55,31 +55,35 @@ func switchDemo(email: String) throws -> String {
     return "/"
 }
 
-/// The portal's frame: who is signed in, their balances, and what waits for an answer.
+/// The portal's frame: who is signed in, their balances, and what waits for an answer. The queues are management's, and so is how long they are.
 func loadShell() throws -> Shell {
     guard let m = try currentMember(), m.isActive else {
         return Shell(name: "", memberCode: "", role: "", shareCapital: 0, regularSavings: 0, rewardPoints: 0, coMaker: 0, approvals: 0, board: 0, orders: 0)
     }
     let loans: [Loan] = try Store.all()
     func count(_ statuses: String...) -> Int { loans.filter { statuses.contains($0.status) }.count }
+    // Counted for everybody and told to staff: the menu follows the tables that are read here
+    let approvals = try Store.all(Member.self).filter { $0.status == "pending" }.count + count("pending_staff", "approved")
+        + Store.all(Voucher.self).filter { ["requested", "approved"].contains($0.status) }.count
+    let board = try count("pending_board") + Store.all(Resolution.self).filter { $0.status == "open" }.count
+    let orders = try Store.all(Order.self).filter { ["pending_fulfillment", "ready_for_release"].contains($0.status) }.count
     return try Shell(
         name: m.name, memberCode: m.memberCode, role: m.role, shareCapital: m.shareCapital, regularSavings: m.regularSavings, rewardPoints: m.rewardPoints,
         coMaker: Store.all(CoMakerRequest.self).filter { $0.coMakerId == m.id && $0.status == "pending" }.count,
-        approvals: Store.all(Member.self).filter { $0.status == "pending" }.count + count("pending_staff", "approved")
-            + Store.all(Voucher.self).filter { ["requested", "approved"].contains($0.status) }.count,
-        board: count("pending_board") + Store.all(Resolution.self).filter { $0.status == "open" }.count,
-        orders: m.isStaff ? Store.all(Order.self).filter { ["pending_fulfillment", "ready_for_release"].contains($0.status) }.count : 0
+        approvals: m.isStaff ? approvals : 0, board: m.isStaff ? board : 0, orders: m.isStaff ? orders : 0
     )
 }
 
+/// Board votes and the audit trail are for staff and directors: a member's feed is what they did themselves.
 @Auth
 func loadDashboard() throws -> DashboardData {
-    let me = try activeMember()
+    let me = try activeMember(), open = try Store.all(Resolution.self).filter { $0.status == "open" }
     let loans = try Store.all(Loan.self).filter { $0.memberId == me.id && $0.status == "active" }
     return try DashboardData(
-        me: me.balances, loanBalance: round2(loans.reduce(0) { $0 + $1.remainingBalance }), activeLoans: loans.count,
+        isStaff: me.isStaff, me: me.balances, loanBalance: round2(loans.reduce(0) { $0 + $1.remainingBalance }), activeLoans: loans.count,
         requests: Store.all(CoMakerRequest.self).filter { $0.coMakerId == me.id && $0.status == "pending" },
         txns: Array(Store.all(Txn.self).filter { $0.memberId == me.id }.prefix(6)),
-        resolutions: Store.all(Resolution.self).filter { $0.status == "open" }, activity: Array(Store.all(AuditEntry.self).prefix(8))
+        resolutions: me.isStaff ? open : [],
+        activity: Array(Store.all(AuditEntry.self).filter { me.isStaff || $0.actorId == me.id }.prefix(8))
     )
 }

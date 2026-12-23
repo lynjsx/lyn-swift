@@ -5,15 +5,15 @@ func Portal(children: LynNode) -> LynNode {
     var me = live(loadShell())
     let path = Page.path()
     let pages = [
-        ["/", "Dashboard", "Overview of your balances, active loans, governance alerts, and cooperative activity"],
-        ["/balances", "Balance View", "Member ledger, CSV export, loan obligations, and cooperative balance sheet"],
-        ["/savings", "Savings & CBU", "Deposits, withdrawals, inter-account transfers, and dividend distribution"],
+        ["/", "Dashboard", "Your balances, active loans, and recent activity"],
+        ["/balances", "Balance View", "Your ledger, with CSV export, and your loan obligations"],
+        ["/savings", "Savings & CBU", "Savings, share capital, and transfers between accounts"],
         ["/loans", "Loans & Co-Makers", "Amortization calculator, loan applications, repayments, and co-maker endorsements"],
         ["/appliances", "Appliance Loans", "Finance coop appliances with down payment, installment calculator, and release tracking"],
-        ["/store", "Online Store", "Coop Mart member pricing, cart checkout, and staff fulfillment"],
-        ["/raffles", "Raffle Draws", "Member appreciation draws, live spinning drum, and ticket issuance"],
+        ["/store", "Online Store", "Coop Mart member pricing, cart checkout, and order status"],
+        ["/raffles", "Raffle Draws", "Member appreciation draws, live spinning drum, and raffle tickets"],
         ["/approvals", "Approvals Queue", "Pending member signups, staff loan reviews, board endorsements, and petty cash"],
-        ["/employees", "Employees & Config", "Configurable loan products, staff & board roles, store inventory, and audit trail"],
+        ["/employees", "Employees & Config", "Loan products, staff & board roles, and store inventory"],
         ["/board", "Board of Directors", "Governance resolutions, director quorum voting, and high-value loan approvals"],
         ["/petty-cash", "Petty Cash", "Custodian fund tracking, voucher lifecycle, liquidation, and replenishments"]
     ]

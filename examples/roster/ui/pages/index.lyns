@@ -3,11 +3,10 @@ import LynSwift
 @Route("/")
 @Auth
 func Index(week: String = "", dept: String = "ALL", q: String = "", view: String = "grid") -> LynNode {
-    let isManager = Auth.can("manage_roster")
-
     // Follows the tables that list_week_roster() reads: shifts, employees, departments, time off
     var roster = live(list_week_roster(week))
     var toast = context("toast", "")
+    let isManager = roster.isManager
     let total = roster.summary
     let departments = roster.departments
     let days = roster.days
@@ -208,7 +207,7 @@ func Index(week: String = "", dept: String = "ALL", q: String = "", view: String
                         <a href={"/?week=" + encodeURIComponent(roster.nextWeek)} class="btn btn-sm btn-ghost">Next →</a>
                         <a href="/" class="btn btn-sm btn-ghost">This Week</a>
                     </div>
-                    <p class="muted">Live synced roster · Click any cell to schedule · Zero JavaScript written</p>
+                    <p class="muted">Live synced roster{isManager ? " · Click any cell to schedule" : ""} · Zero JavaScript written</p>
                 </div>
 
                 <div class="head-actions">
@@ -239,22 +238,30 @@ func Index(week: String = "", dept: String = "ALL", q: String = "", view: String
                 <div class="kpi-card">
                     <div class="kpi-label">Open Shifts</div>
                     <div class={total.open > 0 ? "kpi-val text-warn" : "kpi-val"}>{total.open}</div>
-                    <div class="kpi-sub">Ready to claim or auto-fill</div>
+                    <div class="kpi-sub">Ready to claim{isManager ? " or auto-fill" : ""}</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-label">Weekly Hours &amp; OT</div>
                     <div class="kpi-val">{hours(total.hours)}h</div>
                     <div class={total.overtime > 0 ? "kpi-sub text-danger" : "kpi-sub"}>{hours(total.overtime)}h overtime{total.overtime > 0 ? " (1.5×)" : ""}</div>
                 </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">Projected Budget{syncing ? <span class="muted"> · syncing…</span> : nil}</div>
-                    <div class="kpi-val">${formatNumber(forecast["projectedCost"]?.doubleValue ?? total.cost)}</div>
-                    <div class="kpi-sub">
-                        {budget > 0
-                            ? "\(forecast["budgetPct"]?.intValue ?? 0)% of $\(formatNumber(budget)) · \(forecast["understaffedDays"]?.intValue ?? 0) understaffed day(s)"
-                            : "Forecast loaded via call()"}
+                {isManager ? (
+                    <div class="kpi-card">
+                        <div class="kpi-label">Projected Budget{syncing ? <span class="muted"> · syncing…</span> : nil}</div>
+                        <div class="kpi-val">${formatNumber(forecast["projectedCost"]?.doubleValue ?? total.cost ?? 0)}</div>
+                        <div class="kpi-sub">
+                            {budget > 0
+                                ? "\(forecast["budgetPct"]?.intValue ?? 0)% of $\(formatNumber(budget)) · \(forecast["understaffedDays"]?.intValue ?? 0) understaffed day(s)"
+                                : "Forecast loaded via call()"}
+                        </div>
                     </div>
-                </div>
+                ) : (
+                    <div class="kpi-card">
+                        <div class="kpi-label">Understaffed Days</div>
+                        <div class="kpi-val">{roster.coverage.filter { $0.shortfall > 0 }.count}</div>
+                        <div class="kpi-sub">Below the daily minimum</div>
+                    </div>
+                )}
             </section>
 
             <section class="toolbar">
