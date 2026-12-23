@@ -98,7 +98,7 @@ extension AdminPanel {
             let all = RateLimiter.attempt(key: bucket, maxAttempts: 20, decaySeconds: 300)
             if !all.allowed { return tooMany(all.retryAfter) }
         }
-        guard try config.authenticate != nil || Self.hasPassword || Auth.checkedTable() else {
+        guard try config.authenticate != nil || Self.hasPassword || Self.reading({ try Auth.checkedTable() }) else {
             return error("Nobody can sign in: make the table users, set LYN_ADMIN_PASSWORD_HASH, or pass authenticate: to AdminPanelConfig.", 400)
         }
 
@@ -125,7 +125,7 @@ extension AdminPanel {
 
     /// Addresses are kept in small letters most of the time, and typed as they come.
     private static func account(_ name: String, _ password: String) throws -> [String: LynValue]? {
-        try Auth.checkedTable() // (a database that can't be read isn't a wrong password)
+        _ = try reading { try Auth.accounts(limit: 1) } // (a database that can't be read isn't a wrong password)
         let small = name.lowercased()
         return Auth.verified(identifier: small, password: password) ?? (small == name ? nil : Auth.verified(identifier: name, password: password))
     }
@@ -161,7 +161,7 @@ extension AdminPanel {
     func quickSignIn(_ request: Request) throws -> Response {
         guard mayQuickSignIn(request) else { return error("Quick admin picker is only available on localhost in development", 403) }
         guard let id = try JsonBody(request).id()?.coercedString else { return error("Specify an admin account id", 422) }
-        _ = try Auth.accounts(limit: 1)
+        _ = try Self.reading { try Auth.accounts(limit: 1) }
         guard let picked = quickAccounts(request).first(where: { $0["id"]?.coercedString == id }) else {
             return error("Admin account not found or does not have an admin role", 403)
         }

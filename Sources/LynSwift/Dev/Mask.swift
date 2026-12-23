@@ -90,6 +90,60 @@ enum Mask {
         return !signs.contains(name)
     }
 
+    // MARK: Addresses with a query
+
+    /// An address without the values of secret names in its query (`/reset?token=…`), also in an address in that:
+    /// `/login?next=/reset?token=…`.
+    static func url(_ text: String) -> String {
+        guard text.utf8.contains(0x3D) || text.utf8.contains(0x25) else { return text }
+        var out = "", at = text.startIndex
+        for m in queries.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let name = Range(m.range(at: 1), in: text), let value = Range(m.range(at: 2), in: text) else { continue }
+            if Redactor.isSensitive(decoded(String(text[name]))) || holdsSecret(String(text[value])) {
+                out += text[at..<value.lowerBound] + Self.text
+                at = value.upperBound
+            }
+        }
+        out += text[at...]
+        return holdsSecret(out.replacingOccurrences(of: Self.text, with: "")) ? Self.text : out
+    }
+    private static let queries = try! NSRegularExpression(pattern: #"[?&;]([^=&;?#\s]+)=([^&;#\s]+)"#)
+
+    /// Whether a value is an address with a secret in its query, however often it is encoded.
+    static func holdsSecret(_ value: String) -> Bool {
+        var value = value
+        for _ in 0..<4 {
+            for m in names.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
+                if let name = Range(m.range(at: 1), in: value), Redactor.isSensitive(decoded(String(value[name]))) { return true }
+            }
+            let plain = decoded(value)
+            if plain == value { return false }
+            value = plain
+        }
+        return true // (encoded more often than any program does: what it says isn't known)
+    }
+    private static let names = try! NSRegularExpression(pattern: #"[?&;]([^=&;?#\s]+)=[^&;#\s]"#)
+
+    /// Percent-encoding taken away once. What isn't one stays as it is.
+    static func decoded(_ text: String) -> String {
+        let bytes = Array(text.utf8)
+        guard bytes.contains(0x25) else { return text }
+        func digit(_ i: Int) -> UInt8? {
+            guard i < bytes.count else { return nil }
+            switch bytes[i] {
+            case 0x30...0x39: return bytes[i] - 0x30
+            case 0x41...0x46: return bytes[i] - 0x37
+            case 0x61...0x66: return bytes[i] - 0x57
+            default: return nil
+            }
+        }
+        var out: [UInt8] = [], i = 0
+        while i < bytes.count {
+            if bytes[i] == 0x25, let a = digit(i + 1), let b = digit(i + 2) { out.append(a << 4 | b); i += 3 } else { out.append(bytes[i]); i += 1 }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     // MARK: Cutting
 
     /// The first `count` bytes of a text, without half a character at the end; then … when there was more.

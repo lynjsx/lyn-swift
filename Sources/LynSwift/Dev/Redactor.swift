@@ -6,6 +6,7 @@ struct Redactor {
     static let mask = Mask.text
     /// A statement is kept up to this length
     private static let longestSql = 100_000
+    private static let longestText = 16_384
     private static let words = ["password", "passwd", "pwd", "passphrase", "secret", "token", "apikey", "privatekey", "credential", "authorization", "creditcard", "cardnumber", "cvv"]
     private static let headers: Set<String> = ["cookie", "set-cookie", "authorization", "x-csrf-token", "x-api-key", "proxy-authorization"]
 
@@ -58,7 +59,7 @@ struct Redactor {
             return .object(out)
         case .array(let list):
             return .array(list.prefix(100).map { clean($0, depth: depth + 1) } + (list.count > 100 ? [.string("… (\(list.count - 100) more)")] : []))
-        case .string(let s): return .string(Self.cut(forget(s), 1024, "…"))
+        case .string(let s): return .string(Self.cut(Mask.url(forget(s)), 1024, "…"))
         case .int, .double: return secrets.contains(value.coercedString) ? .string(Self.mask) : value.pageSafe
         default: return value
         }
@@ -100,15 +101,17 @@ struct Redactor {
 
     /// Text that isn't parsed: JSON that is cut off or broken, a form or a URL's query, the parts of a multipart body, the
     /// fields of a page; and tokens and password hashes anywhere.
+    ///
+    /// More than its start isn't read: nobody sees the rest, and a visitor chooses how long it is.
     func text(_ given: String) -> String {
-        var text = forget(given)
+        var text = forget(Self.cut(given, Self.longestText, "…"))
         // "password": "abc, the end may be missing
-        text = Self.replace(#"("((?:[^"\\]|\\.)*+)"\s*:\s*)(?:"(?:[^"\\]|\\.)*+"?|[^\s,}\]"\[{]+)"#, in: text) { $0.count > 2 && Self.isSensitive($0[2]) ? $0[1] + Self.mask : $0[0] }
+        text = Self.replace(#"("((?:[^"\\]|\\.)*+)"\s*:\s*)(?:"(?:[^"\\]|\\.)*+"?|[^\s,}\]"\[{]+)"#, in: text) { $0.count > 2 && (Self.isSensitive($0[2]) || Mask.holdsSecret($0[0])) ? $0[1] + Self.mask : $0[0] }
         // "tokens": [... or "args": [...: where it ends isn't known, and arguments go by position. All that follows goes
         if let list = Self.matches(#""((?:[^"\\]|\\.)*+)"\s*:\s*[\[{]"#, in: text).first(where: { $0.groups[1] == "args" || Self.isSensitive($0.groups[1]) }) {
             text = String(text[..<list.range.upperBound]) + Self.mask
         }
-        text = Self.replace(#"((?:^|[?&;\s])([^=&?;\s"<>]{1,200})=)[^&;\s"<>]+"#, in: text) { Self.isSensitive($0[2].removingPercentEncoding ?? $0[2]) ? $0[1] + Self.mask : $0[0] }
+        text = Self.replace(#"((?:^|[?&;\s])([^=&?;\s"<>]{1,200})=)[^&;\s"<>]+"#, in: text) { Self.isSensitive(Mask.decoded($0[2])) || Mask.holdsSecret(String($0[0].dropFirst($0[1].count))) ? $0[1] + Self.mask : $0[0] }
         text = Self.replace(#"(\bname="([^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(?:(?!\r?\n--)[\s\S])+"#, in: text) { Self.isSensitive($0[2]) ? $0[1] + Self.mask : $0[0] }
         text = Self.replace(#"(\bname="([^"]*)"[^<>]*?\s(?:value|content)=")[^"]+"#, in: text) { Self.isSensitive($0[2]) ? $0[1] + Self.mask : $0[0] }
         return Self.replace(#"pbkdf2_sha256\$[^\s"'<>&]+|\$(?:2[abxy]|argon2id?)\$[^\s"'<>&]+|\beyJ[\w-]+\.[\w-]+\.[\w-]*"#, in: text) { _ in Self.mask }

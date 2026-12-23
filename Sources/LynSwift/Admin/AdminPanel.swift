@@ -141,6 +141,8 @@ public final class AdminPanel: @unchecked Sendable {
             return try body()
         } catch let e as RpcError {
             return error(e.message, e.status)
+        } catch let e as Unreachable {
+            return accountsUnreachable(e.cause, isApi: true)
         } catch {
             return self.error(ErrorLog.text(error, at: "admin \(action)"), 500)
         }
@@ -203,16 +205,24 @@ public final class AdminPanel: @unchecked Sendable {
         // Whether people have to sign in, and who somebody is, stands in the database: when that can't be read, nobody comes in
         let isOpen = isDevelopersOnly && config.requireLogin == false
         if session == nil, ability == nil ? !isOpen : user == nil, !Self.hasPassword, config.authenticate == nil {
-            do { try Auth.checkedTable() } catch {
-                let why = ErrorLog.text(error, at: "admin: who is signed in")
-                return isApi || request.expectsJson ? self.error(why, 500) : Response.text(Mask.message(why), status: 500)
-            }
+            do { try Self.reading { try Auth.checkedTable() } } catch { return accountsUnreachable((error as? Unreachable)?.cause ?? error, isApi: isApi || request.expectsJson) }
         }
         if let ability {
             guard let user else { return signInFirst() }
             return Auth.can(ability, user: user) ? nil : forbidden("Signed-in account lacks the required '\(ability)' permission.", isApi: isApi)
         }
         return needsSignIn && session == nil ? signInFirst() : nil
+    }
+
+    /// The accounts can't be read, with the driver's reason.
+    struct Unreachable: Error { let cause: any Error }
+    static func reading<T>(_ body: () throws -> T) throws -> T { do { return try body() } catch { throw Unreachable(cause: error) } }
+
+    /// Whether the app has accounts can't be told, so nobody comes in until its database answers.
+    private func accountsUnreachable(_ cause: any Error, isApi: Bool) -> Response {
+        ErrorLog.reportNowAndThen(cause, at: "admin: reading the accounts")
+        let reason = "The database can't be reached, so Lyn can't check whether this console asks for a sign-in. The server's terminal or log has the details."
+        return isApi ? error(reason, 503) : forbidden(reason, isApi: false)
     }
 
     /// Whether this request may use the console: its functions have URLs of their own, which are for the same people.

@@ -16,6 +16,21 @@ public enum ErrorLog {
         Terminal.error("[error] \(place): \(text)\n")
     }
 
+    private static let said = Locked<[String: Date]>([:])
+
+    /// The same, for an error that every request would report while something is down: once a minute.
+    static func reportNowAndThen(_ error: any Error, at place: String) {
+        if Profiler.failure.current == nil { Profiler.failure.current = error.localizedDescription }
+        let now = Date()
+        let isNew = said.withLock { said -> Bool in
+            if let last = said[place], abs(now.timeIntervalSince(last)) < 60 { return false }
+            said[place] = now
+            return true
+        }
+        if isNew { report(error, at: place) }
+    }
+    static func forgetSaid() { said.current = [:] }
+
     /// Writes the error down, and gives what an answer may say about it: all of it only to the developer.
     static func text(_ error: any Error, at place: String, source: String? = nil) -> String {
         report(error, at: place, source: source)

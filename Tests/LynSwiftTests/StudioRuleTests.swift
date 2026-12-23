@@ -249,7 +249,7 @@ final class StudioRuleTests: ServerTestCase {
             XCTAssertEqual(r.status, 500, to.debugDescription); XCTAssertNil(r.header("Location"), to.debugDescription)
             XCTAssertEqual(String(decoding: r.body, as: UTF8.self), "Internal Server Error", "the visitor isn't told why")
         }
-        for to in ["/a?b=c//d", "next", "/", "/日本", "?page=2", "/a?next=https://other.example"] { XCTAssertEqual(Response.redirect(to).header("Location"), to); XCTAssertEqual(Response.redirect(to, status: 303).status, 303) }
+        for to in ["/a?b=c//d", "next", "/", "/%E6%97%A5%E6%9C%AC", "?page=2", "/a?next=https://other.example"] { XCTAssertEqual(Response.redirect(to.removingPercentEncoding!).header("Location"), to); XCTAssertEqual(Response.redirect(to, status: 303).status, 303) }
         XCTAssertEqual(Response.redirect("https://other.example/x", external: true).header("Location"), "https://other.example/x")
         for to in ["https://other.example/\r\nSet-Cookie: a=1", "/\t/evil.example"] { XCTAssertEqual(Response.redirect(to, external: true).status, 500, "a control character is never part of an address") }
         // The address of this site, written out: in a request, whose host is known

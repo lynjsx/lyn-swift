@@ -264,13 +264,73 @@ final class AdminContractTests: ServerTestCase {
         for t in [signedIn, AppTester(f.app)] {
             for (action, body) in [("schema", nil), ("rbac", nil), ("login", #"{"email": "ada@example.com", "password": "Ada knows"}"#), ("dev-login", #"{"id": 1}"#), ("rbac/roles", #"{"name": "x"}"#)] {
                 let r = ask(t, action, body)
-                XCTAssertEqual(r.status, 500, "\(action): \(r.body.prefix(200))"); XCTAssertNotNil(try r.json()["error"]?.stringValue, action); XCTAssertNil(try r.json()["items"])
+                XCTAssertEqual(r.status, 503, "\(action): \(r.body.prefix(200))"); XCTAssertNil(try r.json()["items"])
+                XCTAssertEqual(try r.json()["ok"], false, action)
+                XCTAssertEqual(try r.json()["error"], "The database can't be reached, so Lyn can't check whether this console asks for a sign-in. The server's terminal or log has the details.", action)
             }
-            XCTAssertNotEqual(page(t), .console)
+            let shown = t.get("/_lyn/admin")
+            XCTAssertEqual(shown.status, 403)
+            XCTAssertTrue(shown.body.contains("so Lyn can't check whether this console asks for a sign-in") || shown.body.contains("so Lyn can&#39;t check") || shown.body.contains("so Lyn can&#039;t check"), shown.body)
+            XCTAssertFalse(shown.body.contains("sqlite"), "nothing of the driver's message")
+            XCTAssertEqual(t.get("/_lyn/admin/login").status, 200, "the sign-in page itself")
         }
         XCTAssertThrowsError(try Permissions.createRole(name: "Lost")); XCTAssertThrowsError(try Permissions.updateRole(id: role.intValue!, name: "Lost", permissions: []))
         Db.reset(); Db.register(dsn: "sqlite:" + was)
         XCTAssertEqual(try admin(f, "rbac")["roles"]?.arrayValue?.map { $0["name"] }, ["Desk"], "and as it was, once it is there again")
+    }
+
+    /// What needs no accounts goes on while they can't be read: the console's own password, the app's rule, and no rule at all.
+    func testWhatNeedsNoAccountsWorksWithoutThem() throws {
+        let f = try FullApp(self, FullApp.files, connected: false), said = Locked<[String]>([])
+        ErrorLog.use { e, place in said.withLock { $0.append("\(place): \(e.localizedDescription)") } }
+        addTeardownBlock { ErrorLog.use(nil) }
+        // A file that isn't a database, and one that is damaged: its table of tables can be read, its accounts can't
+        let broken = f.dir + "/broken.sqlite", damaged = f.dir + "/damaged.sqlite"
+        try Data(repeating: 0x78, count: 20_000).write(to: URL(fileURLWithPath: broken))
+        for file in [broken, damaged] {
+            Db.reset()
+            if file == damaged {
+                Db.register(dsn: "sqlite:" + file, wal: false)
+                try Migrator.migrate(directory: f.dir + "/database/migrations")
+                try FullApp.fill()
+                let page = try XCTUnwrap(try Db.query("SELECT rootpage FROM sqlite_master WHERE name = 'users'").first?["rootpage"]?.intValue)
+                let size = try XCTUnwrap(try Db.query("PRAGMA page_size").first?["page_size"]?.intValue)
+                Db.reset()
+                let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: file))
+                try handle.seek(toOffset: UInt64((page - 1) * size)); try handle.write(contentsOf: Data(repeating: 0xFF, count: size)); try handle.close()
+            }
+            Db.register(dsn: "sqlite:" + file, wal: false)
+            Session.reset(); Session.useDefault(DatabaseSessions(whenUsed: "default"))
+            let login = #"{"email": "ada@example.com", "password": "Ada knows"}"#
+            try f.app.enableAdmin()
+            XCTAssertEqual(ask(AppTester(f.app), "login", login).status, 503, file)
+            XCTAssertNotEqual(page(AppTester(f.app)), .console)
+
+            Env.set("LYN_ADMIN_PASSWORD", "long-enough-password")
+            try f.app.enableAdmin()
+            let t = AppTester(f.app)
+            t.get("/") // (a visitor with a cookie from before)
+            XCTAssertEqual(ask(t, "schema").status, 401)
+            XCTAssertEqual(ask(t, "login", #"{"email": "admin", "password": "wrong"}"#).status, 503, "it may be an account's password")
+            XCTAssertEqual(ask(t, "login", #"{"email": "admin", "password": "long-enough-password"}"#).status, 200)
+            let schema = ask(t, "schema")
+            XCTAssertEqual(schema.status, 200, schema.body)
+            XCTAssertEqual(try schema.json()["loggedIn"], true)
+            XCTAssertEqual(try schema.json()["rbacSummary"]?["roles"], 0)
+            XCTAssertEqual(page(t), .console)
+            XCTAssertEqual(ask(AppTester(f.app), "schema").status, 401, "nobody else is signed in")
+            XCTAssertEqual(ask(t, "logout", "{}").status, 200)
+            XCTAssertEqual(ask(t, "schema").status, 401)
+            Env.set("LYN_ADMIN_PASSWORD", nil)
+
+            try f.app.enableAdmin(AdminPanelConfig(requireLogin: false))
+            XCTAssertEqual(ask(AppTester(f.app), "schema").status, 200)
+            try f.app.enableAdmin(AdminPanelConfig(guard: { $0.header("x-who") == "me" }))
+            XCTAssertEqual(AppTester(f.app).get("/_lyn/admin/api/schema", headers: [AdminPanel.headerName: "1", "X-Who": "me"]).status, 200)
+            XCTAssertEqual(ask(AppTester(f.app), "schema").status, 403)
+        }
+        XCTAssertTrue(said.current.contains { $0.hasPrefix("admin: reading the accounts: ") && $0.contains("database") }, "\(said.current)")
+        XCTAssertLessThan(said.current.filter { $0.contains("a session: ") }.count, 6, "once a minute, not with each request: \(said.current)")
     }
 
     /// Roles or groups that can't be read aren't "none": whoever saves the page next would take them for that.

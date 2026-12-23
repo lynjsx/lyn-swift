@@ -30,6 +30,8 @@ public enum Session {
 
     public static func reset() {
         settings.withLock { $0 = Settings() }
+        spare.current = MemorySessions()
+        ErrorLog.forgetSaid()
         mine.clear()
     }
 
@@ -50,7 +52,27 @@ public enum Session {
         settings.withLock { $0.ttl = max(1, ttlSeconds) }
     }
 
-    private static var store: any SessionStore { settings.withLock { $0.store } }
+    /// The sessions of people who signed in while the store couldn't be written, such as with the console's password while the
+    /// database is down. They hold in this program, until it ends.
+    private static let spare = Locked(MemorySessions())
+
+    private struct Stores: SessionStore {
+        let chosen: any SessionStore
+        func load(_ key: String) throws -> SessionData? {
+            if let here = spare.current.load(key) { return here }
+            return try chosen.load(key)
+        }
+        func save(_ key: String, _ session: SessionData) throws { try chosen.save(key, session) }
+        func change(_ key: String, _ body: (inout SessionData) -> Void) throws -> SessionData? {
+            if let here = spare.current.change(key, body) { return here }
+            return try chosen.change(key, body)
+        }
+        func delete(_ key: String) throws {
+            if spare.current.load(key) != nil { return spare.current.delete(key) }
+            try chosen.delete(key)
+        }
+    }
+    private static var store: any SessionStore { Stores(chosen: settings.withLock { $0.store }) }
     private static var ttl: Int { settings.withLock { $0.ttl } }
     private static var now: TimeInterval { Date().timeIntervalSince1970 }
     private static func key(_ id: String) -> String { LynCrypto.sha256Hex(id) }
@@ -94,7 +116,7 @@ public enum Session {
                 }
             } catch {
                 // Not a new session: its cookie would sign the visitor out for good
-                ErrorLog.report(error, at: "reading a session")
+                ErrorLog.reportNowAndThen(error, at: "reading a session")
                 mine.current.isLost = true
             }
         }
@@ -113,7 +135,7 @@ public enum Session {
             try store.save(key(id), fresh)
             mine.current.cookie = cookie(id, secure: secure)
         } catch {
-            ErrorLog.report(error, at: "saving a session")
+            ErrorLog.reportNowAndThen(error, at: "saving a session")
             mine.current.isLost = true
         }
         return id
@@ -141,7 +163,7 @@ public enum Session {
                 }
                 // Another request signed out meanwhile: the rest of this one sees its own change, and nothing is kept
             } catch {
-                ErrorLog.report(error, at: "saving a session")
+                ErrorLog.reportNowAndThen(error, at: "saving a session")
             }
         }
         if var s = mine.current.session { body(&s); mine.current.session = s }
@@ -191,7 +213,15 @@ public enum Session {
     public static func regenerate(request: Request? = nil) -> String {
         let data = { _ = ensureActiveId(); return mine.current.session?.data ?? [:] }()
         end()
-        return begin(data, secure: isSecureCookie(for: request))
+        let secure = isSecureCookie(for: request)
+        mine.current.isLost = false // (what the visitor had before is over)
+        let id = begin(data, secure: secure)
+        if mine.current.isLost, let session = mine.current.session {
+            spare.current.save(key(id), session)
+            mine.current.isLost = false
+            mine.current.cookie = cookie(id, secure: secure)
+        }
+        return id
     }
 
     /// Invalidates session server-side and expires the cookie (called on logout, H-11).
@@ -207,7 +237,7 @@ public enum Session {
     /// Deletes this request's session from the store.
     private static func end() {
         guard let id = mine.current.id, !mine.current.isLost else { return }
-        do { try store.delete(key(id)) } catch { ErrorLog.report(error, at: "ending a session") }
+        do { try store.delete(key(id)) } catch { ErrorLog.reportNowAndThen(error, at: "ending a session") }
     }
 
     /// Attaches any pending `Set-Cookie` header to an outgoing response.
