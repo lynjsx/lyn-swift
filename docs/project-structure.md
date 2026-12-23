@@ -143,4 +143,12 @@ These rules became stricter. An app that relied on the old ones has to change so
 - `Response.redirect` goes to addresses of your own site only. For another one's, `https://…` too, add `external: true`:
   `Response.redirect(start.url, external: true)`. Without it the answer is a 500, and the log says why.
 - `Page.redirect` refuses an address that begins with a space.
+- An address given with `.header("Bcc", …)` gets the mail, and isn't written into it for everyone to see. `To`, `Cc` and the others given that way go to their fields too.
+
+What else is new:
+
+- A `<textarea value={text}>` in markup that the browser renders again (behind a condition, in a row of a list) was empty as soon as the page had loaded. It keeps its text now, also what a visitor typed
+  before the page's script ran, and the first line break of a value.
+- Studio's tab [Activity](studio.md#activity) shows sent mail and scheduled tasks. For that, the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio` while developing, and nothing in production
+  ([what is kept](studio.md#what-is-kept-for-these-pages)).
 - `Request.isProxied` is gone. For the address of whoever asks, use `request.clientIp()`.

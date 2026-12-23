@@ -583,6 +583,23 @@ final class StudioContractTests: ServerTestCase {
     }
 
     /// Reading leaves the connection as it was, whatever happened: the app goes on writing with it.
+    /// The ones before it stay, the one that failed leaves nothing, and the ones after it wait.
+    func testAMigrationThatFails() throws {
+        let f = try FullApp(self)
+        let dir = f.dir + "/database/migrations"
+        try "CREATE TABLE half (a);\nINSERT INTO nowhere VALUES ('redis://app:S3cr/et@1@cache.example');\n-- down\nDROP TABLE half;\n".write(toFile: dir + "/003_broken.sql", atomically: true, encoding: .utf8)
+        try "CREATE TABLE later (a);\n".write(toFile: dir + "/004_later.sql", atomically: true, encoding: .utf8)
+        let said = try f.refused("migrations/run", "{}")
+        XCTAssertTrue(said.hasPrefix("500 ") && said.contains("nowhere") && !said.contains("S3cr"), said)
+        XCTAssertEqual(try f.studio("migrations")["migrations"]?.arrayValue?.map { $0["applied"] }, [true, true, false, false])
+        XCTAssertFalse(try Db.connection().hasTable("half")); XCTAssertFalse(try Db.connection().hasTable("later")); XCTAssertTrue(try Db.connection().hasTable("notes"))
+        try "CREATE TABLE half (a);\n-- down\nDROP TABLE nothing;\n".write(toFile: dir + "/003_broken.sql", atomically: true, encoding: .utf8)
+        XCTAssertEqual(try f.studio("migrations/run", [:])["applied"], ["003_broken.sql", "004_later.sql"])
+        // And back: 004 has nothing to do for that, 003's fails and stays
+        XCTAssertTrue(try f.refused("migrations/rollback", "{}").hasPrefix("500 "))
+        XCTAssertTrue(try Db.connection().hasTable("half")); XCTAssertEqual(try f.studio("migrations")["migrations"]?.arrayValue?.map { $0["applied"] }, [true, true, true, false])
+    }
+
     func testAFailedReadLeavesTheConnectionWritable() throws {
         let f = try FullApp(self)
         try f.studio("migrations/run", [:])

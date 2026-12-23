@@ -18,6 +18,14 @@ final class StoresTests: ServerTestCase {
         }
     }
 
+    /// The server has the mail by then: an error would have it sent again.
+    func testAServerThatHangsUpAfterTheMail() throws {
+        let fake = try FakeServers()
+        Mailer.useSmtp(host: "localhost", port: fake.port("rude"), encryption: .none)
+        try Mailer.send(message())
+        XCTAssertTrue(try fake.heard().contains("plain QUIT"))
+    }
+
     func testMailIsNotSentWhenTheServerIsNotTheOneAskedFor() throws {
         let fake = try FakeServers()
         func refused(_ host: String, _ name: String, _ encryption: SmtpMailTransport.Encryption, _ ca: String?, _ why: String, line: UInt = #line) throws {

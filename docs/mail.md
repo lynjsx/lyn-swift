@@ -39,7 +39,7 @@ func bootstrap(_ app: LynApp) throws {
 | `.component(name, props:)`, `.html(text)` | The HTML. The plain text is made from it, unless you set it |
 | `.text(text)` | The plain text |
 | `.attach(MailAttachment(filename:, mimeType:, data:))` | |
-| `.header(name, value)` | Another header |
+| `.header(name, value)` | Another header. `To`, `Cc`, `Bcc`, `From`, `Reply-To` and `Subject` do what the calls above do: a `Bcc` gets the mail, and nobody sees the address |
 
 Write the URLs in a mail in full. A mail has no state and no handlers: use a [static component](components.md#static-and-interactive). Styles go in
 `style={…}`, as most mail programs ignore style sheets.
@@ -68,6 +68,8 @@ The mail server's certificate must be for its host name and one this computer tr
 ```swift
 Mailer.useSmtp(host: "smtp.example.com", username: "shop", password: env("SMTP_PASSWORD"))
 ```
+
+While developing, [Lyn Studio](studio.md#activity) shows the last mails under Activity, Sent Mail, wherever they went.
 
 ## In the background
 

@@ -60,7 +60,8 @@ function serveRedis(sock) {
   });
 }
 
-// kind: starttls (offers and does it), ssl (encrypted already), bare (doesn't offer it), early (talks before the handshake)
+// kind: starttls (offers and does it), ssl (encrypted already), bare (doesn't offer it), early (talks before the handshake),
+// rude (bare, and hangs up instead of an answer to QUIT)
 function serveSmtp(sock, kind, again = false) {
   let text = '', mail = false; const safe = kind === 'ssl' || again;
   const on = (d) => {
@@ -69,7 +70,7 @@ function serveSmtp(sock, kind, again = false) {
       const l = text.slice(0, e); text = text.slice(e + 2);
       heard.push((safe ? 'tls ' : 'plain ') + l);
       if (mail) { if (l === '.') { mail = false; sock.write('250 queued\r\n'); } continue; }
-      if (l.startsWith('EHLO')) sock.write(safe ? '250-me\r\n250 AUTH PLAIN\r\n' : kind === 'bare' ? '250 me\r\n' : '250-me\r\n250 STARTTLS\r\n');
+      if (l.startsWith('EHLO')) sock.write(safe ? '250-me\r\n250 AUTH PLAIN\r\n' : kind === 'bare' || kind === 'rude' ? '250 me\r\n' : '250-me\r\n250 STARTTLS\r\n');
       else if (l === 'STARTTLS') {
         sock.off('data', on);
         sock.write(kind === 'early' ? '220 go\r\n250 injected\r\n' : '220 go\r\n', () => {
@@ -78,7 +79,7 @@ function serveSmtp(sock, kind, again = false) {
         });
         return;
       } else if (l.startsWith('AUTH')) sock.write(safe ? '235 in\r\n' : '530 not like this\r\n');
-      else if (l === 'DATA') { mail = true; sock.write('354 go\r\n'); } else if (l === 'QUIT') sock.end('221 bye\r\n'); else sock.write('250 ok\r\n');
+      else if (l === 'DATA') { mail = true; sock.write('354 go\r\n'); } else if (l === 'QUIT' && kind === 'rude') sock.destroy(); else if (l === 'QUIT') sock.end('221 bye\r\n'); else sock.write('250 ok\r\n');
     }
   };
   sock.on('error', () => {}).on('data', on);
@@ -89,6 +90,7 @@ const servers = {
   redis: net.createServer(serveRedis), rediss: tls.createServer(pem, serveRedis),
   starttls: net.createServer((s) => serveSmtp(s, 'starttls')), ssl: tls.createServer(pem, (s) => serveSmtp(s, 'ssl')),
   bare: net.createServer((s) => serveSmtp(s, 'bare')), early: net.createServer((s) => serveSmtp(s, 'early')),
+  rude: net.createServer((s) => serveSmtp(s, 'rude')),
 };
 Promise.all(Object.entries(servers).map(([name, s]) => new Promise((done) => {
   s.on('tlsClientError', () => {}).listen(0, '127.0.0.1', () => done([name, s.address().port]));

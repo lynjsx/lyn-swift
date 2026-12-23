@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import CLynJail
 #endif
 
 /// Plain TCP to another server, with time limits: what `Connection` is made on.
@@ -45,7 +46,7 @@ enum Sockets {
         if client >= 0 { _ = fcntl(client, F_SETFD, FD_CLOEXEC) }
         return client
         #else
-        return accept4(fd, address, length, Int32(SOCK_CLOEXEC.rawValue))
+        return lyn_accept(fd, address, length)
         #endif
     }
 

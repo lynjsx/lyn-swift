@@ -241,6 +241,45 @@ final class AdminContractTests: ServerTestCase {
         XCTAssertEqual(try admin(f, "rbac/groups", ["id": group["id"]!, "name": "Left over", "roleIds": [role], "memberIds": ["2", "3"]])["group"]?["memberCount"], 2, "the page sends the whole list back")
         try admin(f, "rbac/roles", ["id": role], method: "DELETE")
         XCTAssertEqual(try admin(f, "rbac")["groups"]?[0]?["roleIds"], [])
+        // A group that is gone is in no role's list either, not even when its rows with roles were left behind
+        let other = try XCTUnwrap(try admin(f, "rbac/roles", ["name": "Stays"])["role"]?["id"])
+        let two = try ["One", "Two"].map { try XCTUnwrap(try admin(f, "rbac/groups", ["name": .string($0), "roleIds": [other], "memberIds": ["2"]])["group"]?["id"]) }
+        XCTAssertEqual(try admin(f, "rbac")["roles"]?[0]?["groupIds"], .array(two))
+        try admin(f, "rbac/groups", ["id": two[0]], method: "DELETE")
+        XCTAssertEqual(try admin(f, "rbac")["roles"]?[0]?["groupIds"], [two[1]])
+        XCTAssertEqual(try admin(f, "rbac/inspect?userId=2")["groups"]?.arrayValue?.compactMap { $0["name"] }, ["Two"])
+    }
+
+    /// Who may come in can't be known then: an error, and nobody is let in as if the app had no accounts.
+    func testWhenTheDatabaseIsDown() throws {
+        let f = try full(), signedIn = f.tester
+        try admin(f, "dev-login", ["id": 1])
+        let role = try XCTUnwrap(try admin(f, "rbac/roles", ["name": "Desk", "permissions": ["a.b"]])["role"]?["id"])
+        let file = f.dir + "/data/down.sqlite"
+        try FileManager.default.createDirectory(atPath: file, withIntermediateDirectories: true)
+        let was = try XCTUnwrap(Db.connection().path)
+        Db.reset(); Db.register(dsn: "sqlite:" + file)
+        for t in [signedIn, AppTester(f.app)] {
+            for (action, body) in [("schema", nil), ("rbac", nil), ("login", #"{"email": "ada@example.com", "password": "Ada knows"}"#), ("dev-login", #"{"id": 1}"#), ("rbac/roles", #"{"name": "x"}"#)] {
+                let r = ask(t, action, body)
+                XCTAssertEqual(r.status, 500, "\(action): \(r.body.prefix(200))"); XCTAssertNotNil(try r.json()["error"]?.stringValue, action); XCTAssertNil(try r.json()["items"])
+            }
+            XCTAssertNotEqual(page(t), .console)
+        }
+        XCTAssertThrowsError(try Permissions.createRole(name: "Lost")); XCTAssertThrowsError(try Permissions.updateRole(id: role.intValue!, name: "Lost", permissions: []))
+        Db.reset(); Db.register(dsn: "sqlite:" + was)
+        XCTAssertEqual(try admin(f, "rbac")["roles"]?.arrayValue?.map { $0["name"] }, ["Desk"], "and as it was, once it is there again")
+    }
+
+    /// An endpoint that the app puts into the console itself.
+    func testAnEndpointThatTheAppRegisters() throws {
+        let f = try full()
+        Admin.registerEndpoint(id: "endpoint:PUT:/api/price", method: "put", path: "/api/price/{id}", fn: "setPrice", spec: AdminSpec(group: "Shop", title: "Set the price", type: .form), params: [RpcParamSpec("id", type: .int), RpcParamSpec("cents", type: .int)], fields: [AdminFieldSpec(name: "cents", label: "Cents", type: .number)], isPublic: true)
+        try admin(f, "dev-login", ["id": 1])
+        let i = try item(try admin(f, "schema"), "Set the price")
+        XCTAssertEqual(i["kind"], "endpoint"); XCTAssertEqual(i["method"], "PUT"); XCTAssertEqual(i["path"], "/api/price/{id}"); XCTAssertEqual(i["fn"], "setPrice")
+        XCTAssertEqual(i["fields"]?.arrayValue?.map { $0["name"] }, ["id", "cents"]); XCTAssertEqual(i["fields"]?[1]?["label"], "Cents")
+        XCTAssertTrue(try refused(f.tester, "invoke", #"{"id": "endpoint:PUT:/api/price", "args": {}}"#).hasPrefix("4"), "the page calls an endpoint at its own address")
     }
 
     func testAccessControlGivesNoMoreThanOneHas() throws {

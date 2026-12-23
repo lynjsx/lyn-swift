@@ -8,7 +8,8 @@ Studio is a page about your app, for you while you build it. `lyns serve` puts i
 | Routes & RPC | Pages, endpoints and server functions with their parameters, guards and callers, and [remote services](microservices.md). Try a function under RPC Playground |
 | Components | The [component graph](#the-component-graph): props, what renders what, layouts, and who reads or writes each context |
 | Auth & Middleware | Sign in as another user, every route with its guards, and the middleware |
-| Database | The tables and their rows, a box for SQL, the migrations, and the jobs: what waits, how far each is, and what failed |
+| Activity | [What the app does when nobody looks](#activity): live channels and events, scheduled tasks, and the mail it sent |
+| Database | The tables and their rows, a box for SQL, the migrations, and the jobs: what waits, how far each is, and what failed. With [several databases](database.md), choose one at the top |
 | UI & Generator | The [UI components](ui-components.md), the [Online Explorer](#the-online-explorer), the generator for a page over a table, and bundles to export and install |
 | Profiler | The last 80 requests: time, status, SQL, what was sent, and errors |
 | Diagnostics | What `lyns check` finds |
@@ -35,6 +36,38 @@ the pages to what they render.
 The graph is what the compiler reads: the functions with a capital first letter, their parameters as written (a prop is required unless
 it has a default or an optional type), the pages and layouts the app's routes have, and the `context()` declarations the compiler found.
 A component's id is its name, since the project's files share their names.
+
+## Activity
+
+**Live Hub** shows the channels that the app has a rule for (`Live.channel("orders:{id}") { … }`) and those that had events, with the last 50
+[events](live.md) and their payload, from the table or from Redis (a Mercure hub gives no list of them). **Send** publishes a test event as `Live.publish` does: every page
+that follows the channel gets it. It says so when no page can, since no rule is for that name. How many follow a channel is known with `Live.push()` only.
+
+**Schedules** shows every [scheduled task](queue-and-schedule.md#schedules) with its time, when it runs next, and how its last run went: from `schedule:work`,
+`schedule:run` or this page. **Run now** runs one, whatever its time is:
+
+- In a process of its own, as from `schedule:run`. Nobody is signed in, there is no request, and a task that calls `exit()` or crashes doesn't take the server
+  along. What it prints is in the terminal of `lyns serve`.
+- `.when { … }` isn't asked. `.withoutOverlapping()` holds, and a second **Run now** of a task that still runs is refused.
+- After 30 seconds Studio stops waiting. The task goes on, and its result is in the list later.
+
+**Sent Mail** shows the last mails that the app sent or couldn't send, with everyone they went to, their headers, the text, and the HTML as it looks. Links are
+listed beside it to be copied, such as a sign-in link: in the picture of the mail they don't work, pictures from the web aren't loaded, and no script runs. Mail in
+the [queue](mail.md#in-the-background) is there once a worker has sent it.
+
+### What is kept for these pages
+
+The last 50 mails (8 MB, for 24 hours, 256 KB of each text; of an attachment only its name, type and size) and the last run of each task, in `.lyn-cache/studio`,
+which only your own user can read. Events are read where they already are.
+
+Mails hold sign-in links and people's addresses, so nothing is kept:
+
+- in production;
+- in tests, where `Mailer.fake()` keeps them;
+- when nobody has opened Studio for 24 hours, or on another computer than the one where `lyns serve` was started: the folder may have been copied to a server. What was
+  kept is deleted when the 24 hours are over.
+
+Two containers of one app, a web server and a worker, have a host name each, so the worker's mails aren't kept. Give both the same `hostname:`.
 
 ## Things to do with it
 
@@ -63,6 +96,9 @@ installs it into your `components` folder. `lyn-ui.lock.json` then says which co
 keys. macOS's sandbox, or Landlock and seccomp on Linux, keeps it from the network, from your files and from starting programs, and it ends after 10 seconds or with 512 MB of memory. That is a layer, not a container:
 read code that you don't trust before you run it. On a Linux without Landlock (before 5.13), a demo isn't run at all.
 
+A demo may import `Foundation`, `Dispatch`, `Observation`, `Synchronization` and the system's C library. One that imports something else, brings a macro, or has an attribute that reaches under Swift's rules
+(`@_cdecl`, `@_silgen_name`, `@section`, …) isn't compiled: `The demo isn't run: component.lyns:3: a demo can't import …`.
+
 ## The data behind it
 
 The same as JSON, for scripts of your own: `/_lyn/studio/api/…`. Every Lyn port has the same calls and answers.
@@ -71,7 +107,8 @@ The same as JSON, for scripts of your own: `/_lyn/studio/api/…`. Every Lyn por
 | --- | --- |
 | `GET overview`, `routes`, `middlewares`, `services`, `diagnostics`, `cache`, `ui/catalog`, `impersonation` | About the app |
 | `GET graph` | The component graph |
-| `GET db/tables`, `db/rows?table=notes&page=1&perPage=25`, `migrations`, `queue` | About the database |
+| `GET db/connections`, `db/tables`, `db/rows?table=notes&page=1&perPage=25`, `migrations`, `queue` | About the database. `connection=reports` names another one than the default |
+| `GET live`, `schedules`, `mail`, `mail/message?id=…` | [Activity](#activity). `live` and the mail only with the header `X-Lyn-Studio: 1` |
 | `GET profiler` | The requests, the newest first |
 | `POST …` | What the buttons do, such as `db/query`, `migrations/run` and `queue/retry`: with the header `X-Lyn-Studio: 1` and a JSON object |
 
@@ -114,7 +151,9 @@ Apache passes the address on by itself; add `ProxyPreserveHost On`.
 
 To use Studio on another machine, bring its port to yours with `ssh -L 8080:127.0.0.1:8080 user@machine` and open `http://localhost:8080/_lyn/studio`.
 
-The middle of a value in `.env` is hidden when their name contains `SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN` or `WEBHOOK`.
+The middle of a value in `.env` is hidden when its name contains `SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN` or `WEBHOOK`.
 
 The Profiler keeps its list in `.lyn-cache/studio-profiler.json`, readable by you only. What is under a name such as `password`, `token` or `apiKey` is taken out, wherever the request has it: the body, the URL, a function's
 arguments, a column in the SQL. So are the cookie and authorization headers and password hashes. A secret under another name stays: don't share the file.
+
+An error's text in Studio has no passwords either: those in an address (`redis://••••••••@cache.example`), after a name such as `token=`, and the secret values of `.env` are replaced. The server's log has the text as it was.

@@ -151,6 +151,8 @@ Schedule.call("prune live events") { Live.prune(olderThanSeconds: 3600) }.hourly
 
 `Live.useRedis(url: "rediss://:password@redis.example.com:6379")` keeps them in Redis instead, for servers without a common database. `Live.useMercure(hubUrl:, publisherKey:, subscriberKey:)` sends them to a [Mercure](https://mercure.rocks) hub, which pushes them to the pages at once.
 
+While developing, [Lyn Studio](studio.md#activity) shows the channels and the last events under Activity, Live Hub, and can send one.
+
 Other programs can ask too: `GET /_lyn/live?channels=news&since=0` answers
 
 ```json

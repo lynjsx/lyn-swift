@@ -1,4 +1,4 @@
-// Linux only. What a demo from Studio's Online Explorer may do: compute, read its own folder and the system's libraries,
+// Linux only, for what Swift's Glibc doesn't have. First: what a demo from Studio's Online Explorer may do: compute, read its own folder and the system's libraries,
 // and print. It gets that before its program starts, and nothing it starts can have more (seccomp and Landlock).
 #ifndef LYN_JAIL_SHIM_H
 #define LYN_JAIL_SHIM_H
@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -161,6 +162,11 @@ static inline int lyn_jail_calls(void) {
     struct sock_fprog program = {n, code};
     return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program);
 #endif
+}
+
+// accept4 is hidden from programs that aren't GNU's: a connection that the programs a server starts don't get
+static inline int lyn_accept(int fd, struct sockaddr *address, socklen_t *length) {
+    return (int)syscall(__NR_accept4, fd, address, length, SOCK_CLOEXEC);
 }
 
 static inline int lyn_jail_limit(int what, unsigned long long most) {

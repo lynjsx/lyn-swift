@@ -171,7 +171,9 @@ Or let cron, or any other timer, start this once a minute. It runs what is due a
 #   [ran] sync
 ```
 
-The exit code is 1 when a task failed. `schedule:work --once` is the same as `schedule:run`.
+The exit code is 1 when a task failed, or could not run since the file for its lock can't be made. The others run anyway. `schedule:work --once` is the same as `schedule:run`.
+
+While developing, [Lyn Studio](studio.md#activity) lists the tasks under Activity, Schedules, with their last run, and **Run now** runs one at once.
 
 | When | |
 | --- | --- |
