@@ -208,11 +208,31 @@ final class BehaviourTests: ServerTestCase {
             XCTAssertFalse(isGood(two)); XCTAssertTrue(isGood(other), "somebody else's")
             usleep(10)
             XCTAssertTrue(isGood(try Auth.issueToken(payload: ["sub": "7"], secret: Self.secret)), "one that is made afterwards")
-            // What is over isn't kept, and what can't be read counts for nothing
+            // What is over isn't kept
             store.revoke(key: "old", value: "1", until: Date().timeIntervalSince1970 - 1); XCTAssertNil(store.lookup(key: "old")); XCTAssertNil(store.lookup(key: "never"))
             store.clear(); XCTAssertTrue(isGood(one))
             store.revoke(key: "again", value: "2", until: Date().timeIntervalSince1970 + 9); XCTAssertEqual(store.lookup(key: "again"), "2")
         }
+    }
+
+    /// A file of the list that is damaged, or that this user may not read, doesn't make a token good again.
+    func testTokensThatAreTakenBackAndAListThatCantBeRead() throws {
+        let folder = try folder() + "/revoked", store = FileTokenRevocations(directory: folder)
+        Auth.reset(); Auth.configure(revocations: store)
+        func isGood(_ token: String) -> Bool { (try? Auth.verifyToken(token, secret: Self.secret)) != nil }
+        let one = try Auth.issueToken(payload: ["sub": "7"], secret: Self.secret), all = try Auth.issueToken(payload: ["sub": "8"], secret: Self.secret)
+        Auth.revokeToken(jti: try XCTUnwrap(try Auth.verifyToken(one, secret: Self.secret)["jti"]?.stringValue)); Auth.revokeUserTokens(userId: "8")
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder).map { folder + "/" + $0 }
+        XCTAssertEqual(files.count, 2)
+        for damage in ["", "{", "[]", #"{"v": "soon", "until": 9999999999}"#, #"{"v": "1"}"#] {
+            for file in files { try damage.write(toFile: file, atomically: false, encoding: .utf8) }
+            XCTAssertFalse(isGood(one), damage); XCTAssertFalse(isGood(all), damage)
+        }
+        for file in files { chmod(file, 0) } // (whoever runs as root can read it all the same)
+        XCTAssertFalse(isGood(one)); XCTAssertFalse(isGood(all))
+        XCTAssertTrue(isGood(try Auth.issueToken(payload: ["sub": "9"], secret: Self.secret)), "of whom nothing was taken back")
+        Auth.revokeUserTokens(userId: "8"); usleep(10)
+        XCTAssertTrue(isGood(try Auth.issueToken(payload: ["sub": "8"], secret: Self.secret)), "taken back anew, the file is whole again")
     }
 
     func testAskingForAnAbility() throws {

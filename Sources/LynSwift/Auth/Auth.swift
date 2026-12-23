@@ -7,6 +7,8 @@ public protocol TokenRevocationStore: Sendable {
     func clear()
 }
 
+/// An entry that is there and can't be read counts: the token, or all of that user, is refused until the file can be read
+/// again, is written anew or is deleted.
 public final class FileTokenRevocations: TokenRevocationStore, @unchecked Sendable {
     public let directory: String
     private let lock = NSRecursiveLock()
@@ -27,11 +29,16 @@ public final class FileTokenRevocations: TokenRevocationStore, @unchecked Sendab
     public func lookup(key: String) -> String? {
         lock.lock(); defer { lock.unlock() }
         let file = (directory as NSString).appendingPathComponent(LynCrypto.sha256Hex(key))
+        var about = stat()
+        if stat(file, &about) != 0, errno == ENOENT { return nil }
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)),
               let parsed = try? LynValue.parseJSON(data),
               let until = parsed["until"]?.doubleValue,
               let val = parsed["v"]?.stringValue
-        else { return nil }
+        else {
+            Terminal.error("[error] Tokens are refused, because \(file) says which were taken back and can't be read\n")
+            return String(Int64.max) // later than any token was made
+        }
         if until < Date().timeIntervalSince1970 {
             try? FileManager.default.removeItem(atPath: file)
             return nil
@@ -505,9 +512,9 @@ public enum Auth {
                 throw RpcError("Token has been revoked", status: 401)
             }
             if let sub = claims["sub"]?.coercedString, !sub.isEmpty,
-               let notBeforeStr = revStore.lookup(key: "sub:\(sub)"),
-               let notBefore = Int64(notBeforeStr) {
-                guard let iatu = claims["iatu"]?.int64Value, iatu >= notBefore else {
+               let notBeforeStr = revStore.lookup(key: "sub:\(sub)") {
+                // (what a store gives that is no time counts, too)
+                guard let notBefore = Int64(notBeforeStr), let iatu = claims["iatu"]?.int64Value, iatu >= notBefore else {
                     throw RpcError("User tokens have been revoked", status: 401)
                 }
             }
