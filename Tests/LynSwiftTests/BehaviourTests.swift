@@ -412,7 +412,9 @@ final class BehaviourTests: ServerTestCase {
         }
         for good in ["/a:\u{301}", "https://é.example/ü", "mailto:a@b.example", "#x", "?a=b:c", "é:x", ""] { XCTAssertEqual(href(good), good) }
 
-        let root = try folder(["public/a.txt": "a", "\u{301}secret.txt": "secret", "disk/keep": ""])
+        let root = try folder(["public/a.txt": "a", "disk/keep": ""])
+        // (Foundation on Linux doesn't write a file with such a name itself)
+        let secret = try XCTUnwrap(fopen(root + "/\u{301}secret.txt", "w")); fputs("secret", secret); fclose(secret)
         for path in ["/..%2F%CC%81secret.txt", "/../\u{301}secret.txt", "/%252e%252e/%CC%81secret.txt"] { XCTAssertNil(HttpServer.serveStaticFile(path: path, publicDir: root + "/public"), path) }
         XCTAssertEqual(HttpServer.serveStaticFile(path: "/a.txt", publicDir: root + "/public")?.bodyString, "a")
         let disk = try LocalDisk(root: root + "/disk", signingKey: Self.secret), cloud = try S3Disk(bucket: "b", region: "eu-west-1", accessKey: "k", secretKey: "s")
@@ -421,6 +423,12 @@ final class BehaviourTests: ServerTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/\u{301}new.txt"))
         try disk.put("a/\u{301}b.txt", data: Data("x".utf8)); XCTAssertEqual(try disk.get("a/\u{301}b.txt"), Data("x".utf8), "a name may begin with one")
+        try disk.put("\u{301}c.txt", data: Data("y".utf8)); XCTAssertEqual(try disk.get("\u{301}c.txt"), Data("y".utf8))
+        // A link in the storage folder that leads out of it isn't followed, whatever the name behind it begins with
+        try FileManager.default.createSymbolicLink(atPath: root + "/disk/out", withDestinationPath: root)
+        for key in ["out/new.txt", "out/\u{301}new.txt", "out/\u{301}secret.txt", "out/public/a.txt"] {
+            XCTAssertThrowsError(try disk.put(key, data: Data("x".utf8)), key); XCTAssertThrowsError(try disk.get(key), key)
+        }
 
         // A secret of .env is masked with one behind it too
         Env.set("MAIL_PASSWORD", "Tr0ub4dor")
