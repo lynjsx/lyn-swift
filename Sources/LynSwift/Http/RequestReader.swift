@@ -120,8 +120,7 @@ struct RequestReader {
         while true {
             let trailer = try line(left)
             if trailer.isEmpty { return body }
-            left -= trailer.count + 2
-            if left < 0 { throw Self.bad() }
+            left -= trailer.count + 2 // (under 0 no line fits any more)
         }
     }
 

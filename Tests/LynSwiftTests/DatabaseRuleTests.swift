@@ -112,6 +112,9 @@ final class DatabaseRuleTests: ServerTestCase {
         }
         XCTAssertEqual(try Migrator.status(directory: dir).map(\.ran), [true, false])
         try FileManager.default.removeItem(atPath: dir + "/1_good.sql")
+        try FileManager.default.createSymbolicLink(atPath: dir + "/1_good.sql", withDestinationPath: dir + "/elsewhere.sql")
+        XCTAssertThrowsError(try Migrator.rollback(directory: dir), "a link to a file that isn't there (yet)")
+        try FileManager.default.removeItem(atPath: dir + "/1_good.sql")
         XCTAssertEqual(try Migrator.rollback(directory: dir), ["1_good.sql"])
     }
 

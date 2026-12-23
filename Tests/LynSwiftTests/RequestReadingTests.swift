@@ -154,7 +154,7 @@ final class RequestReadingTests: ServerTestCase {
                     XCTAssertTrue($0.localizedDescription.hasPrefix("Can't read \(dir)/.env: ") && $0.localizedDescription.contains(why), $0.localizedDescription)
                 }
             }
-            XCTAssertEqual(CompiledApp.main(arguments: ["app", "--dir", dir, "--port", "0"], register: { _ in }), 1, what)
+            XCTAssertEqual(CompiledApp.main(arguments: ["app", "migrate:status", "--dir", dir], register: { _ in }), 1, what)
             Env.set("APP_ENV", "development")
             XCTAssertFalse(Env.isProduction(), "what the program was told wins")
             Env.set("APP_ENV", nil)
