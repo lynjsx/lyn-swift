@@ -19,9 +19,12 @@ public enum Env {
     /// Loads a `.env` file into the Env store (supports BOM, `export`, multiline quotes, escapes, `${VAR:-fallback}`).
     @discardableResult
     public static func load(_ path: String, overrideExisting: Bool = false) -> [String: String] {
-        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
             return [:]
         }
+        // (a line that isn't UTF-8 is read as Latin-1: one letter of a comment must not lose the whole file)
+        let raw = String(data: data, encoding: .utf8) ?? data.split(separator: 10, omittingEmptySubsequences: false)
+            .map { String(data: $0, encoding: .utf8) ?? String(String.UnicodeScalarView($0.map { UnicodeScalar($0) })) }.joined(separator: "\n")
         let parsed = parse(raw)
         state.withLock { st in
             for (k, v) in parsed {
@@ -35,7 +38,8 @@ public enum Env {
 
     /// Parses `.env` content into key-value pairs.
     public static func parse(_ rawContent: String) -> [String: String] {
-        var content = rawContent
+        // (Windows line endings: "\r\n" is one Character, which is neither "\r" nor "\n")
+        var content = rawContent.replacingOccurrences(of: "\r\n", with: "\n")
         if content.hasPrefix("\u{FEFF}") {
             content.removeFirst()
         }

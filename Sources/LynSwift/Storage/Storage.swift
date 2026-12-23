@@ -31,17 +31,16 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
 
     /// Sanitizes and resolves a key strictly inside `root`, rejecting any symlink escape (H-30).
     public func resolve(_ rawKey: String) throws -> (cleanKey: String, fullPath: String) {
-        if rawKey.contains("\0") || rawKey.contains("\\") {
+        let plain = Html.signs(rawKey)
+        if plain.contains("\0") || plain.contains("\\") {
             throw LynFrameworkError("Invalid storage path '\(rawKey)'")
         }
         let segments = rawKey.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard !segments.isEmpty else {
             throw LynFrameworkError("Storage path cannot be empty")
         }
-        for seg in segments {
-            if seg == "." || seg == ".." || seg.contains("\0") {
-                throw LynFrameworkError("Path traversal refused in storage key '\(rawKey)'")
-            }
+        for seg in plain.split(separator: "/") where seg == "." || seg == ".." {
+            throw LynFrameworkError("Path traversal refused in storage key '\(rawKey)'")
         }
         let cleanKey = segments.joined(separator: "/")
         let target = (root as NSString).appendingPathComponent(cleanKey)
@@ -50,12 +49,12 @@ public final class LocalDisk: DiskProtocol, @unchecked Sendable {
         var probe = target
         let fm = FileManager.default
         while !fm.fileExists(atPath: probe) {
-            let parent = (probe as NSString).deletingLastPathComponent
+            let parent = FilePermissions.folder(of: probe)
             if parent == probe || parent.isEmpty { break }
             probe = parent
         }
-        let resolvedProbe = URL(fileURLWithPath: probe).standardizedFileURL.resolvingSymlinksInPath().path
-        guard resolvedProbe == root || resolvedProbe.hasPrefix(root + "/") else {
+        func real(_ path: String) -> String? { realpath(path, nil).map { found in defer { free(found) }; return String(cString: found) } }
+        guard let there = real(probe), let top = real(root), (there + "/").utf8.starts(with: (top + "/").utf8) else {
             throw LynFrameworkError("Storage path '\(rawKey)' escapes root via symlink")
         }
         return (cleanKey, target)
@@ -182,12 +181,13 @@ public final class S3Disk: DiskProtocol, @unchecked Sendable {
     }
 
     public func normalizeKey(_ raw: String) throws -> String {
-        if raw.contains("\0") || raw.contains("\\") {
+        let plain = Html.signs(raw)
+        if plain.contains("\0") || plain.contains("\\") {
             throw LynFrameworkError("Invalid S3 key '\(raw)'")
         }
         let segs = raw.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard !segs.isEmpty else { throw LynFrameworkError("S3 key cannot be empty") }
-        for seg in segs where seg == "." || seg == ".." {
+        for seg in plain.split(separator: "/") where seg == "." || seg == ".." {
             throw LynFrameworkError("S3 key traversal refused '\(raw)'")
         }
         return segs.joined(separator: "/")
