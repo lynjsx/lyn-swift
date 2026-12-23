@@ -450,7 +450,8 @@ public enum JsxParser {
                     case "n": out.append("\n")
                     case "t": out.append("\t")
                     case "r": out.append("\r")
-                    default: out.append(chars[pos])
+                    case quote, "\\": out.append(chars[pos])
+                    default: out.append("\\"); out.append(chars[pos]) // pattern="\d+"
                     }
                     pos += 1
                 } else {
