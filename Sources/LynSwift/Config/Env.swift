@@ -33,13 +33,15 @@ public enum Env {
         return parsed
     }
 
-    /// Parses `.env` content into key-value pairs.
+    /// Parses `.env` content into key-value pairs. `${NAME}` is what the program was started with, or else the file's value,
+    /// also when it stands further down.
     public static func parse(_ rawContent: String) -> [String: String] {
         var content = rawContent.replacingOccurrences(of: "\r\n", with: "\n")
         if content.hasPrefix("\u{FEFF}") {
             content.removeFirst()
         }
         var result: [String: String] = [:]
+        var plain: Set<String> = [] // (in single quotes: `${…}` is text)
         let chars = Array(content)
         var i = 0
 
@@ -77,6 +79,7 @@ public enum Env {
 
             skipSpaces()
             var value = ""
+            let isPlain = i < chars.count && chars[i] == "'"
             if i < chars.count && chars[i] == "\"" {
                 i += 1
                 while i < chars.count && chars[i] != "\"" {
@@ -99,7 +102,6 @@ public enum Env {
                 }
                 if i < chars.count && chars[i] == "\"" { i += 1 }
                 skipLine()
-                value = interpolate(value, in: result, visiting: [])
             } else if i < chars.count && chars[i] == "'" {
                 i += 1
                 while i < chars.count && chars[i] != "'" {
@@ -120,14 +122,14 @@ public enum Env {
                 }
                 if i < chars.count && (chars[i] == "\n" || chars[i] == "\r") { i += 1 }
                 value = String(valChars).trimmingCharacters(in: .whitespaces)
-                value = interpolate(value, in: result, visiting: [])
             }
             result[key] = value
+            if isPlain { plain.insert(key) } else { plain.remove(key) }
         }
-        return result
+        return Dictionary(uniqueKeysWithValues: result.map { ($0, plain.contains($0) ? $1 : interpolate($1, in: result, plain, visiting: [$0])) })
     }
 
-    private static func interpolate(_ value: String, in map: [String: String], visiting: Set<String>) -> String {
+    private static func interpolate(_ value: String, in map: [String: String], _ plain: Set<String>, visiting: Set<String>) -> String {
         guard value.contains("${") else { return value }
         var out = ""
         let chars = Array(value)
@@ -141,15 +143,9 @@ public enum Env {
                     let parts = expr.components(separatedBy: ":-")
                     let name = parts[0]
                     let fallback = parts.count > 1 ? parts.dropFirst().joined(separator: ":-") : ""
-                    if visiting.contains(name) {
-                        out.append(fallback)
-                    } else if let found = map[name] ?? ProcessInfo.processInfo.environment[name], !found.isEmpty {
-                        var nextVisit = visiting
-                        nextVisit.insert(name)
-                        out.append(interpolate(found, in: map, visiting: nextVisit))
-                    } else {
-                        out.append(fallback)
-                    }
+                    var found = ProcessInfo.processInfo.environment[name] ?? ""
+                    if found.isEmpty, !visiting.contains(name), let own = map[name] { found = plain.contains(name) ? own : interpolate(own, in: map, plain, visiting: visiting.union([name])) }
+                    out.append(found.isEmpty ? fallback : found)
                     i = j + 1
                     continue
                 }

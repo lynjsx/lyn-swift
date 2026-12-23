@@ -273,6 +273,20 @@ final class AdminContractTests: ServerTestCase {
         XCTAssertEqual(try admin(f, "rbac")["roles"]?.arrayValue?.map { $0["name"] }, ["Desk"], "and as it was, once it is there again")
     }
 
+    /// Roles or groups that can't be read aren't "none": whoever saves the page next would take them for that.
+    func testWhenRolesOrGroupsCantBeRead() throws {
+        let f = try full()
+        try admin(f, "dev-login", ["id": 1])
+        try admin(f, "rbac/roles", ["name": "Desk", "permissions": ["a.b"]])
+        for (table, column) in [("lyn_roles", "slug"), ("lyn_role_permissions", "permission_key"), ("lyn_user_groups", "slug"), ("lyn_group_roles", "role_id"), ("lyn_user_group_members", "user_id")] {
+            try Db.execute("ALTER TABLE \(table) RENAME COLUMN \(column) TO other")
+            let r = ask(f.tester, "rbac")
+            XCTAssertEqual(r.status, 500, table); XCTAssertNil(try r.json()["roles"], table); XCTAssertNotNil(try r.json()["error"]?.stringValue, table)
+            try Db.execute("ALTER TABLE \(table) RENAME COLUMN other TO \(column)")
+        }
+        XCTAssertEqual(try admin(f, "rbac")["roles"]?.arrayValue?.map { $0["name"] }, ["Desk"])
+    }
+
     /// An endpoint that the app puts into the console itself.
     func testAnEndpointThatTheAppRegisters() throws {
         let f = try full()
