@@ -73,7 +73,7 @@ public final class AdminPanel: @unchecked Sendable {
         let path = config.prefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         prefix = path.isEmpty ? Self.defaultPrefix : "/\(path)"
         if Env.isProduction() && !hasExplicitAccess {
-            throw LynFrameworkError("AdminPanel refuses to boot in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD[_HASH]")
+            throw LynFrameworkError("AdminPanel refuses to boot in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD[_HASH]\(Env.unknownStageNote)")
         }
     }
 

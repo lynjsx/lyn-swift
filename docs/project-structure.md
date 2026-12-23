@@ -177,6 +177,12 @@ These rules became stricter. An app that relied on the old ones has to change so
 - A sign-in with OAuth is refused with 502 when the provider's profile has no id. All such people had the same one, an empty text.
 - In the browser, a component can't make a `<script>` or a `<base>`, and an address in `data` is checked as the one in `src` is.
 - With an empty `LYN_ENV`, `APP_ENV` says whether this is production. An empty one meant that it isn't.
+- An app whose `LYN_ENV` or `APP_ENV` is a name that Lyn doesn't know, such as `staging` or a misspelled `prodution`, runs in [production mode](building-and-deploying.md#production-mode), and says so
+  when it starts: errors without details, no Studio, secrets of at least 32 bytes. Such a name meant development before. Where you develop, write `development`, `dev`, `local`, `test` or `testing`.
+- A job whose payload can't be read doesn't run, and ends in the failed jobs with its text. It ran with an empty payload before.
+- While its database doesn't answer, `queue:work` tries again for 30 seconds before it ends. It ended at once before.
+- A CRUD page that an earlier version made from a table with `role`, `is_admin` or `permissions` lets whoever may use the page change them, and one with `salt` or `otp` shows it. Pages made now leave them out, and nothing changes a page that
+  is there: make it again with `lyns make:crud User --force`, or take those columns out of its rules, its query and its form.
 - `Live.useRedis` publishes and reads with scripts. A Redis user whose rights are limited (ACL) needs `+eval`.
 
 What else is new:

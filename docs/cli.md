@@ -83,7 +83,7 @@ They work on the database of the app in the current folder, or in `[dir]` or `--
 | --- | --- |
 | `lyns make Card [dir]` | `ui/components/Card.lyns`. `--island`: one with state |
 | `lyns make:model Post [dir]` | `app/models/Post.swift`. `-m`: a migration too |
-| `lyns make:crud Post [dir]` | `ui/pages/PostManager.lyns`, a page over a table. `--virtual`, `--public`, `--fields=title,price:float`: see [UI Components](ui-components.md#a-page-over-a-table) |
+| `lyns make:crud Post [dir]` | `ui/pages/PostManager.lyns`, a page over a table, without its columns of secrets and rights. `--virtual`, `--public`, `--fields=title,price:float`: see [UI Components](ui-components.md#a-page-over-a-table) |
 | `lyns ui:list`, `ui:add`, `ui:export`, `ui:install` | [UI Components](ui-components.md) |
 
 They go to the folders that `lyn.json` names, with the ending that its [`extension`](project-structure.md#file-extensions) says. A file that is there stays, unless you add `--force`; `Card.lswift` counts as `Card.lyns` does.

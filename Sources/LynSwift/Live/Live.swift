@@ -94,7 +94,7 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
     }
 
     public func since(channels: [String], after: Int64, limit: Int = 100) -> (cursor: Int64, events: [LiveEvent]) {
-        let chSet = Set(channels)
+        let asked = Set(channels.map(ExactText.init))
         if Db.isConnected() {
             let cur: Int64, rows: [[String: LynValue]]
             do {
@@ -119,12 +119,12 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
             return (evs.count == limit ? evs[limit - 1].id : max(cur, evs.last?.id ?? after), evs) // (the rest comes next time)
         }
         return mem.withLock { st in
-            let evs = Array(st.events.filter { $0.id > after && chSet.contains($0.channel) }.prefix(limit))
+            let evs = Array(st.events.filter { $0.id > after && asked.contains(ExactText($0.channel)) }.prefix(limit))
             let cursor = evs.count == limit ? evs[limit - 1].id : st.seq
             guard after > 0, after < st.gone else { return (cursor, evs) }
             // What came in between isn't known: the other channels may have changed too. The page hears that once
-            let known = Set(evs.map(\.channel)), now = Int64(Date().timeIntervalSince1970)
-            return (cursor, evs + channels.filter { !known.contains($0) }.map { LiveEvent(id: cursor, channel: $0, event: "change", payload: .null, createdAt: now) })
+            let known = Set(evs.map { ExactText($0.channel) }), now = Int64(Date().timeIntervalSince1970)
+            return (cursor, evs + channels.filter { !known.contains(ExactText($0)) }.map { LiveEvent(id: cursor, channel: $0, event: "change", payload: .null, createdAt: now) })
         }
     }
 
@@ -474,15 +474,7 @@ public enum Live {
             return Response.json(["error": .string("Method not allowed")], status: 405, headers: [("Allow", "GET")])
         }
         let rawCh = request.query["channels"] ?? ""
-        var seen = Set<String>()
-        var channels: [String] = []
-        for part in rawCh.split(separator: ",") {
-            let c = String(part).trimmingCharacters(in: .whitespaces)
-            if !c.isEmpty && !seen.contains(c) {
-                seen.insert(c)
-                channels.append(c)
-            }
-        }
+        let channels = rawCh.parts(at: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.uniqueExactly
         guard !channels.isEmpty, channels.count <= maxChannels else {
             return Response.json(["error": .string("Provide 1..\(maxChannels) channels")], status: 400)
         }
@@ -495,10 +487,8 @@ public enum Live {
         }
 
         var since = Int64(request.query["since"] ?? "0") ?? 0
-        if since <= 0, let lastId = request.header("last-event-id"), let parsed = Int64(lastId) {
-            since = parsed
-        }
-        since = max(0, since)
+        // A browser that connects again asks for the same address: what it has seen is in the header by then
+        since = max(0, since, request.header("last-event-id").flatMap { Int64($0) } ?? 0)
 
         let transport = transport
         let (cursor, events) = transport.since(channels: channels, after: since, limit: LivePush.atOnce)

@@ -47,7 +47,7 @@ public final class LynApp: @unchecked Sendable {
     @discardableResult
     public func hot() throws -> LynApp {
         if Env.isProduction() {
-            throw LynFrameworkError("App.hot() cannot be enabled in production (H-01)")
+            throw LynFrameworkError("App.hot() cannot be enabled in production (H-01)\(Env.unknownStageNote)")
         }
         guard let project else {
             throw LynFrameworkError("App.hot() requires a LynProject")
@@ -65,7 +65,7 @@ public final class LynApp: @unchecked Sendable {
         guard guardFn: (@Sendable (Request) -> Bool)? = nil
     ) throws -> LynApp {
         if Env.isProduction() {
-            throw LynFrameworkError("App.enableStudio() cannot be enabled in production (H-01)")
+            throw LynFrameworkError("App.enableStudio() cannot be enabled in production (H-01)\(Env.unknownStageNote)")
         }
         let prof = Profiler(cacheDir: project?.cacheDir)
         self.profiler = prof

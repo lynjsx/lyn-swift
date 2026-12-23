@@ -36,7 +36,7 @@ struct CrudPage {
         let name = single, plural = many == single ? single + "List" : many
 
         var all: [Field] = []
-        var stamps: [(column: String, code: String)] = [], hidden: [String] = []
+        var stamps: [(column: String, code: String)] = [], hidden: [(name: String, needed: Bool)] = []
         let columns = there == nil ? [] : try Db.connection().describe(table)
         let id = columns.first { $0.name == "id" }
         if there != nil && id == nil { throw LynFrameworkError("The table '\(table)' has no column 'id', which the page finds its rows by") }
@@ -48,9 +48,12 @@ struct CrudPage {
                 let type = c.type.lowercased(), needed = !c.nullable && c.fallback.isNull
                 if ["created_at", "updated_at", "deleted_at"].contains(c.name) {
                     if c.name == "updated_at" || needed { stamps.append((c.name, "clean[\"\(c.name)\"] = \(type.contains("int") ? ".int(Int64(Date().timeIntervalSince1970))" : ".string(ISO8601DateFormatter().string(from: Date()))")")) }
-                } else if c.name.lowercased().contains(/password|secret|token|hash/) || !Self.isPlain(c.name) || type.contains("blob") { hidden.append(c.name) } else { all.append(Field(c.name, type, needed: !c.nullable)) }
+                } else if Self.isKeptOff(c.name) || !Self.isPlain(c.name) || type.contains("blob") { hidden.append((c.name, needed)) } else { all.append(Field(c.name, type, needed: !c.nullable)) }
             }
-            if all.isEmpty { throw LynFrameworkError("The table '\(table)' has no columns to edit") }
+            if all.isEmpty {
+                let secret = hidden.map(\.name).filter(Self.isKeptOff)
+                throw LynFrameworkError("The table '\(table)' has no columns to edit" + (secret.isEmpty ? "" : ": by their names, \(secret.joined(separator: ", ")) hold secrets or rights. Name those that the page shows with --fields"))
+            }
         } else {
             for f in fields where f.name != "id" {
                 guard Self.isPlain(f.name) else { throw LynFrameworkError("'\(f.name.prefix(60))' isn't a column's name") }
@@ -122,7 +125,7 @@ struct CrudPage {
         import LynSwift
 
         // Made by `lyns make:crud \(name)\(virtual ? " --virtual" : "")`. It is yours now: change it as you like.
-        // \(isPublic ? "Everyone can change the rows: put @Auth or @Permission on the functions and the page before others can reach it." : "@Auth lets in whoever is signed in. For fewer people, put @Permission(\"\(table).edit\") in its place.")\(hidden.isEmpty ? "" : "\n// Left out: \(hidden.map { String($0.map { $0.isNewline ? " " : $0 }) }.joined(separator: ", "))")
+        // \(isPublic ? "Everyone can change the rows: put @Auth or @Permission on the functions and the page before others can reach it." : "@Auth lets in whoever is signed in. For fewer people, put @Permission(\"\(table).edit\") in its place.")\(hidden.isEmpty ? "" : "\n// Left out: \(hidden.map { String($0.name.map { $0.isNewline ? " " : $0 }) + ($0.needed ? " (can't be empty)" : "") }.joined(separator: ", ")). Columns that hold secrets or rights by their names, or files.")\(hidden.contains(where: \.needed) ? "\n// A new row needs a value for what can't be empty: give it one in save\(name)." : "")
 
         private let \(rules): [String: String] = [
             \(lines(all, 4) { "\"\($0.name)\": \"\($0.rules)\"\($0.name == all.last?.name ? "" : ",")" })
@@ -244,6 +247,12 @@ struct CrudPage {
 
     private static func snake(_ s: String) -> String {
         s.replacingOccurrences(of: "([a-z0-9])([A-Z])", with: "$1_$2", options: .regularExpression).lowercased()
+    }
+    /// Whether a page made from a table leaves a column out: it holds a secret by its name (a password's hash, a token: the names that
+    /// Studio masks), or says who may do what (role, is_admin), which a form for everybody who is signed in mustn't change.
+    static func isKeptOff(_ column: String) -> Bool {
+        let name = snake(column)
+        return Redactor.isSensitive(column) || name.contains("hash") || name.contains(/(^|_)(salt|otp)(_|$)|^roles?$|^is_(admin|staff|superuser)$|^admin$|permissions?$/)
     }
     private static func isPlain(_ name: String) -> Bool { name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil }
 

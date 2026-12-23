@@ -55,6 +55,47 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertFalse(Env.isProduction(), "taken away")
     }
 
+    /// `staging`, or a name with a mistake in it, isn't development: nothing opens there.
+    func testAnEnvironmentWithAnUnknownNameIsProduction() throws {
+        for name in ["development", "dev", "local", "test", "testing", "Development", " LOCAL\t", "TeSt"] {
+            Env.set("LYN_ENV", name)
+            XCTAssertFalse(Env.isProduction(), name); XCTAssertNil(Env.unknownStage, name)
+        }
+        for name in ["production", "prod", "PROD ", "Production"] {
+            Env.set("LYN_ENV", name)
+            XCTAssertTrue(Env.isProduction(), name); XCTAssertNil(Env.unknownStage, name)
+        }
+        let app = LynApp(project: LynProject(rootDir: try folder(["lyn.json": "{}"])))
+        let said = try onStandardError {
+            for name in ["staging", "prodution", "develop", "0", "false", "loc\u{301}al", "stag\u{1B}[2J"] {
+                Env.set("LYN_ENV", name)
+                XCTAssertTrue(Env.isProduction(), name); XCTAssertTrue(Env.isProduction(), name)
+            }
+            Env.set("LYN_ENV", ""); Env.set("APP_ENV", "staging")
+            XCTAssertTrue(Env.isProduction())
+            for start in [{ _ = try app.enableStudio() }, { _ = try app.hot() }, { _ = try app.enableAdmin() }] {
+                XCTAssertThrowsError(try start()) { XCTAssertTrue($0.localizedDescription.hasSuffix(". APP_ENV=staging counts as production. Where you develop, write local, development or test"), $0.localizedDescription) }
+            }
+            Env.set("LYN_ENV", "development")
+            XCTAssertFalse(Env.isProduction(), "LYN_ENV goes first")
+        }
+        let lines = said.split(separator: "\n").filter { $0.contains("counts as production") }.map(String.init)
+        XCTAssertEqual(lines.first, "[lyn] LYN_ENV=staging counts as production. Where you develop, write local, development or test")
+        XCTAssertEqual(lines.count, 8, "one for each name, however often it is asked: \(said)")
+        XCTAssertTrue(lines.contains { $0.hasPrefix("[lyn] LYN_ENV=stag?[2J ") } && !said.contains("\u{1B}"))
+    }
+
+    /// What is written on standard error meanwhile.
+    private func onStandardError(_ work: () throws -> Void) throws -> String {
+        let file = try folder() + "/stderr", before = dup(2)
+        let to = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+        fflush(nil); dup2(to, 2); close(to)
+        defer { fflush(nil); dup2(before, 2); close(before) }
+        try work()
+        fflush(nil)
+        return try String(contentsOfFile: file, encoding: .utf8)
+    }
+
     func testStudioHidesTheMiddleOfSecretsAndRevealsThemOnlyToItsOwnPage() throws {
         // By character, not byte; short values hidden whole
         XCTAssertEqual(Env.maskMiddle("sk_live_0123456789abcdef3f9a"), "sk_l••••••••3f9a")
@@ -537,6 +578,122 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(Queue.failed().first?["payload"], "{\"a\":1}")
         XCTAssertEqual(jobProgress(again)?["status"], "failed")
         XCTAssertNotEqual(try Queue.dispatch("crash", uniqueKey: "u"), again, "its key is free")
+    }
+
+    /// Accounts in memory, in the users table, and in a table of the app's own: who stands behind a thousand others is found too.
+    func testAnAccountBehindAThousandOthersIsFound() throws {
+        let zoe: [String: LynValue] = ["id": 5000, "mail": "Zoe@example.com", "role": "Admin"]
+        let all = (1...1100).map { ["id": .int(Int64($0)), "mail": .string("c\($0)@example.com"), "role": "customer"] as [String: LynValue] } + [zoe]
+        func check(_ what: String) {
+            for email in ["Zoe@example.com", "zoe@EXAMPLE.com"] { XCTAssertEqual(Auth.account(email: email)?["id"], 5000, "\(what) \(email)") }
+            XCTAssertEqual(Auth.account(id: "5000")?["mail"], "Zoe@example.com", what); XCTAssertNil(Auth.account(email: "zoe"), what); XCTAssertNil(Auth.account(id: "77777"), what)
+            XCTAssertEqual(Auth.accounts(roles: ["admin", "owner"], limit: 50).map { $0["id"] }, [5000], what); XCTAssertEqual(Auth.accounts(roles: ["customer"], limit: 50).count, 50, what)
+        }
+        Auth.configure(identifierColumn: "mail", accountsLoader: { Array(all.prefix($0)) })
+        check("in memory")
+        for (table, loader) in [("users", false), ("staff", false), ("staff", true)] {
+            Auth.reset(); Db.reset(); try Db.connect("sqlite::memory:")
+            try Db.execute("CREATE TABLE \(table) (id INTEGER PRIMARY KEY, mail TEXT, role TEXT)")
+            try Db.transaction { for one in all { try Db.table(table).insert(one) } }
+            Auth.configure(table: table, identifierColumn: "mail")
+            if loader { Auth.configure(userLoader: { _ in nil }) }
+            check("\(table) \(loader)")
+        }
+        // (a table without roles has no administrators that could be told)
+        Auth.reset(); Db.reset(); try Db.connect("sqlite::memory:"); try Db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)"); try Db.table("users").insert(["email": "a@b.example"])
+        XCTAssertEqual(Auth.accounts(roles: ["admin", ""], limit: 50).count, 0)
+    }
+
+    /// The end of a job that can't be stored is stored later: the job doesn't run again.
+    func testAFinishedJobDoesNotRunAgainWhenItsEndCouldNotBeStored() throws {
+        let said = Locked<[String]>([])
+        ErrorLog.use { _, place in said.withLock { $0.append(place) } }
+        defer { ErrorLog.use(nil) }
+        try Db.connect("sqlite::memory:")
+        let ran = Locked<[String]>([])
+        Queue.register("pay") { _, _ in
+            ran.withLock { $0.append("pay") }
+            try Db.execute("CREATE TRIGGER away BEFORE DELETE ON _lyn_jobs BEGIN SELECT RAISE(ABORT, 'away'); END")
+        }
+        Queue.register("next") { _, _ in ran.withLock { $0.append("next") } }
+        let id = try Queue.dispatch("pay", uniqueKey: "u"); try Queue.dispatch("next")
+        XCTAssertThrowsError(try Queue.work(), "no other job is taken before"); XCTAssertEqual(ran.current, ["pay"])
+        XCTAssertEqual(said.current, ["job pay (#\(id)) is done, and that can't be stored yet"])
+        try Db.execute("UPDATE _lyn_jobs SET reserved_at = 5 WHERE id = ?", [.int(id)]) // (long ago: another try is due)
+        try Db.execute("DROP TRIGGER away")
+        XCTAssertEqual(try Queue.work(), 1); XCTAssertEqual(ran.current, ["pay", "next"])
+        XCTAssertEqual(jobProgress(id)?["status"], "completed"); XCTAssertEqual(Queue.failed().count, 0)
+        XCTAssertNotEqual(try Queue.dispatch("pay", uniqueKey: "u"), id, "its key is free")
+    }
+
+    /// A worker waits for a database that is started again, and gives up when that takes too long.
+    func testAWorkerWaitsForItsDatabase() throws {
+        let said = Locked<[String]>([]), ran = Locked(0)
+        ErrorLog.use { _, place in said.withLock { $0.append(place) } }
+        defer { ErrorLog.use(nil); AppCommands.patience.current = 30 }
+        let file = try folder() + "/app.sqlite"
+        try Db.connect("sqlite:" + file)
+        Queue.register("tea") { _, _ in ran.withLock { $0 += 1 } }
+        try Queue.dispatch("tea")
+        try Db.execute("CREATE TRIGGER away BEFORE UPDATE ON _lyn_jobs BEGIN SELECT RAISE(ABORT, 'away'); END")
+        AppCommands.patience.current = 0.2
+        XCTAssertThrowsError(try AppCommands.run("queue:work", ["--stop-when-empty"])) { XCTAssertTrue($0.localizedDescription.contains("away"), $0.localizedDescription) }
+        AppCommands.patience.current = 20
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { _ = try? Db.execute("DROP TRIGGER away") }
+        XCTAssertEqual(try AppCommands.run("queue:work", ["--stop-when-empty"]), 0); XCTAssertEqual(ran.current, 1)
+        XCTAssertEqual(said.current, ["queue:work, which tries again for 0 seconds", "queue:work, which tries again for 20 seconds"], "said once for each time it is away")
+    }
+
+    /// A job without what it was given can only do harm. Its text is kept, for who looks at the failed jobs.
+    func testAJobWhosePayloadCantBeReadDoesNotRun() throws {
+        ErrorLog.use { _, _ in }
+        defer { ErrorLog.use(nil) }
+        try Db.connect("sqlite::memory:")
+        let ran = Locked<[LynValue]>([])
+        Queue.register("send") { p, _ in ran.withLock { $0.append(p["to"] ?? "nobody") } }
+        let broken = ["{\"to\":\"ann\",", "[1]", ""]
+        for text in broken { try Db.execute("UPDATE _lyn_jobs SET payload = ? WHERE id = ?", [.string(text), .int(try Queue.dispatch("send", payload: ["to": "x"], maxAttempts: 2))]) }
+        try Queue.dispatch("send", payload: ["to": "ben"])
+        XCTAssertEqual(try Queue.work(), 4); XCTAssertEqual(ran.current, ["ben"], "it doesn't keep the next one from running")
+        XCTAssertEqual(Queue.failed().count, 0, "a try, as any other")
+        try Db.execute("UPDATE _lyn_jobs SET available_at = 0")
+        XCTAssertEqual(try Queue.work(), 3); XCTAssertEqual(ran.current, ["ben"])
+        XCTAssertEqual(Queue.failed().compactMap { $0["payload"]?.stringValue }, broken.reversed()); XCTAssertEqual(Queue.failed().first?["error_message"], "The payload of this job isn't a JSON object, so it can't run")
+        // One that can't go back doesn't keep the others among the failed ones, and stays there itself
+        try Db.execute("UPDATE _lyn_failed_jobs SET payload = '{\"to\":\"cat\"}' WHERE id = 3")
+        XCTAssertThrowsError(try Queue.retryFailed()) { XCTAssertTrue($0.localizedDescription.contains("failed job 1 isn't a JSON object"), $0.localizedDescription) }
+        try Queue.work(); XCTAssertEqual(ran.current, ["ben", "cat"]); XCTAssertEqual(Queue.failed().count, 2)
+    }
+
+    /// In development too: a page that shows a reason there would show another one when it is live.
+    func testAPageReadsNoReasonOfAJobInDevelopment() throws {
+        ErrorLog.use { _, _ in }
+        defer { ErrorLog.use(nil) }
+        for stage in ["development", "production"] {
+            Env.set("LYN_ENV", stage); ServerRegistry.configure(debug: stage == "development")
+            try Db.connect("sqlite::memory:")
+            Queue.register("sql") { _, _ in _ = try Db.table("secret_table").get() }
+            let id = try Queue.dispatch("sql", maxAttempts: 1)
+            Live.channel("job:{id}") { _, _ in true }
+            try Queue.work()
+            XCTAssertEqual(jobProgress(id)?["error"], "The job failed", stage)
+            XCTAssertFalse("\(jobProgress(id) ?? [:])".contains("secret_table"), stage)
+            let live = Live.handle(Request(uri: "/_lyn/live?channels=job:\(id)")).bodyString
+            XCTAssertTrue(live.contains("\"failed\"") && !live.contains("secret_table"), live)
+        }
+    }
+
+    /// A browser whose connection broke asks for the address it began with, and says in a header what it has seen since.
+    func testAStreamGoesOnBehindTheLastEventSeen() {
+        Live.channel("news") { _, _ in true }
+        for n in 1...4 { Live.publish(channel: "news", event: "n\(n)", payload: .null) }
+        let ids = Live.transport.since(channels: ["news"], after: 0, limit: 9).events.map(\.id)
+        func said(_ since: Int64, _ last: String?) -> [Bool] {
+            let text = Live.handle(Request(uri: "/_lyn/live?channels=news&stream=1&since=\(since)", headers: last.map { ["last-event-id": $0] } ?? [:])).bodyString
+            return (1...4).map { text.contains("n\($0)") }
+        }
+        XCTAssertEqual(said(ids[0], nil), [false, true, true, true]); XCTAssertEqual(said(ids[0], "\(ids[2])"), [false, false, false, true])
+        XCTAssertEqual(said(ids[2], "\(ids[0])"), [false, false, false, true]); XCTAssertEqual(said(ids[0], "x"), [false, true, true, true])
     }
 
     func testAJobsProgressTellsNoSecrets() throws {

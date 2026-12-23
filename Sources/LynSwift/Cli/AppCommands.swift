@@ -58,17 +58,31 @@ enum AppCommands {
         return 0
     }
 
+    /// How long a worker waits for a database that doesn't answer, in seconds
+    static let patience = Locked(30.0)
+
     private static func work(_ args: [String]) throws -> Int32 {
         let queues = (CliApplication.flagValue("--queue", in: args) ?? "default").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let maxText = CliApplication.flagValue("--max-jobs", in: args) ?? "0"
         guard let limit = Int(maxText), limit >= 0 else { throw LynFrameworkError("--max-jobs takes a number") }
         let stop = args.contains("--stop-when-empty")
         if !stop { print("Working on \(queues.joined(separator: ", ")). Stop with Ctrl+C.") }
-        var done = 0
+        var done = 0, away: Date?
         while limit == 0 || done < limit {
             // One at a time, so a job in an earlier queue goes first
             var ran = 0
-            for q in queues where ran == 0 { ran = try Queue.work(queue: q, maxJobs: 1) }
+            do {
+                for q in queues where ran == 0 { ran = try Queue.work(queue: q, maxJobs: 1) }
+                away = nil
+            } catch {
+                // The database is started again, or somebody holds it: that ends in a moment, and no worker is there if this one goes
+                if away == nil { ErrorLog.report(error, at: "queue:work, which tries again for \(Int(patience.current)) seconds") }
+                let since = away ?? Date()
+                if Date().timeIntervalSince(since) >= patience.current { throw error }
+                away = since
+                Thread.sleep(forTimeInterval: 0.5)
+                continue
+            }
             done += ran
             if ran == 0 {
                 if stop { break }

@@ -81,7 +81,9 @@ These commands are there for `lyns` too:
 The same happens when the worker itself stops in the middle of a job, because the program crashed or the server was restarted. The next worker tries the job
 again after 60 seconds, and that counts as a try. A job that stops its worker every time goes to the failed jobs with `The worker stopped while the job ran, 3 times`.
 
-A job whose name has no handler fails with `No handler registered for job 'exprt'`.
+A job whose name has no handler fails with `No handler registered for job 'exprt'`. One whose payload isn't a JSON object any more fails too, without running, and keeps its text.
+
+While the database doesn't answer, a worker tries again for 30 seconds, and ends then. A job that was done when the database went away isn't run again: the worker stores its end before it takes the next one.
 
 A worker has a job for 60 seconds. If it is still running then, another worker may start it as well, unless it says `job.progress(…)` in between, which gives it
 60 more. So write jobs that can run twice: check what is done already.
@@ -89,7 +91,7 @@ A worker has a job for 60 seconds. If it is still running then, another worker m
 ### Progress
 
 `jobProgress(id)` is the state of a job: `status` (`pending`, `running`, `completed` or `failed`), `progress`, `message`, `result` and `error`. `error` is
-what the job says itself: the text of an `RpcError` or a `ValidationError`. For any other error it is `The job failed`. The details are for you: in `queue:failed` and in the log. It stays in the database. A page of its own shows it as it goes:
+what the job says itself: the text of an `RpcError` or a `ValidationError`. For any other error it is `The job failed`, in development too. The details are for you: in Studio, in `queue:failed` and in the log. It stays in the database. A page of its own shows it as it goes:
 
 ```swift
 // ui/pages/exports.lyns

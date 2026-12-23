@@ -241,22 +241,49 @@ public enum Env {
         return n
     }
 
-    /// Production detection (H-02): whether the first of `LYN_ENV` and `APP_ENV` that isn't empty, in what the program was
-    /// started with and then in `.env`, is `production` or `prod`. A `.env` that can't be read may say so: that is production.
+    /// Names of an environment in which somebody develops or tests, and those of production, in any case of the letters
+    private static let development = ["development", "dev", "local", "test", "testing"], production = ["production", "prod"]
+
+    /// Production detection (H-02): what the first of `LYN_ENV` and `APP_ENV` says that isn't empty, in what the program was
+    /// started with and then in `.env`. A name that isn't one of development, dev, local, test and testing counts as production
+    /// (`staging`, or a misspelled `prodution`), and a line on standard error says so once. Without a name it is development,
+    /// unless there is a `.env` that can't be read: it may say that this is production.
     public static func isProduction() -> Bool {
-        func said(_ value: String?) -> String? {
-            let text = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return text.isEmpty ? nil : text
+        guard let stage = stage() else { return problem != nil }
+        if development.contains(stage.name.lowercased()) { return false }
+        if let note = unknownStage(stage), saidUnknown.withLock({ let isNew = $0 != note; $0 = note; return isNew }), !CommandLine.arguments.contains("--supervised") { // (`lyns serve` said it)
+            Terminal.error("[lyn] \(note)\n")
+        }
+        return true
+    }
+    private static let saidUnknown = Locked<String?>(nil)
+
+    /// What to tell the developer when this counts as production only because the name of the environment isn't known.
+    static var unknownStage: String? { stage().flatMap(unknownStage) }
+    /// The same, to put behind the message of a refusal.
+    static var unknownStageNote: String { unknownStage.map { ". " + $0 } ?? "" }
+
+    private static func unknownStage(_ stage: (key: String, name: String)) -> String? {
+        if (development + production).contains(stage.name.lowercased()) { return nil }
+        // (from outside, perhaps: no control characters, and not a whole file)
+        let name = String(String.UnicodeScalarView(stage.name.unicodeScalars.prefix(60).map { (0x20...0x7E).contains($0.value) ? $0 : "?" }))
+        return "\(stage.key)=\(name) counts as production. Where you develop, write local, development or test"
+    }
+
+    /// The variable that names the environment, and the name.
+    private static func stage() -> (key: String, name: String)? {
+        func said(_ key: String, _ value: String?) -> (key: String, name: String)? {
+            let text = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : (key, text)
         }
         let keys = ["LYN_ENV", "APP_ENV"], started = ProcessInfo.processInfo.environment
-        let found: String? = state.withLock { st in
-            for key in keys { if let v = said(st.overrides[key] ?? nil) { return v } }
+        return state.withLock { st in
+            for key in keys { if let v = said(key, st.overrides[key] ?? nil) { return v } }
             for from in [started, st.loaded] {
-                for key in keys where st.overrides[key] == nil { if let v = said(from[key]) { return v } }
+                for key in keys where st.overrides[key] == nil { if let v = said(key, from[key]) { return v } }
             }
-            return st.problem == nil ? nil : "production"
+            return nil
         }
-        return found == "production" || found == "prod"
     }
 
     /// Enforces minimum 32-byte secret length in production (H-03). Never invents fallback secrets.

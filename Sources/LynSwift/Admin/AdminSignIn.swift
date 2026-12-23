@@ -154,15 +154,14 @@ extension AdminPanel {
     /// The administrators among the accounts, when this request may sign in as one of them.
     private func quickAccounts(_ request: Request) -> [[String: LynValue]] {
         guard mayQuickSignIn(request) else { return [] }
-        let admins = Auth.impersonatableAccounts(limit: 1000).filter { Self.adminRoles.contains(($0["role"]?.stringValue ?? "").trimmingCharacters(in: .whitespaces).lowercased()) }
-        return Array(admins.prefix(50))
+        return Auth.accounts(roles: Self.adminRoles, limit: 50)
     }
 
     func quickSignIn(_ request: Request) throws -> Response {
         guard mayQuickSignIn(request) else { return error("Quick admin picker is only available on localhost in development", 403) }
         guard let id = try JsonBody(request).id()?.coercedString else { return error("Specify an admin account id", 422) }
         _ = try Self.reading { try Auth.accounts(limit: 1) }
-        guard let picked = quickAccounts(request).first(where: { $0["id"]?.coercedString == id }) else {
+        guard let picked = quickAccounts(request).first(where: { $0["id"]?.coercedString.isExactly(id) == true }) else {
             return error("Admin account not found or does not have an admin role", 403)
         }
         return signedIn(picked, mark: Self.accountMark("quick", Auth.row(id: picked["id"] ?? .null) ?? picked), request)

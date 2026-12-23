@@ -760,6 +760,13 @@ public final class QueryBuilder: @unchecked Sendable {
         return self
     }
 
+    /// The column's text, in small letters and without spaces around it, is one of these.
+    func whereSmall(_ column: String, in values: [String]) -> QueryBuilder {
+        guard let name = try? Db.quoteIdentifier(column) else { return fail("'\(column)' isn't a column's name") }
+        wheres.append(("AND", "LOWER(TRIM(\(name))) IN (\(values.map { _ in "?" }.joined(separator: ", ")))", values.map { .string($0) }, nil))
+        return self
+    }
+
     @discardableResult
     public func whereIn(_ column: String, _ values: [LynValue]) -> QueryBuilder {
         guard let qCol = try? Db.quoteIdentifier(column) else { return fail("'\(column)' isn't a column's name") }

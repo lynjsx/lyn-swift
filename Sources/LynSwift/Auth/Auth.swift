@@ -153,7 +153,7 @@ public enum Auth {
                 return stripPassword(row)
             }
         }
-        if let active = user(), active["id"]?.coercedString == id {
+        if let active = user(), active["id"]?.coercedString.isExactly(id) == true {
             return active
         }
         return nil
@@ -347,14 +347,15 @@ public enum Auth {
     /// The account with an id, compared as text: "7x" isn't 7, and "1.0" isn't 1.
     static func account(id: String) -> [String: LynValue]? {
         if let loader = state.withLock({ $0.userLoader }) {
-            if let found = loader(id), found["id"].map({ $0.coercedString == id }) ?? true { return stripPassword(found) }
-        } else if Db.isConnected(), let row = try? Db.table(tableName).where("id", "=", .string(id)).first(), row["id"]?.coercedString == id { return stripPassword(row) }
-        return impersonatableAccounts(limit: 1000).first { $0["id"]?.coercedString == id }
+            if let found = loader(id), found["id"].map({ $0.coercedString.isExactly(id) }) ?? true { return stripPassword(found) }
+        } else if Db.isConnected(), let row = try? Db.table(tableName).where("id", "=", .string(id)).first(), row["id"]?.coercedString.isExactly(id) == true { return stripPassword(row) }
+        if let listed = everyListed() { return listed.first { $0["id"]?.coercedString.isExactly(id) == true } }
+        return row(id: .string(id)).map(stripPassword)
     }
 
     /// The row of an account as it is now, with its password's hash. Nil when there is no such row.
     static func row(id: LynValue) -> [String: LynValue]? {
-        guard hasTable, let row = try? Db.table(tableName).where("id", "=", id).first(), row["id"]?.coercedString == id.coercedString else { return nil }
+        guard hasTable, let row = try? Db.table(tableName).where("id", "=", id).first(), row["id"]?.coercedString.isExactly(id.coercedString) == true else { return nil }
         return row
     }
 
@@ -369,9 +370,22 @@ public enum Auth {
 
     static func account(email: String) -> [String: LynValue]? {
         let (loader, column) = state.withLock { ($0.userLoader, $0.identifierColumn) }
-        if loader == nil, Db.isConnected(), let row = try? Db.table(tableName).where(column, "=", .string(email)).first() { return stripPassword(row) }
-        return impersonatableAccounts(limit: 1000).first { ($0[column] ?? $0["email"])?.coercedString.lowercased() == email.lowercased() }
+        if loader == nil, hasTable, let row = try? Db.table(tableName).where(column, "=", .string(email)).first() { return stripPassword(row) }
+        if let listed = everyListed() { return listed.first { ($0[column] ?? $0["email"])?.coercedString.lowercased() == email.lowercased() } }
+        guard hasTable else { return nil }
+        return (try? Db.table(tableName).whereSmall(column, in: [email.lowercased()]).first()).map(stripPassword)
     }
+
+    /// The accounts with one of these roles, however many others there are.
+    static func accounts(roles: [String], limit: Int) -> [[String: LynValue]] {
+        func has(_ account: [String: LynValue]) -> Bool { roles.contains((account["role"]?.coercedString ?? "").trimmingCharacters(in: .whitespaces).lowercased()) && !(account["id"] ?? .null).isNull }
+        if let listed = everyListed() { return Array(listed.lazy.filter(has).prefix(limit)) }
+        guard hasTable, let columns = try? Db.connection().describe(tableName), columns.contains(where: { $0.name == "role" }) else { return [] }
+        return ((try? Db.table(tableName).whereSmall("role", in: roles).limit(limit).get()) ?? []).filter(has).map(stripPassword)
+    }
+
+    /// All the accounts of an app that lists them itself: a limit of ours would hide those behind it. Nil without such a list.
+    private static func everyListed() -> [[String: LynValue]]? { state.withLock { $0.accountsLoader }.map { $0(1_000_000).map(stripPassword) } }
 
     /// Whether the session says who is signed in: a request with a token of its own, or an app that decides it itself
     /// (`sessionUserResolver`), can't be made somebody else.

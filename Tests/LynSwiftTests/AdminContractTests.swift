@@ -427,6 +427,18 @@ final class AdminContractTests: ServerTestCase {
         for id in ["2", "99", "\"1 \"", "\"x\"", "9007199254740993"] { XCTAssertTrue(try refused(t, "dev-login", "{\"id\": \(id)}").hasPrefix("403 "), id) }
     }
 
+    /// The one-click sign-in offers the administrators, not the first thousand accounts.
+    func testAnAdministratorBehindAThousandCustomersIsOffered() throws {
+        let f = try full(), t = f.tester
+        try Db.transaction {
+            for i in 100..<1200 { try Db.table("users").insert(["id": .int(Int64(i)), "name": "C", "email": .string("c\(i)@example.com"), "role": "customer"]) }
+            try Db.table("users").insert(["id": 5000, "name": "Zoe", "email": "Zoe@example.com", "role": " Owner "])
+        }
+        XCTAssertTrue(t.get("/_lyn/admin/login").body.contains("Zoe@example.com"))
+        XCTAssertEqual(try refused(t, "dev-login", #"{"id": 1199}"#).prefix(3), "403")
+        try admin(f, "dev-login", ["id": 5000])
+    }
+
     func testAnAccountThatChangedEndsItsSession() throws {
         for change in [["role": "member"], ["password": "pbkdf2_sha256$1000$x$y"], [:]] as [[String: LynValue]] {
             for quick in [true, false] {

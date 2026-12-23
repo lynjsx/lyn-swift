@@ -180,7 +180,7 @@ What the program is started with wins over the file: `APP_ENV=production ./dist/
 
 | Variable | Used for |
 | --- | --- |
-| `LYN_ENV`, or `APP_ENV` when that is empty | `production` or `prod` turns on [production mode](building-and-deploying.md#production-mode) |
+| `LYN_ENV`, or `APP_ENV` when that is empty | `production`, `prod` and names that Lyn doesn't know turn on [production mode](building-and-deploying.md#production-mode). `development`, `dev`, `local`, `test` and `testing` don't |
 | `APP_KEY` | Signs tokens, OAuth state and storage links. `lyns new` makes one. At least 32 bytes in production |
 | `DB_DSN` | The default database |
 | `SESSION_SECURE_COOKIE` | `true` or `false` overrides when the session cookie is `Secure` |

@@ -57,6 +57,13 @@ With a command it does something else than serve: `./app queue:work`, `./app sch
 
 `LYN_ENV=production` (or `APP_ENV`, or `prod`) turns it on. Set it wherever others can reach the app, on test sites too.
 
+Only `development`, `dev`, `local`, `test` and `testing` are development, in capitals too, and so is an app without either variable. Any other name counts as production, `staging` and a
+misspelled `prodution` too, and the app says so once:
+
+```
+[lyn] APP_ENV=staging counts as production. Where you develop, write local, development or test
+```
+
 | | In production |
 | --- | --- |
 | Errors | `Internal Server Error`, without details |

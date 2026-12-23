@@ -89,7 +89,7 @@ Handlers and state-dependent code have a part of Swift, with Swift's answers (In
 - Also: `Session`, `Cache.remember`, `Storage.disk()`, `req.files["file"]`, `Mailer.send(MailMessage()...)`, `Csv.parse`, `Csv.line`, `Queue.register`/`Queue.dispatch`/`jobProgress`, `Schedule.call(...).cron(...)`, `Outbound.request`.
 - Stores, in the bootstrap file: `Session.use(RedisSessions(try RedisResp2Client(url:)))` (default: the database), `Cache.use(try RedisCache(url:, prefix:))` (default: memory), `Live.useRedis(url:)`, `Live.push()` sends live events at once. `Mailer.useSmtp(host:, username:, password:)` needs STARTTLS; `encryption: .ssl` for port 465.
 - Query groups: `.where { $0.where("a", 1).orWhere("b", 2) }`; `sum`, `avg`, `min`, `max`, `pluck`, `exists`. `lyns serve --split` runs each `@Service` on its own.
-- Production: `LYN_ENV=production` (or `APP_ENV`; the environment wins over `.env`), `APP_KEY` of 32 bytes or more, and behind a web server `LYN_TRUSTED_PROXIES=127.0.0.1`, or calls over HTTPS are refused.
+- Production: `LYN_ENV=production` (or `APP_ENV`; the environment wins over `.env`; only `development`, `dev`, `local`, `test` and `testing` are development, any other name is production), `APP_KEY` of 32 bytes or more, and behind a web server `LYN_TRUSTED_PROXIES=127.0.0.1`, or calls over HTTPS are refused.
 
 ## Admin console (`/_lyn/admin`) and Permission Objects
 

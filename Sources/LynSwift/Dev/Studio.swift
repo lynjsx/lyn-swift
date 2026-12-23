@@ -28,7 +28,7 @@ public final class Studio: @unchecked Sendable {
         adminPrefix: String? = nil
     ) throws {
         if Env.isProduction() {
-            throw LynFrameworkError("Lyn Studio cannot be enabled in production (H-01)")
+            throw LynFrameworkError("Lyn Studio cannot be enabled in production (H-01)\(Env.unknownStageNote)")
         }
         self.project = project
         self.routes = routes
