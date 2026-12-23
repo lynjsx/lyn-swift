@@ -9,11 +9,14 @@ const heard = []; // what the mail servers were told; the fake Redis gives it fo
 const data = new Map(); // key -> [text, ends at]; a sorted set's text is a list of [score, member]
 const bulk = (s) => (s == null ? '$-1\r\n' : `$${Buffer.byteLength(s)}\r\n${s}\r\n`);
 const list = (a) => `*${a.length}\r\n${a.map(bulk).join('')}`;
+let asked = 0; // commands since the last ASKED
 function redis(args, c) {
   const [name, key] = [args[0].toUpperCase(), args[1]];
   for (const [k, v] of data) if (v[1] && v[1] <= Date.now()) data.delete(k);
   if (name === 'AUTH') { c.in = args.at(-1) === 'secret' && (args.length === 2 || args[1] === 'app'); return c.in ? '+OK\r\n' : '-WRONGPASS no\r\n'; }
   if (!c.in) return '-NOAUTH Authentication required.\r\n';
+  if (name === 'ASKED') { const n = asked; asked = 0; return `:${n}\r\n`; }
+  asked++;
   switch (name) {
     case 'SELECT': return '+OK\r\n';
     case 'CONNECTIONS': return `:${connections}\r\n`;

@@ -151,9 +151,9 @@ Schedule.call("prune live events") { Live.prune(olderThanSeconds: 3600) }.hourly
 
 `Live.useRedis(url: "rediss://:password@redis.example.com:6379")` keeps them in Redis instead, for servers without a common database: the last 500 of each channel, for an hour. It uses scripts, so a Redis user whose rights are limited (ACL) needs `+eval`. `Live.useMercure(hubUrl:, publisherKey:, subscriberKey:)` sends them to a [Mercure](https://mercure.rocks) hub, which pushes them to the pages at once.
 
-An app without a database keeps the last 2,000 in its memory, and each process has its own.
+An app without a database keeps the last 2,000 in its memory, and each process has its own. A page that missed some, because the app was started again or its tab slept for long, is told once that its channels changed, with the payload `null`.
 
-Events are numbered from the clock's milliseconds up, wherever they are kept. So pages that are open go on when the app is started again, and when its database or Redis begins empty. In memory, what came before the start is gone: a page that is open then is told once that its channels changed, with the payload `null`.
+Events are numbered from the clock's milliseconds up, wherever they are kept. So pages that are open go on when the app is started again, and when its database or Redis begins empty.
 
 While developing, [Lyn Studio](studio.md#activity) shows the channels and the last events under Activity, Live Hub, and can send one.
 

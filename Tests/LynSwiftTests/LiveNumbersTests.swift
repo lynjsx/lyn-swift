@@ -136,6 +136,10 @@ final class LiveNumbersTests: ServerTestCase {
         let all = try ask(0)
         XCTAssertEqual(all.events.compactMap { $0["id"]?.int64Value }, ids); XCTAssertEqual(payloads(all.events), [odd, 2, 3]); XCTAssertEqual(all.events[1]["event"], "own"); XCTAssertEqual(all.cursor, ids[2])
         XCTAssertEqual(payloads(try ask(ids[0]).events), [2, 3]); XCTAssertEqual(try ask(ids[2]).cursor, ids[2]); XCTAssertEqual(Live.currentCursor(), ids[2])
+        // In parts: the two channels' together, and none is skipped
+        for i in 4...7 { _ = try hub.add(channel: "a", event: "change", payload: .int(Int64(i))) }
+        let some = hub.since(channels: ["b", "a"], after: ids[0], limit: 3), rest = hub.since(channels: ["b", "a"], after: some.cursor, limit: 100)
+        XCTAssertEqual(some.events.map(\.payload), [2, 3, 4]); XCTAssertEqual(rest.events.map(\.payload), [5, 6, 7])
         // The newest 500 of a channel, for an hour
         for i in 1...502 { _ = try hub.add(channel: "b", event: "change", payload: .int(Int64(i))) }
         XCTAssertEqual(try redis.command(["ZCARD", "\(prefix):ch:b"]), 500); XCTAssertEqual(try ask(0, ["b"]).events.first?["payload"], 3)
@@ -151,9 +155,14 @@ final class LiveNumbersTests: ServerTestCase {
         XCTAssertEqual(payloads(new.events), [6]); XCTAssertGreaterThan(new.cursor, old)
     }
 
-    /// Whoever asks while others publish gets each event once, on whichever channel, and in the order of the numbers.
+    /// Whoever asks while others publish gets each event once, on whichever channel, and in the order of the numbers. For that,
+    /// one step has all of it.
     func testNothingIsMissedWhileOthersPublish() throws {
-        let servers = try FakeServers(), own = ProcessInfo.processInfo.environment["LYN_TEST_REDIS_DSN"], prefix = "lyn:test:\(LynCrypto.randomHex(6))"
+        let servers = try FakeServers(), one = RedisLiveTransport(servers.redis(), prefix: "one")
+        _ = try one.client.command(["ASKED"])
+        _ = try one.add(channel: "a", event: "change", payload: 1)
+        XCTAssertEqual(try one.client.command(["ASKED"]), 1); XCTAssertEqual(one.since(channels: ["a", "b", "c"], after: 0).events.count, 1); XCTAssertEqual(try one.client.command(["ASKED"]), 1)
+        let own = ProcessInfo.processInfo.environment["LYN_TEST_REDIS_DSN"], prefix = "lyn:test:\(LynCrypto.randomHex(6))"
         func client() throws -> RedisResp2Client { try own.map { try RedisResp2Client(url: $0) } ?? servers.redis() }
         let reader = RedisLiveTransport(try client(), prefix: prefix), hubs = try (0..<4).map { _ in RedisLiveTransport(try client(), prefix: prefix) }
         defer { _ = try? reader.client.command(["DEL", "\(prefix):seq", "\(prefix):ch:a", "\(prefix):ch:b"]) }
@@ -167,7 +176,7 @@ final class LiveNumbersTests: ServerTestCase {
         }
         var cursor: Int64 = 0, got: [Int64] = [], isOver = false
         while true {
-            let (next, events) = reader.since(channels: ["a", "b"], after: cursor, limit: 7)
+            let (next, events) = reader.since(channels: ["a", "b"], after: cursor)
             got += events.map(\.id); cursor = next
             if isOver && events.isEmpty { break }
             isOver = done.wait(timeout: .now()) == .success
