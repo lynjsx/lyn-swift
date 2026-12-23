@@ -143,9 +143,9 @@ public enum Env {
                     let parts = expr.components(separatedBy: ":-")
                     let name = parts[0]
                     let fallback = parts.count > 1 ? parts.dropFirst().joined(separator: ":-") : ""
-                    var found = ProcessInfo.processInfo.environment[name] ?? ""
-                    if found.isEmpty, !visiting.contains(name), let own = map[name] { found = plain.contains(name) ? own : interpolate(own, in: map, plain, visiting: visiting.union([name])) }
-                    out.append(found.isEmpty ? fallback : found)
+                    var found = ProcessInfo.processInfo.environment[name]
+                    if found == nil, !visiting.contains(name), let own = map[name] { found = plain.contains(name) ? own : interpolate(own, in: map, plain, visiting: visiting.union([name])) }
+                    out.append(found.flatMap { $0.isEmpty ? nil : $0 } ?? fallback)
                     i = j + 1
                     continue
                 }
@@ -202,20 +202,22 @@ public enum Env {
         return n
     }
 
-    /// Production detection (H-02): checks `LYN_ENV` first, then `APP_ENV`, in what the program was started with and then in `.env`, matching `production` or `prod`.
+    /// Production detection (H-02): whether the first of `LYN_ENV` and `APP_ENV` that isn't empty, in what the program was
+    /// started with and then in `.env`, is `production` or `prod`.
     public static func isProduction() -> Bool {
-        let started = ProcessInfo.processInfo.environment
+        func said(_ value: String?) -> String? {
+            let text = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return text.isEmpty ? nil : text
+        }
+        let keys = ["LYN_ENV", "APP_ENV"], started = ProcessInfo.processInfo.environment
         let found: String? = state.withLock { st in
-            if let set = (st.overrides["LYN_ENV"] ?? nil) ?? (st.overrides["APP_ENV"] ?? nil) { return set }
+            for key in keys { if let v = said(st.overrides[key] ?? nil) { return v } }
             for from in [started, st.loaded] {
-                for key in ["LYN_ENV", "APP_ENV"] where st.overrides[key] == nil { if let v = from[key] { return v } }
+                for key in keys where st.overrides[key] == nil { if let v = said(from[key]) { return v } }
             }
             return nil
         }
-        let raw = (found ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return raw == "production" || raw == "prod"
+        return found == "production" || found == "prod"
     }
 
     /// Enforces minimum 32-byte secret length in production (H-03). Never invents fallback secrets.

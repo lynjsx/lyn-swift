@@ -66,9 +66,8 @@ final class RunNowTests: ServerTestCase {
         for _ in 0..<1000 { if try ok() { return }; Thread.sleep(forTimeInterval: 0.01) }
         XCTFail(what)
     }
-    /// (those of an app that runs, and those of this process)
     private func leftovers() throws -> Set<String> {
-        Set(try [TestFolders.system, TestFolders.all].flatMap { try FileManager.default.contentsOfDirectory(atPath: $0) }.filter { $0.range(of: "^lyn-run-now-\\w{6}$", options: .regularExpression) != nil })
+        Set(try FileManager.default.contentsOfDirectory(atPath: TestFolders.all).filter { $0.range(of: "^lyn-run-now-\\w{6}$", options: .regularExpression) != nil })
     }
 
     /// (a folder of an app that isn't this test's comes and goes)

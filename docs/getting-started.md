@@ -171,13 +171,14 @@ let mode = env("APP_ENV", "development")    // a String, with a default
 print(key ?? "none", port, verbose, mode, Env.isProduction())
 ```
 
-Values may be quoted, lines may start with `export`, and `${OTHER}` and `${OTHER:-fallback}` work in values.
+Values may be quoted, and lines may start with `export`. `${OTHER}` in a value is what the program was started with, or else the file's own `OTHER`, also when it stands
+further down; `${OTHER:-fallback}` is for when that is empty. In single quotes it is text.
 
 What the program is started with wins over the file: `APP_ENV=production ./dist/app` runs in production, whatever `.env` says.
 
 | Variable | Used for |
 | --- | --- |
-| `LYN_ENV`, else `APP_ENV` | `production` or `prod` turns on [production mode](building-and-deploying.md#production-mode) |
+| `LYN_ENV`, or `APP_ENV` when that is empty | `production` or `prod` turns on [production mode](building-and-deploying.md#production-mode) |
 | `APP_KEY` | Signs tokens, OAuth state and storage links. `lyns new` makes one. At least 32 bytes in production |
 | `DB_DSN` | The default database |
 | `SESSION_SECURE_COOKIE` | `true` or `false` overrides when the session cookie is `Secure` |

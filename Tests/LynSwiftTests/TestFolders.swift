@@ -1,19 +1,18 @@
 import XCTest
 @testable import LynSwift
 
-/// One folder for all that the tests write, also for what the library puts among the temporary files (mail, locks, demos).
-/// It is gone when they end; what a run that was killed left goes when the next begins.
+/// One folder for all that the tests write, also for what the library and the apps and builds that they start put among the
+/// temporary files (mail, locks, demos). It is gone when they end; what a run that was killed left goes when the next begins.
 final class TestFolders: NSObject, XCTestObservation, @unchecked Sendable {
-    /// The one that other processes use: TMPDIR, or the system's.
-    static let system = FilePermissions.temporaryFolder.current
     static let all: String = {
-        let start = "lyn-swift-tests-"
+        let system = FilePermissions.temporaryFolder.current, start = "lyn-swift-tests-"
         for name in (try? FileManager.default.contentsOfDirectory(atPath: system)) ?? [] where name.hasPrefix(start) {
             if let pid = Int32(name.dropFirst(start.count)), kill(pid, 0) != 0, errno == ESRCH { try? FileManager.default.removeItem(atPath: system + name) }
         }
         let dir = system + start + "\(getpid())/"
         try? FilePermissions.ensurePrivateDirectory(dir)
         FilePermissions.temporaryFolder.current = dir
+        setenv("TMPDIR", dir, 1)
         XCTestObservationCenter.shared.addTestObserver(end)
         return dir
     }()

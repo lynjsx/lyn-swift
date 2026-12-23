@@ -314,7 +314,7 @@ public final class LogMailTransport: MailTransportProtocol, @unchecked Sendable 
         let fd = open(logPath, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw failed() }
         defer { close(fd) }
-        _ = flock(fd, LOCK_EX)
+        while flock(fd, LOCK_EX) != 0 { guard errno == EINTR else { throw failed() } }
         if let limit {
             var mine = stat(), there = stat()
             guard fstat(fd, &mine) == 0 else { throw failed() }

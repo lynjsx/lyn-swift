@@ -394,10 +394,10 @@ final class GuardsAndServicesTests: ServerTestCase {
     func testHowEnvIsRead() throws {
         let text = "\u{FEFF}# a comment\r\nPLAIN = a b  # said\r\nexport EXPORTED=1\nHASH=a#b\nEMPTY=\nQUOTED=\"a # b\\n\\t\\\"\\\\ c\" # said\nSINGLE='a ${PLAIN} \\n' x\n"
             + "MANY=\"one\ntwo\"\nJOINED=${PLAIN}/${NONE:-x:-y}/${NONE}\nSELF=${SELF}\nOPEN=${PLAIN\nno line\n=x\nLAST=\"open\nend"
-        setenv("T_STARTED", "with", 1); defer { unsetenv("T_STARTED") }
+        setenv("T_STARTED", "with", 1); setenv("T_NOTHING", "", 1); defer { unsetenv("T_STARTED"); unsetenv("T_NOTHING") }
         // One that stands further down, one that the program was started with, and one that names itself
-        XCTAssertEqual(Env.parse("URL=http://localhost:${PORT}\nPORT=\"${BASE}80\"\nBASE=80\nT_STARTED=file\nHOW=${T_STARTED}\nTEXT='${BASE}'\nSAME=${TEXT}\nA=${B:-b}\nB=${A:-a}\nBASE=81"), [
-            "URL": "http://localhost:8180", "PORT": "8180", "BASE": "81", "T_STARTED": "file", "HOW": "with", "TEXT": "${BASE}", "SAME": "${BASE}", "A": "a", "B": "b"
+        XCTAssertEqual(Env.parse("URL=http://localhost:${PORT}\nPORT=\"${BASE}80\"\nBASE=80\nT_STARTED=file\nHOW=${T_STARTED}\nT_NOTHING=file\nNONE=${T_NOTHING:-none}\nTEXT='${BASE}'\nSAME=${TEXT}\nA=${B:-b}\nB=${A:-a}\nBASE=81"), [
+            "URL": "http://localhost:8180", "PORT": "8180", "BASE": "81", "T_STARTED": "file", "HOW": "with", "T_NOTHING": "file", "NONE": "none", "TEXT": "${BASE}", "SAME": "${BASE}", "A": "a", "B": "b"
         ])
         XCTAssertEqual(Env.parse(text), [
             "PLAIN": "a b", "EXPORTED": "1", "HASH": "a#b", "EMPTY": "", "QUOTED": "a # b\n\t\"\\ c", "SINGLE": "a ${PLAIN} \\n", "MANY": "one\ntwo",

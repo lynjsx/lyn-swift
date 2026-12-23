@@ -146,6 +146,10 @@ These rules became stricter. An app that relied on the old ones has to change so
 - An address given with `.header("Bcc", …)` gets the mail, and isn't written into it for everyone to see. `To`, `Cc` and the others given that way go to their fields too.
 - The validation rules `unique` and `exists` are an error when the table can't be read. `unique` said "free" then. `email`, `integer`, `uuid`, `slug`, `alpha` and `alpha_num` no longer
   take a value with a line break at its end.
+- `@RateLimit` counts the addresses of one IPv6 network (/64) together. With `by: "email"`, the limit of an endpoint counts by the `email` in its JSON or form too, not only by one in the URL.
+- When a middleware refuses a function that a handler calls, the message of the caller's error is the `error` of the middleware's JSON. It was the JSON as text.
+- `${NAME}` in `.env` is what the program was started with, or else the file's `NAME`, wherever it stands. The file's came first, and only from a line above.
+- With an empty `LYN_ENV`, `APP_ENV` says whether this is production. An empty one meant that it isn't.
 
 What else is new:
 

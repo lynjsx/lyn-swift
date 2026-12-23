@@ -39,6 +39,22 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(Env.masked().first { $0.key == "LYN_TEST_BOTH" }?.value, "started with")
     }
 
+    /// `LYN_ENV=${LYN_ENV}` in a compose file gives the program an empty one: that isn't "development".
+    func testAnEmptyLynEnvSaysNothing() throws {
+        Env.set("LYN_ENV", nil); Env.reset()
+        setenv("LYN_ENV", " ", 1); setenv("APP_ENV", " Production ", 1)
+        defer { unsetenv("LYN_ENV"); unsetenv("APP_ENV") }
+        XCTAssertTrue(Env.isProduction())
+        unsetenv("APP_ENV")
+        XCTAssertFalse(Env.isProduction())
+        Env.load(try folder([".env": "APP_ENV=prod\n"]) + "/.env")
+        XCTAssertTrue(Env.isProduction(), "the file's")
+        Env.set("LYN_ENV", ""); Env.set("APP_ENV", "development")
+        XCTAssertFalse(Env.isProduction(), "what the program sets itself")
+        Env.set("APP_ENV", nil)
+        XCTAssertFalse(Env.isProduction(), "taken away")
+    }
+
     func testStudioHidesTheMiddleOfSecretsAndRevealsThemOnlyToItsOwnPage() throws {
         // By character, not byte; short values hidden whole
         XCTAssertEqual(Env.maskMiddle("sk_live_0123456789abcdef3f9a"), "sk_l••••••••3f9a")
