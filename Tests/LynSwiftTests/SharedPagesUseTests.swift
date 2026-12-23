@@ -146,7 +146,7 @@ final class SharedPagesUseTests: ServerTestCase {
         for (i, (name, role)) in [("Ada", "admin"), ("Bob", "editor"), ("Cy", "viewer")].enumerated() {
             try Db.table("users").insert(["id": .int(Int64(i + 1)), "name": .string(name), "email": .string(name.lowercased() + "@example.com"), "role": .string(role), "password": "x"])
         }
-        try Mesh.register(name: "billing", urls: ["http://127.0.0.1:9/rpc"], prefixes: ["billing_"])
+        Mesh.register(name: "billing", urls: ["http://127.0.0.1:9/rpc"], prefixes: ["billing_"])
         Context.define("locale") { "en" }
         Auth.defineGate("admin") { user, _ in user["role"] == "admin" }
         Admin.group("Cards", icon: "tasks", order: 1, description: "Every card")

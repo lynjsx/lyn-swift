@@ -275,7 +275,7 @@ final class StudioContractTests: ServerTestCase {
         try FileManager.default.removeItem(atPath: f.dir + "/ui/components/broken.lyns")
         XCTAssertEqual(try f.studio("diagnostics")["problems"], [])
 
-        try Mesh.register(name: "billing", urls: ["http://10.0.0.7:8080/_lyn/rpc", "http://10.0.0.8:8080/_lyn/rpc"], prefixes: ["billing_"])
+        Mesh.register(name: "billing", urls: ["http://10.0.0.7:8080/_lyn/rpc", "http://10.0.0.8:8080/_lyn/rpc"], prefixes: ["billing_"])
         let services = try f.studio("services")
         XCTAssertEqual(services["services"]?[0]?["replicas"], 2)
         let middlewares = try f.studio("middlewares")

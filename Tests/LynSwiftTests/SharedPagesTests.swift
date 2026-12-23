@@ -101,7 +101,7 @@ final class SharedPagesTests: ServerTestCase {
         try Migrator.migrate(directory: f.dir + "/database/migrations")
         try FullApp.fill()
         try Db.table("notes").insert(["title": "</script><script>alert(1)</script> 🍵"])
-        try Mesh.register(name: "billing", urls: ["http://127.0.0.1:9/_lyn/rpc"], prefixes: ["billing_"])
+        Mesh.register(name: "billing", urls: ["http://127.0.0.1:9/_lyn/rpc"], prefixes: ["billing_"])
         Queue.register("broken") { _, _ in throw LynFrameworkError("No paper") }
         try Queue.dispatch("broken", maxAttempts: 1)
         try f.studio("queue/work", [:])

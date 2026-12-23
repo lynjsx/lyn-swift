@@ -31,7 +31,7 @@ final class MailTests: ServerTestCase {
     /// An app in development runs for months, and nobody empties the file.
     func testTheFileOfCaughtMailDoesntGrowForEver() throws {
         let dir = try folder() + "/mail", log = dir + "/log.txt", failures = Locked<[String]>([])
-        func send(_ i: Int) { do { try LogMailTransport(logPath: log, summaryOnly: true, limit: 2000).send(MailMessage().from("a@b.example").to("c@d.example").subject("n\(i)").text("t"), defaultFrom: nil) } catch { failures.withLock { $0.append("\(error)") } } }
+        @Sendable func send(_ i: Int) { do { try LogMailTransport(logPath: log, summaryOnly: true, limit: 2000).send(MailMessage().from("a@b.example").to("c@d.example").subject("n\(i)").text("t"), defaultFrom: nil) } catch { failures.withLock { $0.append("\(error)") } } }
         for i in 0..<200 { send(i) }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir).sorted(), ["log.txt", "log.txt.1"])
         let kept = try subjects(log + ".1", log)
