@@ -298,6 +298,11 @@ final class SecurityHardeningTests: LynTestCase {
 
         // H-29 Upload safeName & SVG excluded from image/*
         XCTAssertEqual(UploadedFile.safeName("../../.htaccess"), "htaccess")
+        XCTAssertEqual(UploadedFile.safeName(". .\t.a b. "), "a b.")
+        // A name of 2,000,000 dots costs no time: it took minutes when they were removed one at a time
+        let started = Date()
+        XCTAssertEqual(UploadedFile.safeName(String(repeating: ".", count: 2_000_000) + "a"), "a")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 20)
         let svgFile = UploadedFile(originalName: "evil.svg", clientMime: "image/png", data: Data("<svg onload=alert(1)></svg>".utf8))
         XCTAssertEqual(svgFile.sniffedMime, "image/svg+xml")
         XCTAssertThrowsError(try svgFile.validate(allowedMimes: ["image/*"]))

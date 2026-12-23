@@ -10,10 +10,12 @@ A full app in Swift: `.lyns` pages and functions, ordinary Swift files, CSS, SQL
 - `/loans`, `/appliances`: a calculator that follows what you type, applications, co-makers, repayments, deliveries.
 - `/store`, `/raffles`: a cart paid from savings or in cash, orders to fulfill, tickets and draws.
 - `/approvals`, `/board`, `/employees`, `/petty-cash`: who may join, who gets a loan, votes with a quorum, roles and loan products, vouchers.
-- `/api/v1/...`: public JSON. `/_lyn/studio` and, with `--admin`, `/_lyn/admin`: Lyn Studio and the admin console.
+- `/api/v1/...`: public JSON; in `summary`, the balance sheet is for staff and directors. `/_lyn/studio` and, with `--admin`, `/_lyn/admin`: Lyn Studio and the admin console.
 
 You start signed in as the chair of the board. The dashboard switches to a member, the loan officer, the store clerk, the
-treasurer or a director, and each may do other things; everybody's password is `coop1234`.
+treasurer or a director, and each sees and may do other things: the approvals, the board, the petty cash and the audit
+trail are for staff and directors only, and so are the names of those who applied and the votes on a loan. Everybody's
+password is `coop1234`.
 
 With `LYN_ENV=production` it is no demo: nobody is signed in at first, the switch is gone and `coop1234` opens nothing. `FIRST_PASSWORD` is the password of the
 members that a new database starts with: without it the app doesn't start.

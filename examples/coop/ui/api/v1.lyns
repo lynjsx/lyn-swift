@@ -4,12 +4,13 @@ import LynSwift
 @Route("GET", "/api/v1/health")
 func coop_health() -> [String: LynValue] { return ["ok": true, "service": "bayanicoop-api"] }
 
+/// The cooperative in numbers, for all. Its balance sheet is for staff and directors, as on the balances page.
 @Route("GET", "/api/v1/summary")
 func coop_summary() throws -> Summary {
     return try Summary(
         cooperative: "BayaniCoop Multi-Purpose Cooperative", activeMembers: Store.all(Member.self).filter(\.isActive).count,
         loanProducts: Store.all(LoanConfig.self).count, storeProducts: Store.all(Product.self).count,
-        openRaffles: Store.all(Raffle.self).filter { $0.status == "open" }.count, balanceSheet: balanceSheet()
+        openRaffles: Store.all(Raffle.self).filter { $0.status == "open" }.count, balanceSheet: currentMember()?.isStaff == true ? balanceSheet() : nil
     )
 }
 

@@ -5,19 +5,20 @@ import LynSwift
 
 /// Salaries are for staff and directors, and so is the audit trail (F-3): a plain
 /// member may browse the roster read-only, but monthly salaries and the audit log
-/// are withheld from non-staff.
+/// are withheld from non-staff. So is who applied and who was turned away: that is
+/// the approvals queue, and those people aren't members.
 @Auth
 func loadEmployees() throws -> EmployeesData {
-    let me = try activeMember()
+    let me = try activeMember(), audit = try Store.all(AuditEntry.self).prefix(25)
     return try EmployeesData(
-        configs: Store.all(),
-        members: Store.all(Member.self).map { m in
+        isStaff: me.isStaff, configs: Store.all(),
+        members: Store.all(Member.self).filter { me.isStaff || $0.isActive }.map { m in
             Employee(
                 id: m.id, memberCode: m.memberCode, name: m.name, role: m.role, status: m.status, isEmployee: m.isEmployee, isDirector: m.isDirector,
                 boardRole: m.boardRole, salary: me.isStaff ? m.monthlySalary : nil
             )
         },
-        products: Store.all(), audit: me.isStaff ? Array(Store.all(AuditEntry.self).prefix(25)) : []
+        products: Store.all(), audit: me.isStaff ? Array(audit) : []
     )
 }
 

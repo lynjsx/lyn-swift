@@ -118,6 +118,7 @@ final class KanbanAppTests: LynTestCase {
         // Who may do what: a member can't edit columns, and somebody signed out sees nothing
         try tester.rpc("switch_user", args: [.int(4)]).assertOk()
         try tester.get("/").assertOk().assertSee("Lucas Meyer").assertDontSee("+ Add Column")
+        for path in ["/", "/sprints", "/team"] { try tester.assertLive(path) }
         try tester.rpc("save_board_column", args: [.int(1), .int(0), .string("Mine"), .string("#000000"), .int(0)]).assertStatus(403)
         try tester.get("/api/exports/\(expJobId)/download").assertStatus(404)
         try tester.rpc("sign_out_user").assertOk()

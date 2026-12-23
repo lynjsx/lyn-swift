@@ -10,6 +10,11 @@ func Notice(flash: String, problem: String) -> LynNode {
     )
 }
 
+/// In place of a page that is for staff and directors: "₱0.00" would tell a member something that isn't true.
+func StaffOnly(what: String) -> LynNode {
+    return <div class="alert alert-warning">Only staff and directors see {what}.</div>
+}
+
 func StatusBadge(status: String) -> LynNode {
     let good = ["active", "approved", "completed", "passed", "paid", "liquidated", "delivered", "accepted"].contains(status)
     let bad = ["rejected", "declined", "cancelled"].contains(status)

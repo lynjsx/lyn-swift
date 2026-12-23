@@ -59,7 +59,7 @@ func pending_approvals_count() -> Int {
 
 @Auth
 func list_week_roster(_ week: String = "") throws -> RosterWeek {
-    return try LynJson.decode(.object(Roster.listWeekRoster(week: week)))
+    return try LynJson.decode(.object(Roster.listWeekRoster(week: week, isManager: Auth.can("manage_roster"))))
 }
 
 /// What the rules say of a shift that the editor shows, before it is saved.
@@ -269,6 +269,7 @@ func job_progress(_ jobId: Int) throws -> JobState {
     return try LynJson.decode(state)
 }
 
+/// A job is for who started it, while they are a manager or a lead: a payroll export has everybody's pay.
 func owns_job(_ jobId: Int) -> Bool {
-    return Queue.isOwner(jobId: String(jobId), user: Auth.user())
+    return Auth.can("manage_roster") && Queue.isOwner(jobId: String(jobId), user: Auth.user())
 }

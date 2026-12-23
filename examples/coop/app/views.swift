@@ -12,8 +12,10 @@ struct Shell: Codable {
     let coMaker: Int; let approvals: Int; let board: Int; let orders: Int
 }
 
+/// `isStaff`, here and below: whom the answer is for. It comes with the data, so an open page follows it when somebody's role changes.
+/// The functions read the same tables for everybody and decide afterwards what to tell, because a page follows what its function read.
 struct DashboardData: Codable {
-    let me: Balances; let loanBalance: Double; let activeLoans: Int; let requests: [CoMakerRequest]; let txns: [Txn]; let resolutions: [Resolution]; let activity: [AuditEntry]
+    let isStaff: Bool; let me: Balances; let loanBalance: Double; let activeLoans: Int; let requests: [CoMakerRequest]; let txns: [Txn]; let resolutions: [Resolution]; let activity: [AuditEntry]
 }
 
 struct BalanceSheet: Codable {
@@ -29,19 +31,29 @@ struct StoreData: Codable { let products: [Product]; let mine: [Order]; let all:
 struct RafflesData: Codable { let raffles: [Raffle]; let members: [Person] }
 
 struct Applicant: Codable { let id: Int; let memberCode: String; let name: String; let department: String; let pledgedShareCapital: Double }
-struct ApprovalsData: Codable { let applicants: [Applicant]; let staffLoans: [Loan]; let boardLoans: [Loan]; let vouchers: [Voucher]; let awaitingCoMakers: Int }
+struct ApprovalsData: Codable { let isStaff: Bool; let applicants: [Applicant]; let staffLoans: [Loan]; let boardLoans: [Loan]; let vouchers: [Voucher]; let awaitingCoMakers: Int }
 
 struct Employee: Codable { let id: Int; let memberCode: String; let name: String; let role: String; let status: String; let isEmployee: Bool; let isDirector: Bool; let boardRole: String; let salary: Double? }
-struct EmployeesData: Codable { let configs: [LoanConfig]; let members: [Employee]; let products: [Product]; let audit: [AuditEntry] }
-struct BoardPage: Codable { let directors: Int; let quorum: Int; let resolutions: [Resolution]; let loans: [Loan]; let cashOnHand: Double }
-struct PettyCashData: Codable { let fund: PettyCash; let vouchers: [Voucher] }
+struct EmployeesData: Codable { let isStaff: Bool; let configs: [LoanConfig]; let members: [Employee]; let products: [Product]; let audit: [AuditEntry] }
+struct BoardPage: Codable { let isStaff: Bool; let directors: Int; let quorum: Int; let resolutions: [Resolution]; let loans: [Loan]; let cashOnHand: Double }
+struct PettyCashData: Codable { let isStaff: Bool; let fund: PettyCash; let vouchers: [Voucher] }
 
-struct Summary: Codable { let cooperative: String; let activeMembers: Int; let loanProducts: Int; let storeProducts: Int; let openRaffles: Int; let balanceSheet: BalanceSheet }
+struct Summary: Codable { let cooperative: String; let activeMembers: Int; let loanProducts: Int; let storeProducts: Int; let openRaffles: Int; let balanceSheet: BalanceSheet? }
 struct RaffleSummary: Codable { let id: Int; let title: String; let drawDate: String; let status: String; let ticketCount: Int; let prizes: [Prize] }
 
 extension Member {
     var person: Person { Person(id: id, name: name, memberCode: memberCode) }
     var balances: Balances { Balances(shareCapital: shareCapital, regularSavings: regularSavings, timeDeposit: timeDeposit, rewardPoints: rewardPoints) }
+}
+
+extension Loan {
+    /// A loan as its borrower gets it: without who reviewed it, how the directors vote and what they note.
+    func seen(by me: Member) -> Loan {
+        if me.isStaff { return self }
+        var loan = self
+        (loan.staffReviewedBy, loan.boardVotes) = (nil, [])
+        return loan
+    }
 }
 
 func balanceSheet() throws -> BalanceSheet {

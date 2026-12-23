@@ -10,7 +10,8 @@ A full app in Swift: `.lyns` pages and functions, ordinary Swift files, CSS, SQL
   Copy the previous week, publish drafts, claim open shifts, or let a background job fill them.
 - `/requests`: swaps and time off, asked for by staff and decided by managers.
 - `/staff`: people, departments, rates, skills and hours.
-- `/analytics`: labor cost against the budget, overtime, a payroll CSV made by a job, the audit trail.
+- `/analytics`: labor cost against the budget, overtime, a payroll CSV made by a job, the audit trail. For managers and leads: other
+  staff see nobody's pay, nor what a week costs.
 - `/_lyn/studio` and `/_lyn/admin`: Lyn Studio, and the admin console with the app's health and its budget forecast.
 
 You start signed in as the operations manager. "Switch Role" shows what leads and staff see; everybody's password is `demo1234`.

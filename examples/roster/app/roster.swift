@@ -292,7 +292,9 @@ enum Roster {
         return s + t
     }
 
-    static func listWeekRoster(week rawWeek: String = "") -> [String: LynValue] {
+    /// A week: its shifts, the open ones, how many are missing, and the totals. What it costs is for managers and leads:
+    /// in a week that one person works, the cost says what that person earns.
+    static func listWeekRoster(week rawWeek: String = "", isManager: Bool) -> [String: LynValue] {
         let mon = mondayOf(rawWeek)
         let days = weekDays(mon)
         let endIso = days.last?["date"]?.stringValue ?? mon
@@ -385,6 +387,7 @@ enum Roster {
         }
 
         return [
+            "isManager": .bool(isManager),
             "week": .string(mon), "year": .int(Int64(year)),
             "prevWeek": .string(shiftWeek(mon, deltaWeeks: -1)),
             "nextWeek": .string(shiftWeek(mon, deltaWeeks: 1)),
@@ -399,13 +402,13 @@ enum Roster {
                 ("draft", .int(Int64(draftTotal))), ("published", .int(Int64(publishedTotal))),
                 ("hours", .double(round2(totalHours))),
                 ("overtime", .double(round2(totalOvertime))),
-                ("cost", .double(round2(totalCost)))
+                ("cost", isManager ? .double(round2(totalCost)) : .null)
             ])
         ]
     }
 
-    static func forecastData(week rawWeek: String = "") -> [String: LynValue] {
-        let roster = listWeekRoster(week: rawWeek)
+    static func forecastData(week rawWeek: String = "", isManager: Bool) -> [String: LynValue] {
+        let roster = listWeekRoster(week: rawWeek, isManager: isManager)
         let depts = roster["departments"]?.arrayValue ?? []
         let totalBudget = depts.reduce(0.0) { $0 + ($1["weekly_budget"]?.doubleValue ?? 0) }
         let summary = roster["summary"]?.dictionaryValue ?? [:]
@@ -418,8 +421,8 @@ enum Roster {
             "week": roster["week"] ?? .string(""),
             "weekLabel": roster["weekLabel"] ?? .string(""),
             "totalBudget": .double(round2(totalBudget)),
-            "projectedCost": .double(round2(cost)),
-            "budgetPct": .int(Int64(totalBudget > 0 ? Int((cost / totalBudget * 100.0).rounded()) : 0)),
+            "projectedCost": isManager ? .double(round2(cost)) : .null,
+            "budgetPct": isManager ? .int(Int64(totalBudget > 0 ? Int((cost / totalBudget * 100.0).rounded()) : 0)) : .null,
             "overtimeHours": summary["overtime"] ?? .double(0),
             "overtimeEmployees": .int(Int64(otEmps)),
             "openCount": summary["open"] ?? .int(0),
@@ -455,6 +458,7 @@ enum Roster {
             WHERE s.employee_id = ? AND s.work_date >= ? ORDER BY s.work_date ASC, s.start_time ASC LIMIT 20
         """, [.int(Int64(meId)), .string(today)])) ?? []
         return [
+            "isManager": .bool(Auth.can("manage_roster")),
             "swaps": .array(swaps.map { .object($0) }),
             "timeOff": .array(ptos.map { .object($0) }),
             "myShifts": .array(myShifts.map { .object($0) }),
@@ -466,7 +470,7 @@ enum Roster {
     static func listStaffDirectory() -> [String: LynValue] {
         // F-4: hourly pay rate is manager/lead-only. For other staff the real
         // value never leaves the server (zeroed below; the UI also hides it).
-        let showPay = Auth.can("manage_roster")
+        let isManager = Auth.can("manage_roster")
         let mon = mondayOf()
         let endIso = weekDays(mon).last?["date"]?.stringValue ?? mon
         let depts = (try? Db.query("SELECT * FROM departments ORDER BY id ASC")) ?? []
@@ -482,7 +486,7 @@ enum Roster {
         }
         let enriched: [LynValue] = emps.map { emp in
             var m = emp
-            if !showPay { m["hourly_rate"] = .double(0) } // F-4: redact pay for non-managers
+            if !isManager { m["hourly_rate"] = .double(0) } // F-4: redact pay for non-managers
             let eid = emp["id"]?.intValue ?? 0
             let dep = deptById[emp["department_id"]?.intValue ?? 0]
             let hrs = round2(hrsMap[eid] ?? 0)
@@ -498,6 +502,7 @@ enum Roster {
             return .object(m)
         }
         return [
+            "isManager": .bool(isManager),
             "weekLabel": .string(weekRangeLabel(mon)),
             "departments": .array(depts.map { .object($0) }),
             "employees": .array(enriched)
@@ -519,7 +524,7 @@ enum Roster {
     }
 
     static func getAnalytics(week rawWeek: String = "") -> [String: LynValue] {
-        let roster = listWeekRoster(week: rawWeek)
+        let roster = listWeekRoster(week: rawWeek, isManager: true)
         let depts = roster["departments"]?.arrayValue ?? []
         let emps = roster["employees"]?.arrayValue ?? []
         let deptRows: [LynValue] = depts.map { d in

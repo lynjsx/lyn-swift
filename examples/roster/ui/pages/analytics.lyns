@@ -62,7 +62,7 @@ func Analytics(week: String = "") -> LynNode {
             <section class="kpi-strip">
                 <div class="kpi-card">
                     <div class="kpi-label">Total Weekly Payroll</div>
-                    <div class="kpi-val">${formatNumber(total.cost, 2)}</div>
+                    <div class="kpi-val">${formatNumber(total.cost ?? 0, 2)}</div>
                     <div class="kpi-sub">Regular + 1.5× Overtime</div>
                 </div>
                 <div class="kpi-card">

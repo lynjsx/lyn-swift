@@ -31,7 +31,7 @@ git clone https://github.com/lynjsx/lyn-swift
 cd lyn-swift && swift build -c release
 export PATH="$PWD/bin:$PATH"
 lyns version
-# lyn-swift 0.5.0 (.lyns)
+# lyn-swift 0.5.1 (.lyns)
 ```
 
 Keep the folder: `lyns` compiles your app together with the framework's sources in it. If you copy the `lyns` program somewhere else, set
