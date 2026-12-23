@@ -194,7 +194,7 @@ public final class Studio: @unchecked Sendable {
             "lastCompile": profiler.lastCompile, "refreshMs": .double(refreshMs),
             // A secret's middle is hidden here; its full value is only sent by env/reveal
             "env": .array(Env.partlyMasked().map { ["key": .string($0.key), "value": .string($0.value), "masked": .bool($0.masked)] }),
-            "framework": PortInfo.framework, "features": .array(PortInfo.studioFeatures.map { .string($0) }), "text": PortInfo.json(PortInfo.studioText)
+            "framework": PortInfo.framework(project?.config.fileExtension), "features": .array(PortInfo.studioFeatures.map { .string($0) }), "text": PortInfo.json(PortInfo.studioText)
         ]
     }
 
@@ -487,10 +487,10 @@ public final class Studio: @unchecked Sendable {
         [("componentsDir", .string(project.config.componentsDir)), ("componentsNamespace", .string(namespace(project)))]
     }
     /// The module that lyn.json gives the folder for components. (A project's files are one module, so it is only a name.)
-    private func namespace(_ project: LynProject) -> String { project.moduleName(for: project.path(project.config.componentsDir) + "/a.lyns") }
+    private func namespace(_ project: LynProject) -> String { project.moduleName(for: project.path(project.config.componentsDir) + "/a.\(SourceFile.extensions[0])") }
 
     private func has(_ project: LynProject, _ name: String) -> LynValue {
-        .bool(FileManager.default.fileExists(atPath: (project.path(project.config.componentsDir) as NSString).appendingPathComponent(name + ".lyns")))
+        .bool(FileManager.default.fileExists(atPath: SourceFile.target(project.path(project.config.componentsDir), name, project.config.fileExtension)))
     }
 
     private func made(_ project: LynProject, _ path: String) -> LynValue {
@@ -527,12 +527,12 @@ public final class Studio: @unchecked Sendable {
 
     private func export(_ body: JsonBody) throws -> LynValue {
         let given = String(try body.trimmed("file").drop { $0 == "/" || $0 == "\\" })
-        if given.isEmpty || given.contains("..") { throw RpcError("Valid project .lyns file is required", status: 400) }
+        if given.isEmpty || given.contains("..") { throw RpcError("Valid project .lyns or .lswift file is required", status: 400) }
         let project = try theProject()
         let known = Set(project.discoverSourceFiles().compactMap(Files.real))
         guard let root = Files.real(project.rootDir), !given.contains("\0"), let file = Files.real((project.rootDir as NSString).appendingPathComponent(given)),
-              file.hasSuffix(".lyns"), file.hasPrefix(root + "/"), known.contains(file) else {
-            throw RpcError("Only .lyns files inside configured project sources can be exported", status: 404)
+              SourceFile.isSource(file), file.hasPrefix(root + "/"), known.contains(file) else {
+            throw RpcError("Only .lyns and .lswift files inside configured project sources can be exported", status: 404)
         }
         let name = try body.trimmed("name"), version = try body.trimmed("version"), description = try body.trimmed("description")
         let bundle = try UiKit.bundle(

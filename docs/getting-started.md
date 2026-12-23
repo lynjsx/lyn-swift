@@ -236,7 +236,7 @@ Lyn. A server function can't be `async` either. See [Limits](limits.md#swift).
 
 ```bash
 lyns check
-# OK: 3 .lyns file(s) checked with 0 errors.
+# OK: 3 source file(s) checked with 0 errors.
 ```
 
 `lyns check` finds mistakes in markup and in code for the browser, in under a second. Mistakes that only the Swift compiler sees, such as a

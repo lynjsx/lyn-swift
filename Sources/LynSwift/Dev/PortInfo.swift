@@ -22,11 +22,12 @@ enum PortInfo {
     /// Every feature of the admin console; the page hides the tabs of those a port leaves out.
     static let adminFeatures = ["groups", "login", "devLogin", "rbac", "rbac.inspect", "docs", "csv.import", "csv.export"]
 
-    static let framework: LynValue = [
-        "name": "Lyn Swift", "id": "lyn-swift", "lang": "swift", "version": .string(CliApplication.version), "fileExt": ".lyns",
+    /// ext: what the project's generators write, without the dot.
+    static func framework(_ ext: String?) -> LynValue { [
+        "name": "Lyn Swift", "id": "lyn-swift", "lang": "swift", "version": .string(CliApplication.version), "fileExt": .string("." + (ext ?? SourceFile.extensions[0])),
         "runtime": "Swift", "runtimeVersion": .string(swiftVersion), "componentsRepo": .string(RemoteRegistry.defaultRepo),
         "keywords": .array(["func", "let", "var", "struct", "enum", "class", "guard", "return", "import", "throws", "try", "public", "static", "some", "nil", "String", "Int", "Bool", "Double", "LynNode", "LynValue", "state", "lyns", "swift", "swiftpm"])
-    ]
+    ] }
 
     private static var swiftVersion: String {
         #if swift(>=6.6)

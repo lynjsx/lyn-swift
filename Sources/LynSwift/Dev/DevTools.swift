@@ -172,7 +172,7 @@ public final class Hmr: @unchecked Sendable {
         if let buildStatus {
             codeAcc = (try? String(contentsOfFile: buildStatus, encoding: .utf8)) ?? ""
         } else { for folder in project.config.sources.keys.sorted() {
-            scan((project.rootDir as NSString).appendingPathComponent(folder), extensions: ["lyns", "swift"], into: &codeAcc)
+            scan((project.rootDir as NSString).appendingPathComponent(folder), extensions: Set(SourceFile.extensions + ["swift"]), into: &codeAcc)
         } }
         scan(project.publicDir, extensions: ["css"], into: &cssAcc)
 

@@ -70,7 +70,7 @@ public final class LynProject: @unchecked Sendable {
             guard let en = fm.enumerator(atPath: base) else { continue }
             while let rel = en.nextObject() as? String {
                 if rel.hasPrefix(".") || rel.contains("/.") { continue }
-                if rel.hasSuffix(".lyns") {
+                if SourceFile.isSource(rel) {
                     found.append((base as NSString).appendingPathComponent(rel))
                 }
             }
@@ -143,6 +143,44 @@ public final class LynProject: @unchecked Sendable {
             }
         }
         errors += guardsThatNeverRun(files)
+        errors += samePlaces(files)
+        return errors
+    }
+
+    /// Two files for one place: one of them would never be shown, and nothing would say so.
+    private func samePlaces(_ files: [CompiledFile]) -> [CompileError] {
+        var errors: [CompileError] = []
+        let files = files.sorted { $0.filePath < $1.filePath }
+        // The layout of a folder, and the page for what isn't found
+        var special: [String: CompiledFile] = [:]
+        for f in files {
+            guard let pages = config.pagesDir.map(path), f.filePath.hasPrefix(pages + "/"), let c = f.components.last else { continue }
+            let name = (SourceFile.withoutExtension(f.filePath) as NSString).lastPathComponent.lowercased()
+            let key = name == "layout" ? (f.filePath as NSString).deletingLastPathComponent : ["not_found", "notfound"].contains(name) ? "not found" : nil
+            guard let key else { continue }
+            if let other = special[key] {
+                errors.append(c.decl.src.error("\(relativePath(other.filePath)) is \(name == "layout" ? "the layout of this folder" : "the page for what isn't found") too: keep one of them", c.decl.start))
+            } else { special[key] = f }
+        }
+        // Addresses. (`/a/{id}` and `/a/{slug}` are one; with an Int and a text, the first takes the numbers)
+        func address(_ pattern: String, _ params: [RpcParamSpec]) -> String {
+            RouteTable.parseSegments(RouteTable.normalizePattern(pattern), paramTypes: Dictionary(params.map { ($0.name, $0.type) }, uniquingKeysWith: { a, _ in a })).map {
+                switch $0 {
+                case .literal(let text): return "/" + text
+                case .param(_, let type): return [.int, .double, .bool].contains(type) ? "/{\(type)}" : "/{}"
+                case .catchAll: return "/{...}"
+                }
+            }.joined()
+        }
+        var seen: [String: (what: String, file: String)] = [:]
+        func add(_ method: String, _ pattern: String, _ f: CompiledFunction, _ file: String) {
+            let key = method + " " + address(pattern, f.params)
+            if let other = seen[key], other.what != "\(f.name)" || other.file != file {
+                errors.append(f.decl.src.error("\(f.name) has the address \(pattern), and so has \(other.what) in \(relativePath(other.file)): only one of them would answer", f.decl.start))
+            } else { seen[key] = (f.name, file) }
+        }
+        for p in routePlan(files).pages { add("page", p.pattern, p.component, p.file) }
+        for f in files { for fn in f.serverFunctions { if let r = fn.route { add(r.method, r.path, fn, f.filePath) } } }
         return errors
     }
 
@@ -200,11 +238,17 @@ public final class LynProject: @unchecked Sendable {
         var sources: [String: String] = [:]
         for path in files {
             let compiled = try compile(path, symbols)
-            let slug = relativePath(path).replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ".lyns", with: ".swift")
+            // (A.lyns and A.lswift have a file each)
+            let ext = SourceFile.fileExtension(path).flatMap { $0 == SourceFile.extensions[0] ? nil : "." + $0 } ?? ""
+            let slug = SourceFile.withoutExtension(relativePath(path)).replacingOccurrences(of: "/", with: "_") + ext + ".swift"
             let swiftOut = (genDir as NSString).appendingPathComponent(slug)
             try? compiled.swiftCode.write(toFile: swiftOut, atomically: true, encoding: .utf8)
             out[path] = compiled
             sources[swiftOut] = path
+        }
+        for old in (try? fm.contentsOfDirectory(atPath: genDir)) ?? [] where old.hasSuffix(".swift") { // (of files that are gone, or have another name)
+            let path = (genDir as NSString).appendingPathComponent(old)
+            if sources[path] == nil { try? fm.removeItem(atPath: path) }
         }
         if let e = checkTogether(Array(out.values)).first { throw e }
         let elapsed = Date().timeIntervalSince(start) * 1000.0

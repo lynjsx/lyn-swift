@@ -14,7 +14,7 @@ struct CrudPage {
     /// - model: a model's name (Post, BlogPost) or a table's. A table that is there is used as it is, whatever its name.
     /// - fields: what the form asks for, as (name, type), where the type may end with `:nullable`. Empty: the table's columns.
     /// - virtual: one list that scrolls instead of pages
-    init(model given: String, fields: [(name: String, type: String)], pagesDir: String, isPublic: Bool, virtual: Bool) throws {
+    init(model given: String, fields: [(name: String, type: String)], pagesDir: String, fileExtension: String, isPublic: Bool, virtual: Bool) throws {
         for name in [given] + fields.map(\.name) where name.utf8.count > Self.maxName {
             throw LynFrameworkError("A name is \(name.utf8.count) characters long: \(Self.maxName) is the most")
         }
@@ -64,7 +64,7 @@ struct CrudPage {
         self.table = table
         component = name + "Manager"
         path = "/" + table.lowercased().replacingOccurrences(of: "_", with: "-")
-        file = (pagesDir as NSString).appendingPathComponent(component + ".lyns")
+        file = SourceFile.target(pagesDir, component, fileExtension)
 
         func lines(_ fields: [Field], _ indent: Int, _ line: (Field) -> String) -> String {
             fields.map(line).joined(separator: "\n" + String(repeating: " ", count: indent))

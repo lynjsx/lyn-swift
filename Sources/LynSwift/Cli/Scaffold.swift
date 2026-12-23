@@ -9,12 +9,13 @@ enum Scaffold {
     }
 
     /// Writes an app into a folder, which may be there and hold other files, but not one of the app's own.
-    static func write(at dir: String, preset: String = "default") throws {
+    static func write(at dir: String, preset: String = "default", ext: String = SourceFile.extensions[0]) throws {
+        guard SourceFile.extensions.contains(ext) else { throw SourceFile.unknown(ext) }
         let fm = FileManager.default
         let root = URL(fileURLWithPath: dir).standardizedFileURL.path
         var isFolder: ObjCBool = false
         if fm.fileExists(atPath: root, isDirectory: &isFolder), !isFolder.boolValue { throw LynFrameworkError("\(dir) is a file, not a folder") }
-        let files = files(appName((root as NSString).lastPathComponent), preset)
+        let files = files(appName((root as NSString).lastPathComponent), preset, ext).map { (path: SourceFile.isSource($0.path) ? SourceFile.withoutExtension($0.path) + "." + ext : $0.path, text: $0.text) }
         func full(_ path: String) -> String { (root as NSString).appendingPathComponent(path) }
         let there = files.map(\.path).filter { !$0.hasSuffix(".gitkeep") && fm.fileExists(atPath: full($0)) }
         if !there.isEmpty { throw LynFrameworkError("\(dir) has \(there.joined(separator: ", ")) already: nothing was changed. Make the app in another folder, or move what is there first") }
@@ -26,7 +27,7 @@ enum Scaffold {
         }
     }
 
-    private static func files(_ name: String, _ preset: String) -> [(path: String, text: String)] {
+    private static func files(_ name: String, _ preset: String, _ ext: String) -> [(path: String, text: String)] {
         let quoted = name.map { "\"\\$".contains($0) ? "\\\($0)" : String($0) }.joined()
         var out: [(String, String)] = [
             ("lyn.json", """
@@ -35,6 +36,7 @@ enum Scaffold {
               "sources": { "ui": "App" },
               "pages": "ui/pages",
               "components": "ui/components",
+              "extension": "\(ext)",
               "public": "public",
               "cache": ".lyn-cache",
               "navigation": "spa",

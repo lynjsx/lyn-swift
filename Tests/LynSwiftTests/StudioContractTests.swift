@@ -532,7 +532,7 @@ final class StudioContractTests: ServerTestCase {
             ("cache/forget", [:], 422, "Missing key"),
             ("ui/add", [:], 400, "Component name is required"), ("ui/add", ["name": "Nope"], 500, "Nope"),
             ("ui/crud", ["model": " "], 400, "Model or table name is required"), ("ui/crud", ["model": "../9"], 500, "name"), ("ui/crud", ["model": "Nope"], 500, "There is no table 'nopes'"),
-            ("ui/export", [:], 400, "Valid project .lyns file"), ("ui/export", ["file": "../x.lyns"], 400, "Valid project .lyns file"), ("ui/export", ["file": "lyn.json"], 404, "inside configured project sources"),
+            ("ui/export", [:], 400, "Valid project .lyns or .lswift file"), ("ui/export", ["file": "../x.lyns"], 400, "Valid project .lyns or .lswift file"), ("ui/export", ["file": "lyn.json"], 404, "inside configured project sources"),
             ("ui/export", ["file": "/etc/hosts"], 404, "inside configured"), ("ui/export", ["file": "ui/a\0.lyns"], 404, "inside configured"),
             ("ui/install", [:], 400, "Paste a .lyn-ui.json bundle"), ("ui/install", ["bundle": "/etc/hosts"], 500, "Invalid .lyn-ui.json"), ("ui/install", ["bundle": "[]"], 500, "schema"),
             ("ui/install", ["bundle": .string(#"{"schema": "lyn-ui/v1", "name": 7, "source": "x"}"#)], 500, "\"name\" must be text"), ("ui/install", ["bundle": .string(#"{"schema": "lyn-ui/v1", "name": "A"}"#)], 500, "missing component source"),

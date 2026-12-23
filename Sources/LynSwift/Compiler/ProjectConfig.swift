@@ -15,6 +15,8 @@ public struct LynProjectConfig: Sendable {
     /// As it is on the disk; nil when `"pages": false`
     public let pagesDir: String?
     public let componentsDir: String
+    /// What the generators' files end in, without the dot: "lyns" or "lswift" (the compiler reads both)
+    public let fileExtension: String
     public let cacheDir: String
     public let publicDir: String
     /// "spa" or "mpa"
@@ -67,6 +69,10 @@ public struct LynProjectConfig: Sendable {
         case nil: pages = actual(inside("pages"), first == "ui" ? nil : "ui/pages")
         }
         let components = reader.folder("components").map { actual($0) } ?? actual(inside("components"), first == "ui" ? nil : "ui/components")
+        var fileExtension = SourceFile.extensions[0]
+        if let given = reader.value("extension") {
+            if let e = given.stringValue, SourceFile.extensions.contains(e) { fileExtension = e } else { reader.wrong("extension", "\"extension\" must be \"lyns\" or \"lswift\", not \(given.toJSONString().prefix(60))") }
+        }
         let publicDir = reader.folder("public") ?? "public"
         let database = reader.folder("database", "a file") ?? "database/app.sqlite"
         let migrations = reader.folder("migrations") ?? "database/migrations"
@@ -80,7 +86,7 @@ public struct LynProjectConfig: Sendable {
         }
 
         // Keys that Lyn doesn't know are nobody's business, but `bootstap` would leave the app without its access rules
-        let known = ["name", "sources", "pages", "components", "public", "cache", "navigation", "bootstrap", "database", "migrations", "port"]
+        let known = ["name", "sources", "pages", "components", "extension", "public", "cache", "navigation", "bootstrap", "database", "migrations", "port"]
         for (key, _) in reader.object where !known.contains(key) {
             if let meant = known.first(where: { (1...2).contains(key.difference(from: $0).count) }) { notices.append("\"\(key)\" is ignored. Did you mean \"\(meant)\"?") }
         }
@@ -112,7 +118,7 @@ public struct LynProjectConfig: Sendable {
         }
 
         return LynProjectConfig(
-            rootDir: root, name: name, sources: sources, sourceFolders: folders, pagesDir: pages, componentsDir: components,
+            rootDir: root, name: name, sources: sources, sourceFolders: folders, pagesDir: pages, componentsDir: components, fileExtension: fileExtension,
             cacheDir: resolve(cache, in: root), publicDir: resolve(publicDir, in: root), navigation: navigation, bootstrap: bootstrap,
             database: resolve(database, in: root), migrationsDir: resolve(migrations, in: root), port: port,
             problem: reader.problem, missingBootstrap: missing, wrongKeys: reader.wrongKeys, notices: notices

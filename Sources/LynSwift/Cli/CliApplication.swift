@@ -63,13 +63,14 @@ public enum CliApplication {
 
     public static func printUsage() {
         print("""
-        Lyn-Swift CLI (lyns v\(version)) — Full-stack reactive Swift web apps (.lyns)
+        Lyn-Swift CLI (lyns v\(version)) — Full-stack reactive Swift web apps (.lyns, .lswift)
 
         Usage: lyns <command> [options]
 
         Project & Build:
-          new <dir> [--minimal|--api|--saas]    Scaffold a new Lyn-Swift project
-          check [dir] [--format=text|github|json] Check all .lyns files for errors
+          new <dir> [--minimal|--api|--saas] [--ext=lyns|lswift]
+                                                Scaffold a new Lyn-Swift project
+          check [dir] [--format=text|github|json] Check all source files for errors
           list [dir] [--json]                   List pages, endpoints, components, RPCs
           serve [dir] [--host --port --admin --service NAME --no-hot]  Build the project's app and run it; rebuild on changes
           serve [dir] --split [--replicas=1]    The same, with each @Service in a program of its own
@@ -91,7 +92,7 @@ public enum CliApplication {
                                                 The app's tasks: list them, run those that are due, or run them every minute
 
         Generators, UI Kit, Mesh & Tooling:
-          make <Name> [dir] [--island]          Create a .lyns component
+          make <Name> [dir] [--island]          Create a component
           make:model <Name> [dir] [-m]          Create a model in app/models (+ migration)
           make:crud <Model> [dir] [--fields=… --virtual --public --force]
                                                 A page to find, add, change and delete a table's rows
@@ -137,10 +138,10 @@ public enum CliApplication {
 
     private static func cmdNew(_ args: [String]) throws -> Int32 {
         guard let dir = positionals(args).first else {
-            Terminal.error("Usage: lyns new <dir> [--minimal|--api|--saas]\n"); return 1
+            Terminal.error("Usage: lyns new <dir> [--minimal|--api|--saas] [--ext=lyns|lswift]\n"); return 1
         }
         let preset = args.contains("--minimal") ? "minimal" : (args.contains("--api") ? "api" : (args.contains("--saas") ? "saas" : "default"))
-        try scaffoldProject(at: dir, preset: preset)
+        try Scaffold.write(at: dir, preset: preset, ext: flagValue("--ext", in: args) ?? SourceFile.extensions[0])
         print("Created Lyn-Swift (\(preset)) project in \(dir)")
         return 0
     }
@@ -157,7 +158,7 @@ public enum CliApplication {
             for e in errors { print("::error file=\(e.file),line=\(e.line),col=\(e.column)::\(e.message)") }
         } else {
             if errors.isEmpty {
-                print("OK: \(project.discoverSourceFiles().count) .lyns file(s) checked with 0 errors.")
+                print("OK: \(project.discoverSourceFiles().count) source file(s) checked with 0 errors.")
             } else {
                 for e in errors { print(e.errorDescription ?? e.message) }
             }
@@ -240,7 +241,7 @@ public enum CliApplication {
         let project = try opened(targetDir(from: args))
         if !project.config.wrongKeys.isEmpty { throw AppBuilder.Failure(errors: project.config.wrongKeys, output: "") }
         try project.freeze()
-        print("Cached \(project.compiledFiles.count) compiled .lyns file(s) in \(project.cacheDir)")
+        print("Cached \(project.compiledFiles.count) compiled source file(s) in \(project.cacheDir)")
         return 0
     }
 
@@ -255,13 +256,14 @@ public enum CliApplication {
         guard let name = positionals(args).first else { Terminal.error("Usage: lyns make <ComponentName> [--island]\n"); return 1 }
         let dir = positionals(args).dropFirst().first ?? FileManager.default.currentDirectoryPath
         let island = args.contains("--island")
-        let clean = name.hasSuffix(".lyns") ? String(name.dropLast(5)) : name
+        let clean = SourceFile.withoutExtension(name)
         let folders = clean.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         let compName = folders.last ?? ""
         guard compName.wholeMatch(of: /[A-Z][A-Za-z0-9_]*/) != nil, folders.dropLast().allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil }) else {
             throw LynFrameworkError("'\(name)' isn't a component's name: Card, or cards/Card")
         }
-        let dest = (try generatedFolder(opened(dir), \.componentsDir) as NSString).appendingPathComponent("\(clean).lyns")
+        let project = try opened(dir)
+        let dest = SourceFile.target(try generatedFolder(project, \.componentsDir), clean, project.config.fileExtension)
         let src = island
             ? "import LynSwift\n\nfunc \(compName)() -> LynNode {\n    var count = state(0)\n    return (<div class=\"card\"><h3>\(compName)</h3><button onClick={() => count = count + 1}>Count: {count}</button></div>)\n}\n"
             : "import LynSwift\n\nfunc \(compName)(title: String = \"\(compName)\") -> LynNode {\n    return (<section class=\"card\"><h3>{title}</h3></section>)\n}\n"

@@ -73,13 +73,13 @@ public final class AppBuilder {
         for f in compiled {
             let marker = "\nfunc \(FileCompiler.registerName(f.filePath))("
             let body = f.swiftCode.range(of: marker).map { String(f.swiftCode[..<$0.lowerBound]) } ?? f.swiftCode
-            files[name(f.filePath, ".lyns")] = body + FileCompiler.registration(f.filePath, f.functions, exposed: exposed) { fn in
+            files[name(f.filePath)] = body + FileCompiler.registration(f.filePath, f.functions, exposed: exposed) { fn in
                 hot && !fn.minifiedJs.isEmpty ? fn.minifiedJs + SourceMapGenerator.inlineComment(sourceFile: "\(project.relativePath(f.filePath))#\(fn.name)", sourceMapJson: f.sourceMapJson) : nil
             }
         }
         for path in project.swiftFiles() {
             guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { throw LynFrameworkError("Can't read \(path)") }
-            files[name(path, ".swift")] = "#sourceLocation(file: \(swiftLiteral(path)), line: 1)\n" + text
+            files[name(path)] = "#sourceLocation(file: \(swiftLiteral(path)), line: 1)\n" + text
         }
         files["App.swift"] = mainFile(compiled)
         if release { files["Resources.swift"] = resources() }
@@ -113,9 +113,9 @@ public final class AppBuilder {
         try text.write(toFile: path, atomically: true, encoding: .utf8)
     }
 
-    private func name(_ path: String, _ ext: String) -> String {
-        let rel = project.relativePath(path).dropLast(ext.count)
-        return rel.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "_" }.joined() + "_" + LynCrypto.sha256Hex(path).prefix(6) + (ext == ".lyns" ? "_lyns" : "") + ".swift"
+    private func name(_ path: String) -> String {
+        let isLyn = SourceFile.isSource(path), rel = (project.relativePath(path) as NSString).deletingPathExtension
+        return rel.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "_" }.joined() + "_" + LynCrypto.sha256Hex(path).prefix(6) + (isLyn ? "_lyns" : "") + ".swift"
     }
 
     private func mainFile(_ files: [CompiledFile]) -> String {

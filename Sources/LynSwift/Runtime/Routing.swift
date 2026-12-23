@@ -187,8 +187,7 @@ public final class RouteTable: @unchecked Sendable {
 
     /// Converts file path under `pagesDir` (e.g. `Products/Show.lyns` or `products/[slug].lyns`) to URL pattern.
     public static func filePathToRoutePattern(_ relativePath: String, requiredParams: [String] = []) -> String {
-        var noExt = relativePath
-        if noExt.hasSuffix(".lyns") { noExt = String(noExt.dropLast(5)) }
+        let noExt = SourceFile.withoutExtension(relativePath)
         var segs = noExt.split(separator: "/").map(String.init)
         if let last = segs.last, last.lowercased() == "index" {
             segs.removeLast()

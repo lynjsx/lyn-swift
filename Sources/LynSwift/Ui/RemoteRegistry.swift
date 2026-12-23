@@ -170,7 +170,7 @@ enum RemoteRegistry {
     /// whatever the branch is at by now.
     static func install(_ given: String, repo: String, branch: String, commit: String?, in project: LynProject, force: Bool) throws -> (path: String, commit: String, sha256: String) {
         let file = String(given.drop { $0 == "/" })
-        guard isComponent(file) else { throw LynFrameworkError("Only .lyns or .lyn-ui.json component files can be installed: '\(file.prefix(200))'") }
+        guard isComponent(file) else { throw LynFrameworkError("Only .lyns, .lswift or .lyn-ui.json component files can be installed: '\(file.prefix(200))'") }
         let found = try preview(file, repo: repo, branch: commit ?? branch)
         let lock = (project.rootDir as NSString).appendingPathComponent(lockFile)
         for (_, e) in try read(lock) where e["repo"]?.stringValue == found.repo && e["file"]?.stringValue == file && e["commit"]?.stringValue == found.commit && e["sourceSha256"]?.stringValue != found.sha256 {
@@ -225,15 +225,14 @@ enum RemoteRegistry {
     }
 
     private static func isSafe(_ file: String) -> Bool { !file.isEmpty && !file.hasPrefix("/") && !file.contains("..") && !file.contains("\\") && !file.unicodeScalars.contains { $0.value < 0x20 } }
-    private static func isComponent(_ file: String) -> Bool { isSafe(file) && (file.hasSuffix(".lyns") || file.hasSuffix(".lyn-ui.json")) }
+    private static func isComponent(_ file: String) -> Bool { isSafe(file) && (SourceFile.isSource(file) || file.hasSuffix(".lyn-ui.json")) }
     private static func isReadable(_ file: String) -> Bool { isComponent(file) || isSafe(file) && file.hasSuffix(".md") }
     private static func isImage(_ file: String) -> Bool { isSafe(file) && ["svg", "png", "jpg", "jpeg", "webp"].contains((file as NSString).pathExtension.lowercased()) }
     private static func isWebsite(_ url: String) -> Bool { url.lowercased().contains(/^https?:\/\/[^\s\/]/) && URL(string: url)?.host != nil }
     private static func owner(_ repo: String) -> String { String(repo.prefix { $0 != "/" }) }
     static func baseName(_ file: String) -> String {
         let name = (file as NSString).lastPathComponent
-        for end in [".lyn-ui.json", ".lyns"] where name.hasSuffix(end) { return String(name.dropLast(end.count)) }
-        return name
+        return name.hasSuffix(".lyn-ui.json") ? String(name.dropLast(12)) : SourceFile.withoutExtension(name)
     }
 
     /// (a `?` or `#` in a file's name would end the path, and another file would be read than the one shown)

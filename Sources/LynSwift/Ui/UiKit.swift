@@ -199,7 +199,7 @@ public enum UiKit {
     /// Writes a component that compiles in the project, with the project's others.
     static func write(_ source: String, name: String, in project: LynProject, requires: [String] = [], force: Bool) throws -> String {
         guard source.utf8.count <= maxSource else { throw LynFrameworkError("\(name) is larger than \(maxSource) bytes, the most a component to install may have") }
-        let file = (project.path(project.config.componentsDir) as NSString).appendingPathComponent("\(name).lyns")
+        let file = SourceFile.target(project.path(project.config.componentsDir), name, project.config.fileExtension)
         // (one at a time: two that declare the same name would both compile, and the project then wouldn't)
         return try project.whileChanging {
             if !force, FileManager.default.fileExists(atPath: file) { throw LynFrameworkError("Component already exists: \(file) (pass --force to overwrite)") }
@@ -240,7 +240,7 @@ public enum UiKit {
 
     static func generate(model: String, fields: [(name: String, type: String)], in project: LynProject, isPublic: Bool, virtual: Bool, force: Bool) throws -> CrudPage {
         guard let pages = project.config.pagesDir else { throw LynFrameworkError("lyn.json says that this project has no pages (\"pages\": false)") }
-        let page = try CrudPage(model: model, fields: fields, pagesDir: project.path(pages), isPublic: isPublic, virtual: virtual)
+        let page = try CrudPage(model: model, fields: fields, pagesDir: project.path(pages), fileExtension: project.config.fileExtension, isPublic: isPublic, virtual: virtual)
         return try project.whileChanging {
             if !force, FileManager.default.fileExists(atPath: page.file) { throw LynFrameworkError("CRUD page already exists: \(page.file) (pass --force to overwrite)") }
             try project.checkFits(page.file, page.source, url: page.path)

@@ -114,7 +114,7 @@ final class ProjectFormatTests: ServerTestCase {
             try CliApplication.scaffoldProject(at: app, preset: preset)
             for file in ["lyn.json", ".env", ".gitignore", "app/bootstrap.swift", "public/app.css"] + more { XCTAssertTrue(there("\(app)/\(file)"), "\(preset): \(file)") }
             let json = try LynValue.parseJSON(read(app + "/lyn.json"))
-            XCTAssertEqual(json.objectValue?.map(\.0), ["name", "sources", "pages", "components", "public", "cache", "navigation", "bootstrap", "database", "migrations", "port"])
+            XCTAssertEqual(json.objectValue?.map(\.0), ["name", "sources", "pages", "components", "extension", "public", "cache", "navigation", "bootstrap", "database", "migrations", "port"])
             XCTAssertEqual(json["name"], .string("My \(preset.prefix(1).uppercased() + preset.dropFirst()) App"))
             XCTAssertEqual(LynProject(rootDir: app).check().map(\.message), [], preset)
             XCTAssertEqual(LynProject(rootDir: app).config.notices, [])

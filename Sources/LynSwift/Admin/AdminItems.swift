@@ -136,7 +136,7 @@ extension AdminPanel {
             ("studioUrl", config.studioUrl.map { .string($0) } ?? .null), ("mode", hasExplicitAccess ? "guarded" : "dev-loopback"),
             ("loggedIn", .bool(user != nil)), ("loginAvailable", .bool(config.builtInLogin && (config.authenticate != nil || Self.hasPassword || Auth.hasTable))),
             ("user", user.map(Self.shown) ?? .null),
-            ("framework", PortInfo.framework), ("features", .array(PortInfo.adminFeatures.filter { mayManageAccess || !$0.hasPrefix("rbac") }.map { .string($0) })), ("text", PortInfo.json(PortInfo.adminText)),
+            ("framework", PortInfo.framework(project?.config.fileExtension)), ("features", .array(PortInfo.adminFeatures.filter { mayManageAccess || !$0.hasPrefix("rbac") }.map { .string($0) })), ("text", PortInfo.json(PortInfo.adminText)),
             ("rbacSummary", ["permissions": number(Permissions.allPermissionObjects().count), "roles": number(Permissions.allRoles().count), "groups": number(Permissions.allGroups().count)]),
             ("counts", ["total": number(items.count), "groups": number(tabs.count), "endpoints": count("endpoint"), "rpcs": count("rpc"), "adminRpcs": count("admin_rpc"),
                         "byType": types(Dictionary(grouping: items, by: \.spec.type.rawValue).mapValues(\.count))]),
