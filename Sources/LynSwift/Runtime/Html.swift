@@ -91,7 +91,8 @@ public indirect enum LynNode: Sendable {
             if let rawInner = rawInnerHtml {
                 inner = rawInner
             } else if let tv = textareaValue {
-                inner = Html.escape(tv)
+                // (browsers leave out the first line break after <textarea>)
+                inner = (tv.unicodeScalars.first.map { $0 == "\n" || $0 == "\r" } ?? false ? "\n" : "") + Html.escape(tv)
             } else if lowerTag == "style" {
                 inner = children.map { $0.renderRawText() }.joined()
                     .replacingOccurrences(of: "</style", with: "<\\/style", options: .caseInsensitive)

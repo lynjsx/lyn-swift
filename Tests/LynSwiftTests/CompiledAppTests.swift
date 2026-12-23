@@ -111,6 +111,19 @@ final class CompiledAppTests: XCTestCase {
         return out
     }
 
+    func testTextAreasWithAValueKeepIt() throws {
+        let source = try request("/filled").body
+        XCTAssertTrue(source.contains("<textarea class=\"lines\">\n\nsecond\nthird</textarea>"), "a browser leaves out the first line break")
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["node", Self.repo + "/test/textareas.mjs", try app().origin + "/filled"]
+        p.standardOutput = out; p.standardError = out
+        try p.run()
+        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        XCTAssertEqual(said, "fine\n")
+    }
+
     // MARK: The server runs the app's own code
 
     func testTheServerRunsTheAppsOwnSwift() throws {

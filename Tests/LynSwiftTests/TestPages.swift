@@ -10,7 +10,7 @@ enum TestPages {
             "ui/guards.lyns": guards, "ui/pages/staff/layout.lyns": "import LynSwift\n\n@Auth\nfunc StaffLayout(children: LynNode) -> LynNode { return (<div class=\"staff\">{children}</div>) }\n",
             "ui/pages/staff/index.lyns": "import LynSwift\n\nfunc Staff() -> LynNode { return (<p>staff only</p>) }\n",
             "ui/rows.lyns": rows, "database/migrations/001_notes.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\n-- down\nDROP TABLE notes;\n", "ui/pages/home.lyns": home,
-            "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity
+            "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity, "ui/pages/filled.lyns": filled
         ]
         for (name, c) in conditions {
             out["ui/pages/\(name).lyns"] = "import LynSwift\n\n@Route(\"/\(name)\")\nfunc P\(name)() -> LynNode {\n    var n = state(0)\n\(c.body)\n}\n"
@@ -236,6 +236,39 @@ enum TestPages {
                 <p id="fetched">{data.intValue ?? 0}</p>
                 <p>{one?.label ?? "none"}</p>
             </main>
+        )
+    }
+    """
+
+    /// Text areas with a value, in conditions and lists: test/textareas.mjs reads them.
+    static let filled = """
+    import LynSwift
+
+    struct Line: Codable { let id: Int; let text: String }
+
+    @Route("/filled")
+    func Filled() -> LynNode {
+        var t = state("saved text")
+        var lines: String? = state("\\nsecond\\nthird")
+        var none: String? = state(nil)
+        var own: String? = state("its own")
+        var n = state(0)
+        var shown = state(true)
+        let rows = state([Line(id: 1, text: "one"), Line(id: 2, text: "two")])
+        return (
+            <form>
+                <p>{shown ? <b>{n}<textarea class="value" value={t} onInput={e => t = e.target.value}></textarea></b> : <i>closed</i>}</p>
+                <p>{shown ? <b>{n}<textarea class="lines" value={lines}></textarea><textarea class="empty" value={none}></textarea></b> : nil}</p>
+                <p>{shown ? <b>{n}<textarea class="child">{t}</textarea><textarea class="both" value={t}>child {n}</textarea></b> : nil}</p>
+                <p>{own != nil ? <textarea class="own" value={own}></textarea> : <textarea class="own">child {n}</textarea>}</p>
+                <div>{rows.map { r in <p key={r.id}>{r.text}<textarea class={"row\\(r.id)"} value={r.text}></textarea></p> }}</div>
+                <textarea class="outside" value={t}></textarea>
+                <b id="n">{n}</b>
+                <button type="button" id="again" onClick={() => n += 1}>again</button>
+                <button type="button" id="change" onClick={() => { t = "new"; lines = nil; none = "x"; own = "also" }}>change</button>
+                <button type="button" id="none" onClick={() => own = nil}>none</button>
+                <button type="button" id="toggle" onClick={() => shown = !shown}>toggle</button>
+            </form>
         )
     }
     """
