@@ -64,20 +64,23 @@ enum RunNow {
         let folder = String(cString: made), file = folder + "/run.json"
         defer { unlink(file); rmdir(folder) }
         do {
-            try FilePermissions.writePrivateFile(LynValue.object(["id": .string(id)]).toJSONData(), to: file)
+            try FilePermissions.writePrivateFile(LynValue.object(["id": .string(id), "server": .int(Int64(getpid()))]).toJSONData(), to: file)
             let child = try Child(app.program, ["schedule:run", flag + file, "--dir", app.root] + (app.service.map { ["--service", $0] } ?? []), folder: app.root)
+            var began: Int64?
             while true {
                 let ended = child.wait(seconds: 0.03)
                 let found = read(file)
+                began = found?.last?.startedAt ?? began
                 if let found, found.status != "running" { // (the process may go on, for threads that the task started)
                     if let last = found.last { task.known.withLock { $0.last = last } }
                     if ended == nil { child.leave() }
                     return found.result
                 }
                 guard let ended else { continue }
-                guard let found else { return .failed("The app ended before it ran the task (\(ended)): the server's log may say why") }
+                // (without the file: the task cleared the folder for temporary files)
+                if found == nil && access(file, F_OK) == 0 { return .failed("The app ended before it ran the task (\(ended)): the server's log may say why") }
                 let why = "The task ended its process (\(ended))"
-                task.known.withLock { $0.last = ActivityStore.LastRun(startedAt: found.last?.startedAt ?? 0, durationMs: nil, error: why) }
+                task.known.withLock { $0.last = ActivityStore.LastRun(startedAt: began ?? ActivityStore.now() / 1_000_000, durationMs: nil, error: why) }
                 return .failed(why)
             }
         } catch { return .failed(Mask.message(error)) }
@@ -94,16 +97,17 @@ enum RunNow {
 
     /// `schedule:run --studio=<file>`: runs the one task that the file names.
     static func child(_ file: String, cacheDir: String) -> Int32 {
-        let parent = getppid()
         signal(SIGPIPE, SIG_IGN) // (what it prints goes to a server that may end before it)
-        // When that server is gone, nobody else removes the file
-        defer { if getppid() != parent { unlink(file); rmdir((file as NSString).deletingLastPathComponent) } }
+        let request = FileManager.default.contents(atPath: file).flatMap { try? LynValue.parseJSON($0) }
+        // When that server is gone, also before this began, nobody else removes the file
+        let server = request?["server"]?.int64Value
+        defer { if let server, getppid() != server { unlink(file); rmdir((file as NSString).deletingLastPathComponent) } }
         func answer(_ r: Result, _ startedAt: Int64? = nil) {
             guard access(file, F_OK) == 0 else { return }
             let said: LynValue = ["status": .string(r.status), "startedAt": startedAt.map { .int($0) } ?? .null, "durationMs": r.durationMs.map { .double($0) } ?? .null, "error": r.error.map { .string($0) } ?? .null]
             try? FilePermissions.writePrivateFile(said.toJSONData(), to: file)
         }
-        guard let id = FileManager.default.contents(atPath: file).flatMap({ try? LynValue.parseJSON($0) })?["id"]?.stringValue else {
+        guard let id = request?["id"]?.stringValue else {
             Terminal.error("\(flag)<file> is for Lyn Studio\n")
             return 1
         }

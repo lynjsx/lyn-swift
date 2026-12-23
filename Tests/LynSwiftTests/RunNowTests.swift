@@ -3,7 +3,7 @@ import XCTest
 
 /// Run now in an app that `lyns` made: the task runs in a process of its own. lyn-php's docs/studio-api.md, "Activity".
 final class RunNowTests: ServerTestCase {
-    private static let names = ["fine", "throws", "ends", "ends well", "crashes", "slow", "leaves", "who", "alone"]
+    private static let names = ["fine", "throws", "ends", "ends well", "crashes", "slow", "leaves", "who", "alone", "clears"]
     private static let bootstrap = """
     import Foundation
     import LynSwift
@@ -38,6 +38,10 @@ final class RunNowTests: ServerTestCase {
         }.withoutOverlapping()
         Schedule.call("who") { note(Auth.user() == nil ? "nobody" : "somebody") }
         Schedule.call("alone") { note("alone") }.withoutOverlapping()
+        Schedule.call("clears") {
+            let file = CommandLine.arguments.first { $0.hasPrefix("--studio=") }!.dropFirst(9)
+            try FileManager.default.removeItem(atPath: (String(file) as NSString).deletingLastPathComponent)
+        }
         app.routes.addEndpoint(EndpointRoute(pattern: "/signin", name: "signin", params: []) { request, _ in
             Auth.login(["id": "7", "name": "Ann"], request: request)
             return Response.text("in")
@@ -86,6 +90,8 @@ final class RunNowTests: ServerTestCase {
         XCTAssertEqual(try run(t, "ends")["error"], "The task ended its process (exit code 5)")
         XCTAssertEqual(try run(t, "ends well")["error"], "The task ended its process (exit code 0)", "exit(0) isn't the end of a task")
         XCTAssertTrue(try run(t, "crashes")["error"]?.stringValue?.hasPrefix("The task ended its process (signal ") ?? false)
+        XCTAssertEqual(try run(t, "clears")["error"], "The task ended its process (exit code 0)", "its result was in one of the temporary files that it cleared")
+        XCTAssertEqual(try task(t, "clears")["running"], false)
         for name in ["ends", "ends well", "crashes"] { XCTAssertEqual(try task(t, name)["lastRun"]?["status"], "failed", name); XCTAssertEqual(try task(t, name)["running"], false, name) }
         XCTAssertTrue(app.process.isRunning)
 
@@ -170,5 +176,9 @@ final class RunNowTests: ServerTestCase {
         try #"{"id": "0:none"}"#.write(toFile: file, atomically: true, encoding: .utf8)
         XCTAssertEqual(RunNow.child(file, cacheDir: file), 1)
         XCTAssertEqual(try LynValue.parseJSON(Data(contentsOf: URL(fileURLWithPath: file)))["status"], "failed")
+        // The server that asked has gone before this began: who reads the request removes it
+        try #"{"id": "0:none", "server": 1}"#.write(toFile: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(RunNow.child(file, cacheDir: file), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file))
     }
 }

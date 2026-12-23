@@ -10,11 +10,13 @@ struct SqlPlaceholders {
     static let unknown = "?"
     /// Longer statements aren't read (a request must not wait for its profile), nor are those with more brackets in one another.
     private static let longest = 200_000, deepest = 500
+    /// A longer text isn't looked at for the name of a secret.
+    private static let longestName = 200
     /// An expression with more columns than this has `unknown` for the rest.
     private static let most = 50
 
     /// The columns of each value, in the order they are bound. What a statement says nothing of has none; all are unknown
-    /// when it can't be read.
+    /// when it can't be read, or is wrong.
     /// - tableColumns: the columns of a table, for an INSERT that doesn't name them
     static func columns(_ sql: String, count: Int, tableColumns: (String) -> [String] = { _ in [] }) -> [[String]] {
         let none = Array(repeating: [unknown], count: count)
@@ -32,7 +34,7 @@ struct SqlPlaceholders {
     private enum Kind { case text, quoted, word, place, rest }
     private struct Token {
         let kind: Kind
-        /// Of a name in quotes: without them
+        /// Of a name in quotes: without them. Of a text: with them, when it is short
         let text: String
         /// Of a word or a sign: in capitals
         let says: String
@@ -64,7 +66,7 @@ struct SqlPlaceholders {
                 if end >= n { return nil }
                 end += 1
                 let q = String(decoding: [close], as: UTF8.self)
-                out.append(c == 0x27 ? Token(kind: .text, text: "", says: "") : Token(kind: .quoted, text: text((i + 1)..<(end - 1)).replacingOccurrences(of: q + q, with: q), says: ""))
+                out.append(c == 0x27 ? Token(kind: .text, text: end - i <= longestName ? text(i..<end) : "", says: "") : Token(kind: .quoted, text: text((i + 1)..<(end - 1)).replacingOccurrences(of: q + q, with: q), says: ""))
             } else if starts(c) {
                 while end < n && isIn(b[end]) { end += 1 }
                 let word = text(i..<end)
@@ -161,6 +163,10 @@ struct SqlPlaceholders {
     private var open: [Open] = []
     private var brackets = 0, rowsInRows = 0
     private var isTooDeep = false
+    /// Whether something is where it can't be: a bracket or CASE that ends without a beginning or the other way round, or a query's word in a CASE
+    private var isBroken = false
+    /// The columns that another name stands for: `SELECT token AS t`
+    private var aliases: [String: Names] = [:]
     /// The columns that are told after the rows: `WITH source (id, token) AS (VALUES (?, ?))` has them before
     private var later: [[String?]] = []
 
@@ -178,8 +184,7 @@ struct SqlPlaceholders {
         push(isCase: false, isStatement: true)
         var i = 0
         while i < tokens.count && !isTooDeep { i = token(i) + 1 }
-        if isTooDeep { return nil }
-        while open.count > 1 { pop() }
+        if isTooDeep || isBroken || open.count > 1 { return nil }
         endOfExpression()
         return result()
     }
@@ -190,13 +195,20 @@ struct SqlPlaceholders {
         switch t.kind {
         case .place: place(t.text)
         case .quoted, .word: return word(i)
-        case .text: break
+        case .text:
+            // The key of a secret in JSON: data->>'token' = ?, json_set(data, '$.token', ?)
+            if !t.text.isEmpty && Redactor.isSensitive(t.text) { top.names.add(t.text, 0) }
         case .rest:
             switch t.says {
             case "(": push()
-            case ")": pop()
+            case ")":
+                isBroken = isBroken || open.count == 1
+                pop()
             case "," where top.isQuery: endOfExpression(); top.item += 1
-            case ";": clause(""); top.into = nil
+            case ";":
+                isBroken = isBroken || open.count > 1
+                clause("")
+                top.into = nil
             case "*" where (isToken(i - 1, ".") || isToken(i - 1, ",") || isToken(i - 1, "SELECT") || isToken(i - 1, "DISTINCT") || isToken(i - 1, "ALL")):
                 top.names.add(Self.unknown, 0) // (SELECT * FROM t) = ?
                 if top.list != nil { top.list = .names([]) } // SELECT u.*, ?: how many columns come before it isn't known
@@ -233,8 +245,13 @@ struct SqlPlaceholders {
             if says == "BETWEEN" { top.between = true }
             // (a name before a bracket is a function's, one before a dot a table's)
             if does == nil && !isToken(i + 1, "(") && !isToken(i + 1, ".") {
+                if top.isQuery && top.tables == nil && !top.names.isEmpty && isToken(i - 1, "AS") {
+                    for (name, _) in top.names.list { aliases[t.text.uppercased(), default: Names()].add(name, 0) }
+                }
                 top.names.add(t.text, 0)
                 top.fresh = false
+            } else if does == nil && isToken(i + 1, "(") && Redactor.isSensitive(t.text) {
+                top.names.add(t.text, 0) // set_password(?, ?)
             }
         } else if says == "AND" && top.between {
             top.between = false // BETWEEN ? AND ?
@@ -251,6 +268,7 @@ struct SqlPlaceholders {
     /// What begins with one of a query's words.
     private mutating func clause(_ word: String) {
         endOfExpression()
+        isBroken = isBroken || top.isCase
         top.isQuery = top.isQuery || ["SELECT", "WITH", "UPDATE", "DELETE", "VALUES"].contains(word)
         top.gives = word == "SELECT" || word == "VALUES" || !top.isQuery
         top.list = word == "SELECT" ? top.into.map { .names($0) } : nil
@@ -305,6 +323,7 @@ struct SqlPlaceholders {
         if top.gives { for (name, _) in top.names.list { top.given.add(name, 0) } }
         if !top.places.isEmpty || top.at != nil {
             var names = top.names
+            if top.tables != nil && top.at != nil { names.add(Self.unknown, 0) } // FROM json_each(?) AS new
             // A value of a query that is one of the tables of another: where that puts it isn't followed
             let isValue = top.source != nil && top.isQuery && (top.list != nil || top.gives)
             if isValue { names.putFirst(Self.unknown) }
@@ -345,9 +364,13 @@ struct SqlPlaceholders {
                 }
             }
             around.append(outside)
-            var all: [String] = []
-            for name in (outside.list + e.names.list).map({ told($0.name) }) where !all.contains(name) { all.append(name) }
-            columns.append(all)
+            var all = Names(), next = 0
+            for (name, _) in outside.list + e.names.list { all.add(told(name), 0) }
+            while next < all.list.count && !aliases.isEmpty {
+                for (name, _) in aliases[all.list[next].name.uppercased()]?.list ?? [] { all.add(name, 0) }
+                next += 1
+            }
+            columns.append(all.list.map(\.name))
         }
         // (a number that stands nowhere: ?3 alone has two values before it)
         let used = Set(values)
@@ -402,6 +425,7 @@ struct SqlPlaceholders {
             i += 1
             while i < tokens.count && !isTooDeep && !(isToken(i, ")") && open.count == depth + 1) { i = token(i) + 1 }
             if isTooDeep { return i }
+            isBroken = isBroken || i >= tokens.count
             while open.count > depth { pop() }
             guard isToken(i + 1, ",") else { return i }
             i += 2

@@ -559,6 +559,8 @@ final class StudioActivityTests: ServerTestCase {
             ("redis://:other@h", "redis://\(m)@h"), ("mysql://u:p@h:1,mysql://u2:p2@h2", "mysql://\(m)@h2"),
             ("pgsql:host=h;password=hunter2;user=a", "pgsql:host=h;password=\(m);user=a"), ("PWD = 'a b' x", "PWD = \(m) x"), (#"passwd="a;b" y"#, "passwd=\(m) y"), ("(password=abc)", "(password=\(m))"),
             ("the key is S3cr%2Fet%401", "the key is \(m)"), ("abc stays", "abc stays"), ("mail to ann@example.com", "mail to ann@example.com"), (#"{"id":7,"to":"ann@example.com"}"#, #"{"id":7,"to":"ann@example.com"}"#),
+            (#"{"url":"app:s3cret@host"}"#, #"{"url":"\#(m)@host"}"#), (#"{"id":7,"url":"app:S3cr/et@1@host"}"#, #"{"id":7,"url":"\#(m)@host"}"#), (#"{"id":7,"url":":S3cr@host"}"#, #"{"id":7,"url":"\#(m)@host"}"#),
+            (#"{\"id\":7,\"url\":\":S3cr@host\"}"#, #"{\"id\":7,\"url\":\"\#(m)@host\"}"#), (#"corp\:S3cr@host"#, "\(m)@host"), ("to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b", "to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b"),
             ("in \(NSHomeDirectory())/x", "in \(NSHomeDirectory())/x"), ("", ""), ("@", "@"), (":@", ":@"), ("::@", "\(m)@"), ("no\u{0}thing", "no\u{0}thing")
         ] { XCTAssertEqual(Mask.message(given), shown, given) }
         let long = String(repeating: "é", count: 1001)

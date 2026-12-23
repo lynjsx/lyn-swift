@@ -18,7 +18,7 @@ struct Redactor {
     static func isSensitive(_ name: String) -> Bool {
         let plain = String(String.UnicodeScalarView(name.unicodeScalars.filter { $0.isASCII && $0.properties.isAlphabetic || ("0"..."9").contains($0) })).lowercased()
         if words.contains(where: plain.contains) { return true }
-        return name.range(of: "(?<![A-Za-z])[sS][sS][nN](?![a-z])", options: .regularExpression) != nil // (not className)
+        return plain.contains("ssn") && name.range(of: "(?<![A-Za-z])[sS][sS][nN](?![a-z])", options: .regularExpression) != nil // (not className)
     }
 
     // MARK: Learning
