@@ -152,6 +152,18 @@ public final class DbConnection: @unchecked Sendable {
         }
     }
 
+    /// Runs SQL that somebody typed, and says how many rows it changed. It is stopped when it takes longer, and a transaction
+    /// that it leaves open is rolled back: what the app writes next would be part of it, and never be stored.
+    func executeTyped(_ sql: String, seconds: Double) throws -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let wasOpen = isInOwnTransaction // (somebody else's, who ends it)
+        func leftOpen() -> Bool { !wasOpen && rollBackWhatIsOpen() }
+        let affected: Int
+        do { affected = try within(seconds: seconds) { try execute(sql) } } catch { _ = leftOpen(); throw error }
+        if leftOpen() { throw RpcError("Nothing was kept: this began a transaction and didn't end it, so it was rolled back", status: 422) }
+        return affected
+    }
+
     private func executeRaw(_ sql: String) throws {
         lock.lock(); defer { lock.unlock() }
         guard let h = handle else { throw LynFrameworkError("Database connection closed") }

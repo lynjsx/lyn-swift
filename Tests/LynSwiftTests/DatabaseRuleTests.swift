@@ -115,6 +115,26 @@ final class DatabaseRuleTests: ServerTestCase {
         XCTAssertEqual(try f.studio("db/query", ["sql": "SELECT 1 AS a"])["count"], 1)
     }
 
+    /// What the app writes after it is there for everybody, and not part of a transaction that nobody ends.
+    func testAWriteThatIsStoppedFailsOrBeginsATransactionLeavesNoneOpen() throws {
+        let f = try FullApp(self)
+        Studio.sqlSeconds.current = 0.2
+        defer { Studio.sqlSeconds.current = 5 }
+        try Db.connect("sqlite:" + f.dir + "/typed.sqlite")
+        _ = try Db.execute("CREATE TABLE typed (a INTEGER PRIMARY KEY)"); _ = try Db.execute("INSERT INTO typed VALUES (1)")
+        let other = try DbConnection(name: "other", path: Db.connection().path)
+        let endless = "INSERT INTO typed WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n WHERE x < 0"
+        for (number, (sql, why)) in [("BEGIN", "it was rolled back"), ("BEGIN IMMEDIATE", "it was rolled back"), ("SAVEPOINT s", "it was rolled back"), (endless, "Stopped"), ("INSERT INTO typed VALUES (1)", "UNIQUE")].enumerated() {
+            let said = try f.refused("db/query", LynValue.object(["sql": .string(sql), "allowWrite": true]).toJSONString())
+            XCTAssertTrue(said.contains(why), "\(sql): \(said)")
+            _ = try Db.execute("INSERT INTO typed VALUES (?)", [.int(Int64(100 + number))])
+            XCTAssertEqual(try other.query("SELECT count(*) AS n FROM typed WHERE a = \(100 + number)").first?["n"], 1, sql)
+        }
+        // A transaction that the app has open is the app's to end
+        try Db.transaction { XCTAssertEqual(try Db.connection().executeTyped("INSERT INTO typed VALUES (2)", seconds: 1), 1) }
+        XCTAssertEqual(try other.query("SELECT count(*) AS n FROM typed WHERE a = 2").first?["n"], 1)
+    }
+
     // MARK: Migrations
 
     func testAMigrationThatFailsIsNamed() throws {

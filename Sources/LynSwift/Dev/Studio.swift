@@ -386,7 +386,7 @@ public final class Studio: @unchecked Sendable {
             let read = try db.within(seconds: Self.sqlSeconds.current) { try db.readOnly(sql, keep: 200) }
             return ["type": "select", "rows": .array(read.rows.map(\.pageSafe)), "count": .int(Int64(read.count)), "durationMs": ms()]
         }
-        return ["type": "statement", "affected": .int(Int64(try db.within(seconds: Self.sqlSeconds.current) { try db.execute(sql) })), "durationMs": ms()]
+        return ["type": "statement", "affected": .int(Int64(try db.executeTyped(sql, seconds: Self.sqlSeconds.current))), "durationMs": ms()]
     }
 
     private func migrationsDir() throws -> String { try theProject().config.migrationsDir }
