@@ -56,6 +56,27 @@ final class MailTests: ServerTestCase {
         XCTAssertThrowsError(try Mailer.send(full())) { XCTAssertTrue($0.localizedDescription.contains("no such domain")) }
     }
 
+    /// Who is named in a header gets the mail, and a Bcc stays hidden, whichever way it is sent.
+    func testPeopleGivenAsAHeader() throws {
+        let m = try MailMessage().from("shop@example.com").to("ann@example.com").subject("Hi").text("t").header("BCC", "hidden@example.com, \"Bo \\\"B\\\", jr\" <bo@example.com>").header("cc", "Cy <cy@example.com>").header("Reply-To", "help@example.com").header("X-Kind", "a")
+        let mime = try m.buildMime()
+        XCTAssertFalse(mime.contains("hidden@example.com") || mime.lowercased().contains("bcc:"), mime)
+        XCTAssertTrue(mime.contains("Cc: \"Cy\" <cy@example.com>\r\n") && mime.contains("Reply-To: help@example.com\r\n") && mime.contains("X-Kind: a\r\n"), mime)
+        let sent = Mailer.fake()
+        try Mailer.send(m)
+        XCTAssertEqual(sent.sent.current[0].bcc.map { $0.formatted() }, ["hidden@example.com", "\"Bo \\\"B\\\", jr\" <bo@example.com>"]); XCTAssertEqual(sent.sent.current[0].customHeaders.map(\.0), ["X-Kind"])
+        Mailer.reset()
+        let asked = Locked<[String]>([])
+        Outbound.mock { _, _, _, body in asked.withLock { $0.append(String(decoding: body ?? Data(), as: UTF8.self)) }; return Outbound.HTTPResult(status: 200) }
+        Mailer.useResend(apiKey: "k"); try Mailer.send(m)
+        let resend = try LynValue.parseJSON(asked.current[0])
+        XCTAssertEqual(resend["bcc"]?.arrayValue?.count, 2); XCTAssertEqual(resend["headers"], ["X-Kind": "a"]); XCTAssertEqual(resend["reply_to"], "help@example.com")
+        for bad in ["\"open <a@b.example>", "a@b.example, <c", "not an address at all", "a b <c d@e>"] { XCTAssertThrowsError(try Mailer.send(MailMessage().from("a@b.example").to("c@d.example").header("Bcc", bad)), bad) }
+        XCTAssertEqual(try MailAddress.list(" , ").count, 0)
+        let own = try MailMessage().to("c@d.example").header("From", "Shop <s@d.example>").header("Subject", "Of a header").addressed()
+        XCTAssertEqual(own.from?.email, "s@d.example"); XCTAssertEqual(own.subject, "Of a header")
+    }
+
     func testAMailsParts() throws {
         let mime = try full().buildMime()
         XCTAssertNotNil(mime.range(of: "Date: [A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9:]{8} [+-][0-9]{4}\r\n", options: .regularExpression), mime)

@@ -17,6 +17,30 @@ public struct MailAddress: Sendable, Equatable {
         self.name = name?.trimmingCharacters(in: .whitespaces)
     }
 
+    /// The addresses of a header: `Ann <ann@x.example>, "Bo \"B\", junior" <bo@x.example>, c@x.example`.
+    static func list(_ text: String) throws -> [MailAddress] {
+        var out: [MailAddress] = [], name = "", email: String?, inQuotes = false, inAngles = false, escaped = false
+        func end() throws {
+            let plain = name.trimmingCharacters(in: .whitespaces)
+            if let e = email { out.append(try MailAddress(e, name: plain.isEmpty ? nil : plain)) } else if !plain.isEmpty { out.append(try MailAddress(plain)) }
+            (name, email) = ("", nil)
+        }
+        for c in text {
+            if escaped { name.append(c); escaped = false; continue }
+            switch c {
+            case "\\" where inQuotes: escaped = true
+            case "\"" where !inAngles: inQuotes.toggle()
+            case "<" where !inQuotes: (email, inAngles) = ("", true)
+            case ">" where inAngles: inAngles = false
+            case "," where !inQuotes && !inAngles: try end()
+            default: if inAngles { email?.append(c) } else { name.append(c) }
+            }
+        }
+        if inQuotes || inAngles { throw LynFrameworkError("Invalid email addresses '\(text)'") }
+        try end()
+        return out
+    }
+
     public func formatted() -> String {
         guard let n = name, !n.isEmpty else { return email }
         let safeName: String
@@ -118,6 +142,27 @@ public struct MailMessage: Sendable {
         var copy = self; copy.customHeaders.append((name, value)); return copy
     }
 
+    /// The mail with what `header(_:_:)` or `customHeaders` say of people and the subject in its own place: a Bcc given as a
+    /// header is delivered like any other, and nobody else sees it.
+    func addressed() throws -> MailMessage {
+        guard customHeaders.contains(where: { Self.ownFields.contains($0.0.lowercased()) }) else { return self }
+        var out = self
+        out.customHeaders = []
+        for (name, value) in customHeaders {
+            switch name.lowercased() {
+            case "to": out.to += try MailAddress.list(value)
+            case "cc": out.cc += try MailAddress.list(value)
+            case "bcc": out.bcc += try MailAddress.list(value)
+            case "from": out.from = try MailAddress.list(value).first ?? out.from
+            case "reply-to": out.replyTo = try MailAddress.list(value).first ?? out.replyTo
+            case "subject": out = try out.subject(value)
+            default: out.customHeaders.append((name, value))
+            }
+        }
+        return out
+    }
+    private static let ownFields: Set<String> = ["to", "cc", "bcc", "from", "reply-to", "subject"]
+
     public func replyTo(_ email: String, name: String? = nil) throws -> MailMessage {
         var copy = self; copy.replyTo = try MailAddress(email, name: name); return copy
     }
@@ -127,6 +172,9 @@ public struct MailMessage: Sendable {
     }
 
     public func buildMime(defaultFrom: MailAddress? = nil) throws -> String {
+        try addressed().mime(defaultFrom)
+    }
+    private func mime(_ defaultFrom: MailAddress?) throws -> String {
         guard let sender = from ?? defaultFrom else {
             throw LynFrameworkError("MailMessage requires a 'from' address")
         }
@@ -165,6 +213,10 @@ public struct MailMessage: Sendable {
             let name = MailMessage.parameter("filename", a.filename)
             return part(a.mimeType, a.data, ["Content-Disposition: attachment; \(name)"])
         })
+        // (what is above the first empty line; a header holds no line break)
+        if Mailer.headers.current != nil {
+            Mailer.headers.current = lines.prefix { !$0.isEmpty }.compactMap { l in l.range(of: ": ").map { (String(l[..<$0.lowerBound]), String(l[$0.upperBound...])) } }
+        }
         return lines.joined(separator: "\r\n")
     }
 
@@ -296,6 +348,7 @@ public final class SmtpMailTransport: MailTransportProtocol, @unchecked Sendable
         if username != nil && encryption == .none && !Request.isLoopbackIp(host) {
             throw LynFrameworkError("SMTP plaintext AUTH is refused for non-loopback host '\(host)' (H-28)")
         }
+        let message = try message.addressed()
         let mime = try message.buildMime(defaultFrom: defaultFrom)
         let dataPayload = Self.dataSection(mime)
         guard let sender = message.from ?? defaultFrom else {
@@ -360,6 +413,7 @@ public final class HttpApiMailTransport: MailTransportProtocol, @unchecked Senda
     }
 
     public func send(_ message: MailMessage, defaultFrom: MailAddress?) throws {
+        let message = try message.addressed()
         guard let sender = message.from ?? defaultFrom else { throw LynFrameworkError("Missing 'from' address") }
         let json = ["Content-Type": "application/json", "Accept": "application/json"]
         func list(_ a: [MailAddress]) -> LynValue { .array(a.map { .string($0.formatted()) }) }
@@ -473,12 +527,46 @@ public enum Mailer {
         state.withLock { $0.transport = HttpApiMailTransport(provider: .mailgun, apiKey: apiKey, domain: domain) }
     }
 
-    public static func send(_ message: MailMessage) throws {
-        let (transport, defFrom) = state.withLock { ($0.transport, $0.defaultFrom) }
-        if let transport {
-            try transport.send(message, defaultFrom: defFrom)
-            return
+    /// The headers of the message that is built on this thread, for Lyn Studio; nil when nobody asks.
+    static let headers = PerRequest<[(String, String)]?>(nil)
+
+    public static func send(_ given: MailMessage) throws {
+        var message = given
+        let (transport, defFrom, fake) = state.withLock { ($0.transport, $0.defaultFrom, $0.fakeTransport) }
+        // Studio shows it while you develop. (What a test sends isn't mail that anybody looks for.)
+        guard let store = fake == nil || (transport as? ArrayMailTransport) !== fake ? ActivityStore.keeping() : nil else { return try hand(message.addressed(), to: transport, from: defFrom) }
+        let outer = headers.current, at = ActivityStore.now()
+        headers.current = []
+        defer { headers.current = outer }
+        let name = kind(of: transport)
+        func keep(_ status: String, _ error: (any Error)?) {
+            // Where no message was built here (an API builds it), they are those that the app set
+            let built = headers.current ?? []
+            store.add(message, from: message.from ?? defFrom, headers: built.isEmpty ? message.customHeaders : built, transport: name, status: status, error: error, at: at)
         }
+        do {
+            message = try given.addressed()
+            try hand(message, to: transport, from: defFrom)
+        } catch {
+            keep("failed", error)
+            throw error
+        }
+        keep(["log", "memory"].contains(name) ? "logged" : "sent", nil)
+    }
+
+    /// What Studio calls a way to send mail: never its host, user or key.
+    private static func kind(of transport: (any MailTransportProtocol)?) -> String {
+        switch transport {
+        case nil, is LogMailTransport: return "log"
+        case is ArrayMailTransport: return "memory"
+        case is SmtpMailTransport: return "smtp"
+        case let api as HttpApiMailTransport: return api.provider.rawValue
+        case .some(let own): return "\(type(of: own))"
+        }
+    }
+
+    private static func hand(_ message: MailMessage, to transport: (any MailTransportProtocol)?, from defFrom: MailAddress?) throws {
+        if let transport { return try transport.send(message, defaultFrom: defFrom) }
         // Fail closed in production when no mail transport is configured (H-02)
         if Env.isProduction() {
             throw LynFrameworkError("Mailer transport is not configured in production")
