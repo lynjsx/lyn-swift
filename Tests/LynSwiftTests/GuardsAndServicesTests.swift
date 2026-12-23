@@ -100,7 +100,7 @@ final class GuardsAndServicesTests: ServerTestCase {
         let guards = HandlerAttributes(rateLimits: [RateLimitSpec(max: 2, decaySeconds: 60, by: "email")]), form = ["Content-Type": "application/x-www-form-urlencoded"]
         let ways: [(String, (AppTester, String, Int) -> TestResponse)] = [
             ("JSON", { t, email, _ in t.postJson("/url", ["email": .string(email)]) }),
-            ("JSON, with another in the URL", { t, email, n in t.postJson("/url?email=x\(n)", ["email": .string(email)]) }),
+            ("JSON, with another in the URL", { t, email, n in t.postJson("/url?email=\(["a", "x"][n % 2])\(n)", ["email": .string(email)]) }), // (before it in the alphabet, and after)
             ("form", { t, email, n in t.post("/url?email=x\(n)", body: "email=\(email.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)", headers: form) }),
             ("query", { t, email, _ in t.get("/url?email=" + email.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!) }),
             ("function", { t, email, _ in t.rpc("guarded", args: [.string(email)]) })

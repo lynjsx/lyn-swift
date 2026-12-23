@@ -117,12 +117,13 @@ public enum FilePermissions {
     }
 
     /// The folder for temporary files, with a slash at its end: TMPDIR, or the system's. (The tests have one of their own.)
-    static let temporaryFolder = Locked<String>({
+    static let temporaryFolder = Locked(folder(ProcessInfo.processInfo.environment["TMPDIR"]))
+
+    static func folder(_ own: String?) -> String {
         var isFolder: ObjCBool = false
-        guard let own = ProcessInfo.processInfo.environment["TMPDIR"], own.hasPrefix("/"),
-              FileManager.default.fileExists(atPath: own, isDirectory: &isFolder), isFolder.boolValue else { return NSTemporaryDirectory() }
+        guard let own, own.hasPrefix("/"), FileManager.default.fileExists(atPath: own, isDirectory: &isFolder), isFolder.boolValue else { return NSTemporaryDirectory() }
         return own.hasSuffix("/") ? own : own + "/"
-    }())
+    }
 
     /// On macOS each user has a temporary folder of their own. Any other, such as Linux's /tmp, may be for all users.
     private static func isForAll(_ folder: String) -> Bool {

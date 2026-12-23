@@ -327,7 +327,7 @@ final class SecurityHardeningTests: LynTestCase {
         XCTAssertThrowsError(try Outbound.validateHeaders(["X-Bad": "ok\r\nEvil: 1"]))
     }
 
-    /// On Linux the folder for temporary files is everyone's: what someone else could have put there isn't used.
+    /// The folder for temporary files may be everyone's, as on Linux: what someone else could have put there isn't used.
     func testATemporaryFolderIsOnlyUsedWhenItIsOurs() throws {
         let path = FilePermissions.temporary("lyn-test-\(UUID().uuidString)"), link = path + "-link"
         defer { for p in [path, link] { try? FileManager.default.removeItem(atPath: p) } }
@@ -335,12 +335,21 @@ final class SecurityHardeningTests: LynTestCase {
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int, 0o700)
         XCTAssertTrue(FilePermissions.isOurs(path))
         XCTAssertTrue(FilePermissions.isOurs("/srv/locks"), "a folder that the app names is the app's business")
-        #if os(Linux)
         XCTAssertTrue(path.hasSuffix("-\(geteuid())"))
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
         XCTAssertFalse(FilePermissions.isOurs(link), "a link")
         try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: path)
         XCTAssertFalse(FilePermissions.isOurs(path), "a folder that others can write to")
+        // TMPDIR says which it is, when there is such a folder
+        let all = FilePermissions.temporaryFolder.current
+        XCTAssertEqual(FilePermissions.folder(all), all); XCTAssertEqual(FilePermissions.folder(String(all.dropLast())), all)
+        #if canImport(Darwin)
+        // Each user has one on macOS: there the names need no number, and nobody else could have made one
+        let own = NSTemporaryDirectory()
+        XCTAssertNotEqual(own, all)
+        for none in [nil, "", "tmp", "/no/such/folder", #filePath] { XCTAssertEqual(FilePermissions.folder(none), own, none ?? "none") }
+        FilePermissions.temporaryFolder.current = own; defer { FilePermissions.temporaryFolder.current = all }
+        XCTAssertEqual(FilePermissions.temporary("lyn-x"), own + "lyn-x"); XCTAssertTrue(FilePermissions.isOurs(own + "lyn-x"))
         #endif
     }
 }
