@@ -4,9 +4,9 @@ import Foundation
 
 /// How pages link the runtime scripts and how long browsers may keep them: after an upgrade, a page must never run
 /// with a script kept from the version before.
-final class RuntimeCacheTests: XCTestCase {
+final class RuntimeCacheTests: LynTestCase {
     private func makeApp(runtimePath: String? = nil) throws -> LynApp {
-        let dir = NSTemporaryDirectory() + "lyn-cache-\(UUID().uuidString)"
+        let dir = TestFolders.all + "lyn-cache-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir + "/ui", withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(atPath: dir) }
         let project = LynProject(rootDir: dir)

@@ -87,7 +87,7 @@ enum RemoteDemo {
 
     private static func make(_ component: String, _ demo: String, _ title: String, _ scratch: String, _ seconds: Double) throws -> String {
         for (source, file) in [(component, "component.lyns"), (demo, "demo.lyns")] { if let why = refusal(source, file: file) { throw LynFrameworkError("The demo isn't run: \(why)") } }
-        var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-demo-XXXXXX").utf8CString)
+        var template = Array((FilePermissions.temporaryFolder.current as NSString).appendingPathComponent("lyn-demo-XXXXXX").utf8CString)
         guard let made = mkdtemp(&template), let folder = Files.real(String(cString: made)) else { throw LynFrameworkError("There is no folder for the demo") }
         defer { try? FileManager.default.removeItem(atPath: folder) }
         func path(_ name: String) -> String { (folder as NSString).appendingPathComponent(name) }
@@ -122,7 +122,7 @@ enum RemoteDemo {
     private static func build(_ dir: String, _ scratch: String) throws -> String {
         var limits = LimitedProcess(folder: dir, seconds: 300, maxBytes: 20_000_000)
         for name in environment { if let v = ProcessInfo.processInfo.environment[name] { limits.environment[name] = v } }
-        limits.environment["TMPDIR"] = NSTemporaryDirectory()
+        limits.environment["TMPDIR"] = FilePermissions.temporaryFolder.current
         let builder = AppBuilder(project: LynProject(rootDir: dir, readsEnv: false), scratch: scratch, product: product) { args in
             let r: LimitedProcess.Result
             do { r = try limits.run("/usr/bin/env", args) } catch let e as LimitedProcess.Stopped { throw LynFrameworkError("Building the demo was stopped: it \(e.localizedDescription)") }

@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// The same bytes on macOS and on Linux: published test vectors, and what each of the two made, which both must accept.
-final class CryptoTests: XCTestCase {
+final class CryptoTests: LynTestCase {
     private func bytes(_ hex: String) -> Data {
         let digits = Array(hex.utf8)
         return Data(stride(from: 0, to: digits.count, by: 2).map { UInt8(String(decoding: digits[$0...$0 + 1], as: UTF8.self), radix: 16)! })

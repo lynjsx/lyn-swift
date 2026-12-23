@@ -59,7 +59,7 @@ enum RunNow {
     }
 
     private static func inProcess(of app: App, _ id: String, _ task: ScheduledTask) -> Result {
-        var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-run-now-XXXXXX").utf8CString)
+        var template = Array((FilePermissions.temporaryFolder.current as NSString).appendingPathComponent("lyn-run-now-XXXXXX").utf8CString)
         guard let made = mkdtemp(&template) else { return .failed("Not run: there is no folder for its request (\(String(cString: strerror(errno))))") } // (only this user can open it)
         let folder = String(cString: made), file = folder + "/run.json"
         defer { unlink(file); rmdir(folder) }

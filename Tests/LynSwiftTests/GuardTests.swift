@@ -3,7 +3,7 @@ import Foundation
 @testable import LynSwift
 
 /// Who may reach what: the admin console, its functions, the tools of development, and the data of others.
-final class GuardTests: XCTestCase {
+final class GuardTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset()
@@ -102,7 +102,7 @@ final class GuardTests: XCTestCase {
     // MARK: (3) Through a proxy isn't local
 
     func testARequestThroughAProxyIsNotLocal() throws {
-        let app = LynApp(project: LynProject(rootDir: NSTemporaryDirectory()))
+        let app = LynApp(project: LynProject(rootDir: TestFolders.all))
         try app.hot()
         try app.enableStudio()
         try app.enableAdmin(AdminPanelConfig(requireLogin: false))
@@ -140,7 +140,7 @@ final class GuardTests: XCTestCase {
     // MARK: (6) Transactions
 
     func testOtherThreadsStayOutOfAnOpenTransaction() throws {
-        let path = NSTemporaryDirectory() + "lyn-tx-\(UUID().uuidString).sqlite"
+        let path = TestFolders.all + "lyn-tx-\(UUID().uuidString).sqlite"
         defer { try? FileManager.default.removeItem(atPath: path) }
         let db = try Db.connect("sqlite:" + path)
         _ = try db.execute("CREATE TABLE notes (body TEXT)")

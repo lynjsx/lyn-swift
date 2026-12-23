@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// `lyns lsp` shows what swiftc says of a page, at its line: names that aren't declared, types that don't fit.
-final class LspSwiftcTests: XCTestCase {
+final class LspSwiftcTests: LynTestCase {
     private static let clean = """
     import LynSwift
 
@@ -39,7 +39,7 @@ final class LspSwiftcTests: XCTestCase {
     }
 
     private func project() throws -> (dir: String, uri: String) {
-        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn lsp swiftc \(LynCrypto.randomHex(6))")
+        let dir = (TestFolders.all as NSString).appendingPathComponent("lyn lsp swiftc \(LynCrypto.randomHex(6))")
         try FileManager.default.createDirectory(atPath: dir + "/ui/pages", withIntermediateDirectories: true)
         try "{}".write(toFile: dir + "/lyn.json", atomically: true, encoding: .utf8)
         try Self.clean.write(toFile: dir + "/ui/pages/index.lyns", atomically: true, encoding: .utf8)

@@ -53,7 +53,7 @@ final class RunningApp: @unchecked Sendable {
 
     /// One of the apps in examples/, as a new checkout has it, in a folder of its own.
     static func example(_ name: String, _ arguments: [String] = [], _ environment: [String: String] = [:]) throws -> RunningApp {
-        let dir = NSTemporaryDirectory() + "lyn-\(name)-\(UUID().uuidString)"
+        let dir = TestFolders.all + "lyn-\(name)-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         for item in try FileManager.default.contentsOfDirectory(atPath: "\(repo)/examples/\(name)") where !["storage", "dist", "data", ".lyn-cache", ".env"].contains(item) {
             try FileManager.default.copyItem(atPath: "\(repo)/examples/\(name)/\(item)", toPath: "\(dir)/\(item)")

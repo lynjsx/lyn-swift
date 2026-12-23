@@ -2,7 +2,7 @@ import XCTest
 import Foundation
 @testable import LynSwift
 
-final class FullStackBatteriesTests: XCTestCase {
+final class FullStackBatteriesTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset()
@@ -247,7 +247,7 @@ final class FullStackBatteriesTests: XCTestCase {
         XCTAssertTrue((compReply?["result"]?["items"]?.arrayValue?.count ?? 0) >= 5)
 
         // UIKit portable bundle export/install
-        let tmpProj = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-uikit-\(LynCrypto.randomHex(6))")
+        let tmpProj = (TestFolders.all as NSString).appendingPathComponent("lyn-uikit-\(LynCrypto.randomHex(6))")
         try FileManager.default.createDirectory(atPath: tmpProj, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: tmpProj) }
         let dtPath = try UiKit.add("DataTable", toProjectDir: tmpProj)

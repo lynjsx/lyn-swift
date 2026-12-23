@@ -3,7 +3,7 @@ import Foundation
 @testable import LynSwift
 
 /// What a visitor sends may be refused. It may never trap: that would stop the app for everybody.
-final class VisitorInputTests: XCTestCase {
+final class VisitorInputTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset(); Auth.reset(); Session.reset(); ServerRegistry.reset(); ComponentRegistry.reset(); Permissions.reset(); Db.reset()

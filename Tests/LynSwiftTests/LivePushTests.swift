@@ -28,7 +28,7 @@ final class LivePushTests: ServerTestCase {
     }
 
     func testEventsArriveAtOnceAndInOrder() throws {
-        try Db.connect("sqlite:" + NSTemporaryDirectory() + "push-\(UUID().uuidString).sqlite")
+        try Db.connect("sqlite:" + TestFolders.all + "push-\(UUID().uuidString).sqlite")
         Live.channel("news") { _, _ in true }
         Live.channel("secret") { _, _ in false }
         try start()

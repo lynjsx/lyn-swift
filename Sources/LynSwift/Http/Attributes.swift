@@ -171,8 +171,8 @@ public enum Attributes {
     ) throws -> Response {
         // 1. RateLimit
         for rl in attributes.rateLimits {
-            let inUrl = [request.routeParams[rl.by], request.query[rl.by], request.formFields[rl.by]].map { $0.map(LynValue.string) }
-            let res = attempt(rl, scope: scope, request: request, given: inUrl + [sent[rl.by]])
+            let texts = [request.routeParams, request.query, request.formFields].map { $0[rl.by].map(LynValue.string) }
+            let res = attempt(rl, scope: scope, request: request, given: texts + [sent[rl.by]])
             if !res.allowed {
                 let headers: [(String, String)] = [
                     ("Retry-After", String(res.retryAfter)),

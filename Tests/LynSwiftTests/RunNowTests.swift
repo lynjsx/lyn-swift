@@ -66,7 +66,10 @@ final class RunNowTests: ServerTestCase {
         for _ in 0..<1000 { if try ok() { return }; Thread.sleep(forTimeInterval: 0.01) }
         XCTFail(what)
     }
-    private func leftovers() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory()).filter { $0.range(of: "^lyn-run-now-\\w{6}$", options: .regularExpression) != nil }) }
+    /// (those of an app that runs, and those of this process)
+    private func leftovers() throws -> Set<String> {
+        Set(try [NSTemporaryDirectory(), TestFolders.all].flatMap { try FileManager.default.contentsOfDirectory(atPath: $0) }.filter { $0.range(of: "^lyn-run-now-\\w{6}$", options: .regularExpression) != nil })
+    }
 
     /// (a folder of an app that isn't this test's comes and goes)
     private func noRequestStaysBehind(_ before: Set<String>) throws {

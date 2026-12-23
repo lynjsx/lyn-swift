@@ -2,7 +2,7 @@ import XCTest
 import Foundation
 @testable import LynSwift
 
-final class SecurityHardeningTests: XCTestCase {
+final class SecurityHardeningTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset()
@@ -160,7 +160,7 @@ final class SecurityHardeningTests: XCTestCase {
     }
 
     func testH10StaticFileTraversalDotfilesAndSymlinks() throws {
-        let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-static-\(LynCrypto.randomHex(6))")
+        let tmp = (TestFolders.all as NSString).appendingPathComponent("lyn-static-\(LynCrypto.randomHex(6))")
         let pub = (tmp as NSString).appendingPathComponent("public")
         let outside = (tmp as NSString).appendingPathComponent("secret.txt")
         try FileManager.default.createDirectory(atPath: (pub as NSString).appendingPathComponent(".well-known"), withIntermediateDirectories: true)
@@ -307,7 +307,7 @@ final class SecurityHardeningTests: XCTestCase {
         try pngFile.validate(allowedMimes: ["image/*"])
 
         // H-30 LocalDisk symlink containment & HMAC temporary URL
-        let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-disk-\(LynCrypto.randomHex(6))")
+        let tmp = (TestFolders.all as NSString).appendingPathComponent("lyn-disk-\(LynCrypto.randomHex(6))")
         let rootDir = (tmp as NSString).appendingPathComponent("storage")
         let outside = (tmp as NSString).appendingPathComponent("outside.txt")
         try FileManager.default.createDirectory(atPath: rootDir, withIntermediateDirectories: true)

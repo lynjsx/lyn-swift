@@ -10,7 +10,7 @@ import XCTest
 ///
 /// Each app goes through the .lyns compiler, its Swift through swiftc's type checker, and its JavaScript through
 /// `node --check`.
-final class DocsTests: XCTestCase {
+final class DocsTests: LynTestCase {
     private static let repo = CompiledAppTests.repo
     private struct App { var files: [String: String] = [:]; var fragments: [String] = [] }
 
@@ -95,7 +95,7 @@ final class DocsTests: XCTestCase {
                 XCTAssertEqual(check.status, 0, "\(guide) (\(i)):\n" + check.output.components(separatedBy: "\n").filter { $0.contains(": error: ") }.joined(separator: "\n"))
             }
         }
-        let script = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-docs-\(UUID().uuidString).js")
+        let script = (TestFolders.all as NSString).appendingPathComponent("lyn-docs-\(UUID().uuidString).js")
         try js.write(toFile: script, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(atPath: script) }
         let node = try Self.run(["node", "--check", script])

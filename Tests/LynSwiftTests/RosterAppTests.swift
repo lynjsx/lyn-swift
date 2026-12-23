@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// examples/roster, compiled and served: its pages, the rules for a shift, requests, jobs, and who may do what.
-final class RosterAppTests: XCTestCase {
+final class RosterAppTests: LynTestCase {
     func testShiftGrid() throws {
         let app = try RunningApp.example("roster")
         defer { app.stop() }

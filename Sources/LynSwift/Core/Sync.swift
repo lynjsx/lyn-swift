@@ -116,12 +116,15 @@ public enum FilePermissions {
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
     }
 
+    /// The system's folder for temporary files, unless the tests have one of their own.
+    static let temporaryFolder = Locked(NSTemporaryDirectory())
+
     /// A folder for the app in the system's folder for temporary files.
     ///
     /// On macOS each user has a temporary folder of their own. On Linux it is /tmp, for all users: there the name has the
     /// user's number in it, and `isOurs` says whether someone else made the folder first.
     static func temporary(_ name: String) -> String {
-        let all = NSTemporaryDirectory() as NSString
+        let all = temporaryFolder.current as NSString
         #if canImport(Darwin)
         return all.appendingPathComponent(name)
         #else
@@ -134,7 +137,7 @@ public enum FilePermissions {
         #if canImport(Darwin)
         return true
         #else
-        guard path.hasPrefix(NSTemporaryDirectory()) else { return true }
+        guard path.hasPrefix(temporaryFolder.current) else { return true }
         var info = stat()
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == geteuid() && info.st_mode & 0o022 == 0
         #endif

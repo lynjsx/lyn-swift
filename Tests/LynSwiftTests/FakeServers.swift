@@ -11,7 +11,7 @@ final class FakeServers: @unchecked Sendable {
     private let process = Process()
 
     init() throws {
-        dir = NSTemporaryDirectory() + "lyn-tls-\(UUID().uuidString)"
+        dir = TestFolders.all + "lyn-tls-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n".write(toFile: dir + "/ca.ext", atomically: true, encoding: .utf8)
         try "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n".write(toFile: dir + "/host.ext", atomically: true, encoding: .utf8)

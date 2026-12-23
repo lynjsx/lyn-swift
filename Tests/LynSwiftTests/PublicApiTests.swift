@@ -2,7 +2,7 @@ import XCTest
 import Foundation
 import LynSwift // (not @testable: what an app can use)
 
-final class PublicApiTests: XCTestCase {
+final class PublicApiTests: LynTestCase {
     func testAnAppCanAnswerItsOwnRequestsInATest() throws {
         Outbound.mock { method, url, _, _ in Outbound.HTTPResult(status: 201, body: Data("\(method) \(url)".utf8)) }
         defer { Outbound.mock(nil) }

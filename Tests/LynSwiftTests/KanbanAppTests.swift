@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// examples/kanban, compiled and served: its pages, functions, endpoints, jobs, admin console and Studio.
-final class KanbanAppTests: XCTestCase {
+final class KanbanAppTests: LynTestCase {
     func testSprintFlow() throws {
         let app = try RunningApp.example("kanban")
         defer { app.stop() }

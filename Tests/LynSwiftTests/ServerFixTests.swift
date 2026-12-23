@@ -3,7 +3,7 @@ import Foundation
 @testable import LynSwift
 
 /// Mistakes that the guides' examples found in the server's parts, one test each.
-class ServerTestCase: XCTestCase {
+class ServerTestCase: LynTestCase {
     override func setUp() {
         super.setUp()
         _ = Self.start

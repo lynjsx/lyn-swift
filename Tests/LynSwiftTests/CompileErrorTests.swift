@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// What the browser can't follow is an error at its line, with what to do: never a page that goes stale.
-final class CompileErrorTests: XCTestCase {
+final class CompileErrorTests: LynTestCase {
     private static let shown = "return (<main><button onClick={() => n = n + 1}>{n}</button><p>{label}</p></main>)"
 
     /// (the component's body from its second line, the line of the error in it, part of the message)

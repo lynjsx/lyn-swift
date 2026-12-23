@@ -2,7 +2,7 @@ import XCTest
 import Foundation
 @testable import LynSwift
 
-final class CompilerAndReactivityTests: XCTestCase {
+final class CompilerAndReactivityTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset()

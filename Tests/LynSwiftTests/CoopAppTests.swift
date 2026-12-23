@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// examples/coop, compiled and served: its pages, endpoints, money, votes, and who may do what.
-final class CoopAppTests: XCTestCase {
+final class CoopAppTests: LynTestCase {
     func testBayaniCoop() throws {
         let app = try RunningApp.example("coop")
         defer { app.stop() }

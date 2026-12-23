@@ -7,7 +7,7 @@ import Foundation
 
 /// An app of our own, as `lyns serve` makes it: its Swift compiled, served over HTTP, and clicked through in Node with
 /// the real browser runtime.
-final class CompiledAppTests: XCTestCase {
+final class CompiledAppTests: LynTestCase {
     static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
 
     struct Seen { let label: String?; let title: String; let html: String }
@@ -24,7 +24,7 @@ final class CompiledAppTests: XCTestCase {
     nonisolated(unsafe) static var app: Result<Running, Error>?
 
     static func write(_ files: [String: String]) throws -> String {
-        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-app-\(UUID().uuidString)")
+        let dir = (TestFolders.all as NSString).appendingPathComponent("lyn-app-\(UUID().uuidString)")
         for (path, text) in files {
             let full = (dir as NSString).appendingPathComponent(path)
             try FileManager.default.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)

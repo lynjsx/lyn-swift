@@ -1,7 +1,7 @@
 import XCTest
 @testable import LynSwift
 
-final class CliTests: XCTestCase {
+final class CliTests: LynTestCase {
     func testAFlagsValueIsNotTheFolder() {
         XCTAssertEqual(CliApplication.positionals(["--port", "8745"]), [])
         XCTAssertEqual(CliApplication.positionals(["--port", "8745", "shop", "--admin"]), ["shop"])

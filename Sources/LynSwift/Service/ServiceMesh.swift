@@ -24,7 +24,7 @@ public enum ServiceAuth {
         var allowedServices: Set<String>?
         var replayProtectionEnabled: Bool = true
         var customReplayStore: ReplayStore?
-        var uses = 0
+        var swept = 0.0
         var replayDir: String = FilePermissions.temporary("lyn-service-jti")
     }
 
@@ -237,11 +237,12 @@ public enum ServiceAuth {
         let data = Data("\(Int64(until))".utf8)
         data.withUnsafeBytes { p in if let base = p.baseAddress { _ = write(fd, base, data.count) } }
         _ = close(fd)
-        // Now and then, and at the first use, forget the tokens whose time is over: they are refused anyway
-        if config.withLock({ $0.uses += 1; return $0.uses % 200 == 1 }) {
+        // At the first use, and then once a minute, forget the tokens whose time is over: they are refused anyway
+        let now = Date().timeIntervalSince1970
+        if config.withLock({ let due = now - $0.swept > 60; if due { $0.swept = now }; return due }) {
             for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] {
                 let old = (dir as NSString).appendingPathComponent(name)
-                if let text = try? String(contentsOfFile: old, encoding: .utf8), let until = Int64(text), until < Int64(Date().timeIntervalSince1970) { unlink(old) }
+                if let text = try? String(contentsOfFile: old, encoding: .utf8), let until = Double(text), until < now { unlink(old) }
             }
         }
         return true
