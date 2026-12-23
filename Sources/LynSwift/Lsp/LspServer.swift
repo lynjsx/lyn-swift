@@ -8,7 +8,7 @@ import Foundation
 /// the file is published with them: names that aren't declared, types that don't fit, Swift that doesn't parse.
 public final class LspServer: @unchecked Sendable {
     public static let serverName = "lyn-swift-lsp"
-    public static let serverVersion = "0.5.2"
+    public static let serverVersion = "0.5.3"
 
     private var project: LynProject?
     /// The projects of files that aren't in `project`, by their folder
