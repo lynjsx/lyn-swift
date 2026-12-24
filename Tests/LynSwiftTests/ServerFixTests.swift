@@ -753,4 +753,36 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(try problem("{ \"bootstrap\": \"app/boot.swift\" }"), "lyn.json:1:3: There is no app/boot.swift")
         XCTAssertEqual(try problem("[]"), "lyn.json:1:1: lyn.json is an object: { … }")
     }
+
+    /// An UPDATE or DELETE has no LIMIT, OFFSET, JOIN or GROUP BY: leaving one out would change every row that matches.
+    func testChangesRefuseWhatTheyWouldLeaveOut() throws {
+        let db = try Db.connect("sqlite::memory:")
+        try db.execute("CREATE TABLE stock (id INTEGER PRIMARY KEY, sku TEXT, n INTEGER)")
+        for sku in ["a", "b", "c"] { try Db.table("stock").insert(["sku": .string(sku), "n": 1]) }
+        func some() -> QueryBuilder { Db.table("stock").where("n", 1) }
+        func rows() throws -> [[LynValue?]] { try db.query("SELECT sku, n FROM stock ORDER BY id").map { [$0["sku"], $0["n"]] } }
+        let parts: [(String, () -> QueryBuilder)] = [
+            ("limit", { some().limit(1) }), ("offset", { some().offset(1) }),
+            ("join", { some().join("stock", "stock.id", "=", "stock.id") }), ("groupBy", { some().groupBy("n") }),
+        ]
+        let changes: [(String, (QueryBuilder) throws -> Int)] = [
+            ("update", { try $0.update(["sku": "x"]) }), ("delete", { try $0.delete() }),
+            ("increment", { try $0.increment("n") }), ("decrement", { try $0.decrement("n") }),
+        ]
+        for (part, query) in parts {
+            for (what, change) in changes {
+                XCTAssertThrowsError(try change(query()), "\(what) after \(part)") {
+                    let said = ($0 as? LynFrameworkError)?.message ?? ""
+                    XCTAssertTrue(said.hasPrefix("\(what)() can't follow \(part)()") && said.contains("whereIn("), said)
+                }
+                XCTAssertEqual(try rows(), [["a", 1], ["b", 1], ["c", 1]], "\(what) after \(part) changed rows")
+            }
+        }
+        // A read leaves no limit behind: the same query can be used for a change
+        let q = some()
+        _ = try q.first(); _ = try q.paginate(page: 2, perPage: 1)
+        XCTAssertEqual(try q.get().count, 3)
+        XCTAssertEqual(try Db.table("stock").whereIn("id", some().orderBy("id").limit(1).pluck("id")).delete(), 1)
+        XCTAssertEqual(try q.orderBy("id").delete(), 2); XCTAssertEqual(try rows(), [])
+    }
 }
