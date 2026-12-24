@@ -83,7 +83,7 @@ func Index() throws -> LynNode {
 ```
 
 ```bash
-lyns build && RUN_TESTS=1 ./dist/app
+lyns build && LYN_ENV=test RUN_TESTS=1 ./dist/app
 # ok    the list shows what was added
 # ok    an empty note is refused
 # ok    guests can't add

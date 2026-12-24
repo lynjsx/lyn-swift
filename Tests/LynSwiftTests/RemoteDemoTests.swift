@@ -212,13 +212,14 @@ final class RemoteDemoTests: ServerTestCase {
 
     func testOldPagesGo() throws {
         let dir = try folder()
+        func name(_ i: Int) -> String { String(format: "%024d.html", i) }
         for i in 0..<25 {
-            try "\(i)".write(toFile: "\(dir)/\(i).html", atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(i))], ofItemAtPath: "\(dir)/\(i).html")
+            try "\(i)".write(toFile: "\(dir)/\(name(i))", atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(i))], ofItemAtPath: "\(dir)/\(name(i))")
         }
         RemoteDemo.forgetOld(dir)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir).count, 21)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir + "/4.html")); XCTAssertTrue(FileManager.default.fileExists(atPath: dir + "/5.html"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir + "/" + name(4))); XCTAssertTrue(FileManager.default.fileExists(atPath: dir + "/" + name(5)))
     }
 
     // MARK: The limits

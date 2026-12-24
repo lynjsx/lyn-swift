@@ -205,7 +205,7 @@ public final class AdminPanel: @unchecked Sendable {
         // Whether people have to sign in, and who somebody is, stands in the database: when that can't be read, nobody comes in
         let isOpen = isDevelopersOnly && config.requireLogin == false
         if session == nil, ability == nil ? !isOpen : user == nil, !Self.hasPassword, config.authenticate == nil {
-            do { try Self.reading { try Auth.checkedTable() } } catch { return accountsUnreachable((error as? Unreachable)?.cause ?? error, isApi: isApi || request.expectsJson) }
+            do { _ = try Self.reading { try Auth.checkedTable() } } catch { return accountsUnreachable((error as? Unreachable)?.cause ?? error, isApi: isApi || request.expectsJson) }
         }
         if let ability {
             guard let user else { return signInFirst() }

@@ -45,7 +45,7 @@ public enum SwiftCheck {
             if (try? String(contentsOfFile: n, encoding: .utf8)) != t { try? t.write(toFile: n, atomically: true, encoding: .utf8) }
             names.append(n)
         }
-        for old in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where old.hasSuffix(".swift") && !names.contains((dir as NSString).appendingPathComponent(old)) {
+        for old in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where old.wholeMatch(of: /file[0-9]+\.swift/) != nil && !names.contains((dir as NSString).appendingPathComponent(old)) {
             try? fm.removeItem(atPath: (dir as NSString).appendingPathComponent(old))
         }
 

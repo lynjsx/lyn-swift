@@ -146,13 +146,13 @@ final class ServerFixTests: ServerTestCase {
     func testNewLeavesAnAppThatIsThereAlone() throws {
         let dir = try folder([".env": "APP_KEY=mine\n", "ui/pages/index.lyns": "mine"])
         XCTAssertThrowsError(try CliApplication.scaffoldProject(at: dir)) { e in
-            XCTAssertTrue(e.localizedDescription.contains(".env, ui/pages/index.lyns already"), e.localizedDescription)
+            XCTAssertTrue(e.localizedDescription.contains(".env, keep, ui already"), e.localizedDescription)
         }
         XCTAssertEqual(CliApplication.run(args: ["lyns", "new", dir]), 1)
         XCTAssertEqual(try String(contentsOfFile: dir + "/.env", encoding: .utf8), "APP_KEY=mine\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir + "/lyn.json"))
-        // A folder with other things in it is fine
-        XCTAssertEqual(CliApplication.run(args: ["lyns", "new", try folder(["README.md": "x"])]), 0)
+        // So is any other folder with files
+        XCTAssertEqual(CliApplication.run(args: ["lyns", "new", try folder(["README.md": "x"])]), 1)
     }
 
     /// The console's page runs a function where only the console can: /_lyn/rpc doesn't know it.
@@ -420,6 +420,7 @@ final class ServerFixTests: ServerTestCase {
         }
         let dir = try folder()
         let files = FileManager.default
+        try "{}".write(toFile: dir + "/lyn.json", atomically: true, encoding: .utf8)
         XCTAssertEqual(try lyns("make:model", "Post", dir, "-m").status, 0)
         XCTAssertTrue(files.fileExists(atPath: dir + "/app/models/Post.swift"))
         XCTAssertEqual(try files.contentsOfDirectory(atPath: dir + "/database/migrations").count, 1)

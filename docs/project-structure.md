@@ -79,7 +79,7 @@ doesn't know are ignored; one that looks like a misspelled `bootstrap` is named,
 | `components` | The components folder: where `lyns ui:add`, Studio's UI kit and the generators put components | `components` in the first source folder |
 | `extension` | What the generators' files end in: `lyns` or `lswift`. Both are always read | `lyns` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Generated code, builds and Studio's lists. A folder of its own: `lyns clear` removes it | `.lyn-cache` |
+| `cache` | Generated code, builds and Studio's lists. A folder of its own: `lyns clear` removes it, unless it holds files of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | A Swift file with `func bootstrap(_ app: LynApp) throws`, which runs before the first request and before a job | none |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | `database/app.sqlite` |
@@ -120,14 +120,16 @@ above, `.env` with a random `APP_KEY`, `.gitignore`, `app/bootstrap.swift`, `pub
 
 | Preset | ui/pages | ui/components | Other |
 | --- | --- | --- | --- |
-| default, `--saas` | layout, index, about | Counter | users migration |
-| `--minimal` | layout, index, about | Counter | no migration (`database` still works) |
+| default | layout, index, about, not_found, register, login, dashboard | Counter | users migration |
+| `--saas` | the same, and projects, settings | Counter | users and projects migrations |
+| `--minimal` | layout, index, about, not_found | Counter | no migration (`database` still works) |
 | `--api` | (empty) | (empty) | `ui/api/` endpoints, items migration |
 
-The app's name comes from its folder: `lyns new my-shop` names it "My Shop" in `lyn.json` and `.env`.
+The app's name comes from its folder: `lyns new my-shop` names it "My Shop" in `lyn.json` and `.env`. It is the title of a page without a `Page.title`.
 
-`lyns new` writes into a new or empty folder, or one that has other files, such as `.git` and a README, which stay as they are. If one of
-its own files is there, nothing is changed.
+`lyns new` writes into a new folder, or one without files (`.git` alone is fine). `.env` can be read by you only.
+
+Whoever signs up gets the role `member`. Every page and function behind the sign-in asks for it itself, and `/projects` shows and changes only the projects of who is signed in.
 
 ## Upgrading an existing project
 
@@ -148,6 +150,12 @@ These commands and pages changed with the layout:
 
 These rules became stricter. An app that relied on the old ones has to change something:
 
+- A program made by `lyns build` runs in [production mode](building-and-deploying.md#production-mode) when neither `LYN_ENV` nor `APP_ENV` is set, there and in `.env`. It ran in development mode. To let it test itself: `LYN_ENV=test RUN_TESTS=1 ./dist/app`.
+- `lyns` and built apps refuse an option or a command that they don't have. They ignored a misspelled option, and a built app served.
+- `lyns new` wants a folder without files. `lyns` does nothing in a folder that has no `lyn.json` and no `ui/`, there or above.
+- `lyns make:crud User` makes a page for admins: see [A page over a table](ui-components.md#a-page-over-a-table). A page that is there stays as it is: one made before lets in whoever is signed in.
+- `--fields` refuses a type that it doesn't know. It took any word as a text.
+- The names of new migrations have the time in UTC. They had that of the computer's place.
 - `requireLogin: false` in production needs a `guard` or an `ability`. With only `LYN_ADMIN_PASSWORD_HASH` or `authenticate`, the console
   now answers everyone with 403. Remove `requireLogin: false` to have people sign in.
 - The console asks who it is once there is the table `users`, also while developing. `requireLogin: false` opens it for you
@@ -192,6 +200,9 @@ These rules became stricter. An app that relied on the old ones has to change so
 
 What else is new:
 
+- A page without `Page.title` has the app's name as its title. It was the component's.
+- While developing, the [admin console](admin.md) is there without `--admin`. In production it still takes the option or the bootstrap file.
+- An app that was moved or copied with its `.lyn-cache` is compiled again by itself.
 - A `<textarea value={text}>` in markup that the browser renders again (behind a condition, in a row of a list) was empty as soon as the page had loaded. It keeps its text now, also what a visitor typed
   before the page's script ran, and the first line break of a value.
 - What a visitor typed or chose in an `<input>` (also a checkbox or a radio button) before the page's script ran, or what the browser filled in after a reload, stays in such markup too, when the server wrote the

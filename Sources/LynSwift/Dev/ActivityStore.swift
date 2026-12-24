@@ -298,9 +298,9 @@ struct ActivityStore: Sendable {
     /// A name that sorts by time: 16 digits of microseconds, and something that no other has.
     private static func stamp(_ at: Int64) -> String { digits(at) + "-" + LynCrypto.randomHex(4) }
 
-    /// The names of a folder's files with this ending, oldest first.
+    /// The names of the files here with this ending, oldest first: only ours, as the cache folder can be one that others use too.
     private func files(_ folder: String, _ end: String) -> [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: path(folder))) ?? []).filter { $0.hasSuffix(end) }.sorted()
+        ((try? FileManager.default.contentsOfDirectory(atPath: path(folder))) ?? []).filter { $0.hasSuffix(end) && CacheFolder.isActivity($0) }.sorted()
     }
 
     private func write(_ value: LynValue, to path: String) { try? FilePermissions.writePrivateFile(value.toJSONData(), to: path) }

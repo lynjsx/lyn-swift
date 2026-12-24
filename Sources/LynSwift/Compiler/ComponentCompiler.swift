@@ -1444,12 +1444,12 @@ final class ComponentCompiler {
         for (u, f) in uses { uses[u] = decided(f) }
         for c in captures { c.whole = decided(c.whole) }
         for s in states { s.whole = decided(s.whole) }
-        for f in captures.flatMap { [$0.need, $0.whole] } + states.flatMap { [$0.need, $0.whole] } + uses.values {
+        for f in captures.flatMap({ [$0.need, $0.whole] }) + states.flatMap({ [$0.need, $0.whole] }) + uses.values {
             for way in bdd.ways(f) { for (v, _) in way { wanted.insert(atoms[v]!.id) } }
         }
         wanted.formUnion(captures.filter { $0.need != Bdd.no }.map(\.id))
         // A condition the server can't answer in time matters when what is sent depends on it
-        for f in captures.flatMap { [$0.need, $0.whole] } + states.flatMap { [$0.need, $0.whole] } + uses.values {
+        for f in captures.flatMap({ [$0.need, $0.whole] }) + states.flatMap({ [$0.need, $0.whole] }) + uses.values {
             for way in bdd.ways(f) { for (v, _) in way { if let p = atoms[v]?.problem { throw p } } }
         }
     }

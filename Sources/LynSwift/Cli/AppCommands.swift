@@ -36,6 +36,7 @@ enum AppCommands {
         switch command {
         case "queue:work": return try work(args)
         case "queue:status": print(LynValue.object(try Queue.counts()).toJSONString(pretty: true))
+        case "queue:failed" where try !args.contains("--json") && Queue.lastFailed(1).isEmpty: print("No failed jobs.")
         case "queue:failed": print(LynValue.array(try Queue.lastFailed(50).map { .object($0) }).toJSONString(pretty: true))
         case "queue:retry":
             let id = CliApplication.positionals(args).first ?? "all"
@@ -100,10 +101,10 @@ enum AppCommands {
     }
 
     /// The migrations need no code of the app, only its database (lyn.json's, or DB_DSN).
-    static func migrate(_ command: String, _ args: [String]) throws -> Int32 {
-        let dir = CliApplication.targetDir(from: args)
-        let project = try CliApplication.opened(dir)
-        guard FileManager.default.changeCurrentDirectoryPath(project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
+    /// - app: a built app's own project, whose folder needs no lyn.json
+    static func migrate(_ command: String, _ args: [String], in app: LynProject? = nil) throws -> Int32 {
+        let project = try app ?? CliApplication.opened(CliApplication.targetDir(from: args))
+        guard FileManager.default.changeCurrentDirectoryPath(project.rootDir) else { throw LynFrameworkError("No such folder: \(project.rootDir)") }
         if !Db.isConnected() { Db.register(dsn: project.config.dsn) }
         let folder = CliApplication.flagValue("--path", in: args) ?? project.config.migrationsDir
         switch command {
@@ -114,7 +115,9 @@ enum AppCommands {
             guard let steps = Int(CliApplication.flagValue("--steps", in: args) ?? "1"), steps > 0 else { throw LynFrameworkError("--steps takes a number") }
             print("Rolled back \(try Migrator.rollback(directory: folder, steps: steps).count) migration(s).")
         default:
-            for st in try Migrator.status(directory: folder) { print("  [\(st.ran ? "ran" : "pending")] \(st.name)\(st.batch.map { " (batch \($0))" } ?? "")") }
+            let all = try Migrator.status(directory: folder)
+            if all.isEmpty { print("No migrations in \(folder)") }
+            for st in all { print("  [\(st.ran ? "ran" : "pending")] \(st.name)\(st.batch.map { " (batch \($0))" } ?? "")") }
         }
         return 0
     }

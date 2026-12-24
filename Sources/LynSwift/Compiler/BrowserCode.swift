@@ -363,7 +363,7 @@ extension ComponentCompiler {
         case .assign: throw error("An assignment stands alone", e.r.lowerBound)
         case .closure(let c) where cx.handler: return try listener(c, cx)
         case .closure: throw error("The browser can only run a closure given to map, filter and the like", e.r.lowerBound)
-        case .tuple, .dot, .bad, .unary: throw notTranslated(e, cx)
+        case .tuple, .dot, .bad: throw notTranslated(e, cx)
         }
     }
 

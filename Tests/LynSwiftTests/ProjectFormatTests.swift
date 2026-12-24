@@ -131,11 +131,11 @@ final class ProjectFormatTests: ServerTestCase {
     }
 
     func testNewInAFolderThatIsThere() throws {
-        let dir = try root(["empty/.git/HEAD": "", "empty/README.md": "Mine", "taken/lyn.json": "{}", "taken/public/app.css": "mine", "file": "x"])
+        let dir = try root(["empty/.git/HEAD": "", "mine/README.md": "Mine", "taken/lyn.json": "{}", "taken/public/app.css": "mine", "file": "x"])
         try CliApplication.scaffoldProject(at: dir + "/empty")
-        XCTAssertEqual(try read(dir + "/empty/README.md"), "Mine")
+        XCTAssertTrue(said { try CliApplication.scaffoldProject(at: dir + "/mine") }.contains("README.md already: nothing was changed"))
         XCTAssertTrue(said { try CliApplication.scaffoldProject(at: dir + "/empty") }.contains("already: nothing was changed"))
-        XCTAssertTrue(said { try CliApplication.scaffoldProject(at: dir + "/taken") }.contains("lyn.json, public/app.css already"))
+        XCTAssertTrue(said { try CliApplication.scaffoldProject(at: dir + "/taken") }.contains("lyn.json, public already"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir + "/taken").sorted(), ["lyn.json", "public"])
         XCTAssertTrue(said { try CliApplication.scaffoldProject(at: dir + "/file") }.contains("is a file"))
         guard getuid() != 0 else { return } // (root may write anywhere)

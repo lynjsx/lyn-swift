@@ -249,13 +249,15 @@ public enum Env {
     /// (`staging`, or a misspelled `prodution`), and a line on standard error says so once. Without a name it is development,
     /// unless there is a `.env` that can't be read: it may say that this is production.
     public static func isProduction() -> Bool {
-        guard let stage = stage() else { return problem != nil }
+        guard let stage = stage() else { return problem != nil || isProductionByDefault.current }
         if development.contains(stage.name.lowercased()) { return false }
         if let note = unknownStage(stage), saidUnknown.withLock({ let isNew = $0 != note; $0 = note; return isNew }), !CommandLine.arguments.contains("--supervised") { // (`lyns serve` said it)
             Terminal.error("[lyn] \(note)\n")
         }
         return true
     }
+    /// In a program that `lyns build` made: it was built for that
+    static let isProductionByDefault = Locked(false)
     private static let saidUnknown = Locked<String?>(nil)
 
     /// What to tell the developer when this counts as production only because the name of the environment isn't known.

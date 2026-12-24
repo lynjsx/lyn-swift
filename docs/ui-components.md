@@ -105,23 +105,32 @@ Use it as `<CustomerTable rows={rows} />`. The page gets the fields that the cod
 ## A page over a table
 
 ```bash
-lyns make:crud Post
-# Generated CRUD page: /Users/ann/hello/ui/pages/PostManager.lyns
+lyns make:crud Post --fields=title:string,price:float
+# Created /Users/ann/hello/ui/pages/PostManager.lyns
+# Created /Users/ann/hello/database/migrations/2026_12_24_231527_create_posts_table.sql
+# Next:
+#   lyns migrate
+#   lyns serve
+# Then open http://127.0.0.1:8080/posts
+# Whoever is signed in can open it and change the rows. Sign up at http://127.0.0.1:8080/register, or sign in at http://127.0.0.1:8080/login.
 ```
 
-The page `/posts` lists the rows of the table `posts`, 20 at a time, with a search, a form to add and change them, and a button to delete one. The columns and the checks come from the
-table, so it must exist: run its [migration](database.md#migrations) first. It needs a column `id`.
+The page `/posts` lists the rows of the table `posts`, 20 at a time, with a search, a form to add and change them, and a button to delete one. A table that isn't there gets a
+[migration](database.md#migrations) with the fields that you name. Of one that is there the page takes the columns and the checks, without `--fields`. It needs a column `id`.
 
-- **The functions and the page have `@Auth`**: whoever is signed in can use them. For fewer people, put `@Permission("posts.edit")` in its place. `--public` leaves the guard out.
+- **The functions and the page have `@Auth`**: whoever is signed in can use them, and others are sent to `/login`. For fewer people, put `@Permission("posts.edit")` in its place. `--public` leaves the guard out.
+- **The page over the table `users` has `@Auth("admin")`**: only admins can open it, unless you add `--public`. In an app of `lyns new` that is who has `admin` in the column `role`; `app/bootstrap.swift` says so with
+  `Auth.defineGate("admin")`. To make an account an admin, run this in Studio, under Database, with "Allow write queries": `UPDATE users SET role = 'admin' WHERE email = 'you@example.com'`.
+- An app without a page `/login` (`--minimal`, `--api`) has no way in: make one as in [Signing in](auth-and-middleware.md#signing-in), or use `--public`.
 - `--virtual` makes one list that scrolls, with only the rows in view in the page, instead of pages of 20.
 - A table that is there is used as it is, whatever its name: `make:crud Person` uses `person`. Its `id` may be text.
 - Columns that hold secrets or rights by their names are left out of the list, the form and what the page saves: `password`, `secret`, `token`, `hash`, `salt` or `otp` in the name, and `role`, `roles`, `is_admin`, `is_staff`, `is_superuser`,
   `admin` and `permissions`. The file says which, and which of them can't be empty: a new row needs a value for those from your code. `created_at` and `updated_at` are filled in.
-- `--fields=title,price:float,in_stock:bool,notes:text:nullable` names the columns yourself. Those are taken as they are, `role` too: then let only those in who may give rights.
+- `--fields=title,price:float,in_stock:bool,notes:text:nullable` names the columns yourself. The types are `string`, `text`, `int`, `float`, `decimal`, `bool`, `date`, `datetime`, `email` and `varchar(40)`, each with `:nullable` too. They are taken as they are, `role` too: then let only those in who may give rights.
 
 The file is yours: change it as you like. `--force` writes it again.
 
-`lyns make Card` makes an empty component in `ui/components/`, and `lyns make Counter --island` one with state.
+`lyns make:component Card` makes an empty component in `ui/components/`, and `lyns make:component Counter --island` one with state.
 
 ## Sharing a component
 

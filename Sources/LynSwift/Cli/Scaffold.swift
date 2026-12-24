@@ -8,27 +8,49 @@ enum Scaffold {
         return words.isEmpty ? "My App" : words.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
-    /// Writes an app into a folder, which may be there and hold other files, but not one of the app's own.
+    static let presets = ["default", "minimal", "api", "saas"]
+    /// What a folder may have that an app is made in
+    private static let notFiles: Set<String> = [".git", ".DS_Store"]
+
+    /// Writes an app into a new folder, or one without files (`.git` alone is fine).
     static func write(at dir: String, preset: String = "default", ext: String = SourceFile.extensions[0]) throws {
         guard SourceFile.extensions.contains(ext) else { throw SourceFile.unknown(ext) }
+        guard presets.contains(preset) else { throw LynFrameworkError("Unknown preset '\(preset)'. There are \(presets.joined(separator: ", "))") }
         let fm = FileManager.default
         let root = URL(fileURLWithPath: dir).standardizedFileURL.path
         var isFolder: ObjCBool = false
-        if fm.fileExists(atPath: root, isDirectory: &isFolder), !isFolder.boolValue { throw LynFrameworkError("\(dir) is a file, not a folder") }
-        let files = files(appName((root as NSString).lastPathComponent), preset, ext).map { (path: SourceFile.isSource($0.path) ? SourceFile.withoutExtension($0.path) + "." + ext : $0.path, text: $0.text) }
-        func full(_ path: String) -> String { (root as NSString).appendingPathComponent(path) }
-        let there = files.map(\.path).filter { !$0.hasSuffix(".gitkeep") && fm.fileExists(atPath: full($0)) }
-        if !there.isEmpty { throw LynFrameworkError("\(dir) has \(there.joined(separator: ", ")) already: nothing was changed. Make the app in another folder, or move what is there first") }
-        for (path, text) in files {
-            try fm.createDirectory(atPath: (full(path) as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-            if path == ".env" { // (nobody else on this computer reads the key)
-                guard fm.createFile(atPath: full(path), contents: Data(text.utf8), attributes: [.posixPermissions: 0o600]) else { throw LynFrameworkError("Can't write \(full(path))") }
-            } else { try text.write(toFile: full(path), atomically: true, encoding: .utf8) }
+        if fm.fileExists(atPath: root, isDirectory: &isFolder) {
+            if !isFolder.boolValue { throw LynFrameworkError("\(dir) is a file, not a folder") }
+            let there = try fm.contentsOfDirectory(atPath: root).filter { !notFiles.contains($0) }.sorted()
+            if !there.isEmpty {
+                throw LynFrameworkError("\(dir) has \(there.prefix(5).joined(separator: ", "))\(there.count > 5 ? " and \(there.count - 5) more" : "") already: nothing was changed. Make the app in another folder, or move what is there first")
+            }
         }
+        for (name, text) in files(appName((root as NSString).lastPathComponent), preset, ext) {
+            let path = SourceFile.isSource(name) ? SourceFile.withoutExtension(name) + "." + ext : name, full = (root as NSString).appendingPathComponent(path)
+            try fm.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            // (nobody else on this computer reads the key, from its first byte on)
+            try Files.writeNew(text, to: full, mode: path == ".env" ? 0o600 : 0o666)
+        }
+    }
+
+    /// What to do after `lyns new`: each line works when it is copied.
+    static func nextSteps(_ dir: String, _ preset: String, lyns: String, port: Int = 8080) -> String {
+        let at = "http://127.0.0.1:\(port)", isHere = URL(fileURLWithPath: dir).standardizedFileURL.path == URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
+        var steps = isHere ? [] : ["cd \(Shell.quote(dir))"]
+        if preset != "minimal" { steps.append("\(lyns) migrate") }
+        steps.append("\(lyns) serve")
+        let app = preset == "api" ? "\(at)/api/health" : "\(at)/"
+        let more = preset == "api" || preset == "minimal" ? "" : "\nSign up at \(at)/register: no account is made in advance."
+        return "Next:\n" + steps.map { "  \($0)\n" }.joined() + "Then open \(app), and Studio at \(at)/_lyn/studio.\(more)"
     }
 
     private static func files(_ name: String, _ preset: String, _ ext: String) -> [(path: String, text: String)] {
         let quoted = name.map { "\"\\$".contains($0) ? "\\\($0)" : String($0) }.joined()
+        let hasAccounts = preset == "default" || preset == "saas"
+        let links = (hasAccounts ? ["{Auth.check() ? <a href=\"/dashboard\">Dashboard</a> : <a href=\"/login\">Sign in</a>}"] : [])
+            + (preset == "saas" ? ["{Auth.check() ? <a href=\"/projects\">Projects</a> : nil}", "{Auth.check() ? <a href=\"/settings\">Settings</a> : nil}"] : [])
+        let nav = links.map { "\n                " + $0 }.joined()
         var out: [(String, String)] = [
             ("lyn.json", """
             {
@@ -62,9 +84,11 @@ enum Scaffold {
             !.env.example
             .lyn-cache/
             dist/
-            database/*.sqlite
-            database/*.sqlite-*
+            build/
+            *.sqlite
+            *.sqlite-*
             storage/
+            .DS_Store
             *.pem
             *.key
 
@@ -73,13 +97,16 @@ enum Scaffold {
             import LynSwift
 
             /// Runs before the app serves its first request: sign-in, middleware, jobs, scheduled tasks and mail go here.
-            func bootstrap(_ app: LynApp) throws {
+            func bootstrap(_ app: LynApp) throws {\(hasAccounts ? "\n    // @Auth(\"admin\"), as on a page made by `lyns make:crud User`: the accounts whose role is admin now, not when they signed in\n    Auth.defineGate(\"admin\") { user, _ in (try? db(\"users\").where(\"id\", user[\"id\"] ?? .null).first())?[\"role\"]?.stringValue == \"admin\" }" : "")
             }
 
             """),
             ("public/app.css", """
             body { font-family: ui-sans-serif, system-ui, sans-serif; max-width: 860px; margin: 40px auto; padding: 0 20px; color: #0f172a; background: #f8fafc; }
             nav { display: flex; gap: 14px; margin-bottom: 24px; }
+            .error { color: #b91c1c; }
+            label { display: block; margin-bottom: 12px; }
+            input { display: block; padding: 8px; border: 1px solid #cbd5e1; border-radius: 8px; }
             .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0, 0, 0, .05); }
             button { background: #0284c7; color: #fff; border: 0; padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
 
@@ -134,8 +161,8 @@ enum Scaffold {
                     <div class="shell">
                         <nav>
                             <a href="/">Home</a>
-                            <a href="/about">About (0 JS)</a>
-                            <a href="/_lyn/studio">Studio</a>
+                            <a href="/about">About (0 JS)</a>\(nav)
+                            {Env.isProduction() ? nil : <a href="/_lyn/studio">Studio</a>}
                         </nav>
                         <main>{children}</main>
                     </div>
@@ -151,7 +178,7 @@ enum Scaffold {
             }
 
             func Index() -> LynNode {
-                Page.title("Home")
+                Page.title(\(swiftLiteral(name)))
                 var name = state("Swift")
                 var answer = state("")
                 return (
@@ -194,21 +221,23 @@ enum Scaffold {
                 )
             }
 
+            """),
+            ("ui/pages/not_found.lyns", """
+            import LynSwift
+
+            func NotFound() -> LynNode {
+                Page.title("Not found")
+                return (
+                    <article class="card">
+                        <h1>This page isn't here</h1>
+                        <p><a href="/">Home</a></p>
+                    </article>
+                )
+            }
+
             """)
         ]
         if preset == "minimal" { return out + [("database/migrations/.gitkeep", "")] }
-        return out + [("database/migrations/2026_01_01_000001_create_users_table.sql", """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name VARCHAR(160) NOT NULL,
-                email VARCHAR(190) NOT NULL UNIQUE,
-                password VARCHAR(255) NOT NULL,
-                role VARCHAR(64) NOT NULL DEFAULT 'member',
-                created_at TEXT NULL
-            );
-            -- down
-            DROP TABLE IF EXISTS users;
-
-            """)]
+        return out + accounts + (preset == "saas" ? projects : [])
     }
 }

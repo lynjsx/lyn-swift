@@ -1,6 +1,6 @@
 {
   "name": "lyn-swift-runtime",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Browser runtime builder for Lyn-Swift (.lyns); not required at runtime.",
   "scripts": {

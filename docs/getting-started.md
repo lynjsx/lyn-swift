@@ -5,21 +5,30 @@ returns markup. The server renders it to HTML. The parts that react to state are
 
 ## Requirements
 
-- **macOS 14 or newer, or Linux.** Lyn Swift is tested on Ubuntu 24.04 with an x86-64 processor.
-- **Swift 6.0 or newer.** On a Mac that is Xcode 16 or its command line tools, on Linux [Swift's own download](https://www.swift.org/install/linux/). `lyns` compiles your app with it.
+- **macOS 14 or newer, or Linux.** Lyn Swift is tested on Ubuntu 24.04, with x86-64 and ARM processors.
+- **Swift 6.0 or newer.** `lyns` compiles your app with it. On a Mac that is Xcode 16 or its command line tools: `xcode-select --install`. On Ubuntu it is in none of the system's packages: see [Linux](#linux).
 - **Node.js** only for [browser tests](testing.md#clicking-through-a-page) and to work on Lyn Swift itself. Apps don't need it.
 
 Lyn Swift has no package dependencies. SQLite and the cryptography come with macOS.
 
 ### Linux
 
-There they are the system's SQLite and OpenSSL 3. Building needs their header files, and those of curl:
+There they are the system's SQLite and OpenSSL 3. On Ubuntu 24.04 this installs what Swift needs, and the header files of those two:
 
 ```bash
-sudo apt install libssl-dev libsqlite3-dev libcurl4-openssl-dev
+sudo apt install binutils git gnupg2 libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libncurses-dev libpython3-dev \
+  libsqlite3-0 libstdc++-13-dev libxml2-dev libz3-dev pkg-config tzdata zip unzip zlib1g-dev libssl-dev libsqlite3-dev
 ```
 
-Swift's own list of packages (`binutils`, `libstdc++-13-dev` and so on) is on its download page. The `swift:6.4-noble` container has all but `libssl-dev` and `libsqlite3-dev`.
+Then Swift itself, with [its own installer](https://www.swift.org/install/linux/), which asks before it changes anything:
+
+```bash
+curl -O https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz
+tar zxf swiftly-$(uname -m).tar.gz && ./swiftly init
+. ~/.local/share/swiftly/env.sh        # or open a new terminal
+```
+
+The `swift:6.4-noble` container has all but `libssl-dev` and `libsqlite3-dev`.
 A server that only runs a built app needs less: see [Building and Deploying](building-and-deploying.md#on-linux).
 
 ## Install
@@ -31,26 +40,38 @@ git clone https://github.com/lynjsx/lyn-swift
 cd lyn-swift && swift build -c release
 export PATH="$PWD/bin:$PATH"
 lyns version
-# lyn-swift 0.6.0 (.lyns)
+# lyn-swift 0.7.0 (.lyns)
 ```
+
+The `export` counts for this terminal: put the line, with the whole path, into `~/.zshrc` or `~/.bashrc` to keep it, or link the command into a folder that is on your `PATH`:
+`ln -s "$PWD/bin/lyns" /usr/local/bin/lyns`. Without either, `lyns new` prints the whole path in what to do next.
 
 Keep the folder: `lyns` compiles your app together with the framework's sources in it. If you copy the `lyns` program somewhere else, set
 `LYN_SWIFT_ROOT` to the folder.
 
 ## Make an app
 
+Go out of the framework's folder first (`cd ..`), so that the app isn't in its repository.
+
 ```bash
 lyns new hello
-# Created Lyn-Swift (default) project in hello
+# Created Hello (default) in hello
+# Next: …
 cd hello
+lyns migrate
+# Ran 1 migration(s): 2026_01_01_000001_create_users_table.sql
 lyns serve
 # [lyns] building (the first build compiles Lyn-Swift too)
 # [lyns] built in 10.8 s
 # Lyn-Swift serving /Users/ann/hello at http://127.0.0.1:8080
 #   Studio: http://127.0.0.1:8080/_lyn/studio
+#   Admin:  http://127.0.0.1:8080/_lyn/admin
 ```
 
-Open `http://127.0.0.1:8080/`. `lyns serve` compiles the app and runs it, and does both again when you save a file. A change takes a few
+Open `http://127.0.0.1:8080/`. People sign up at `/register` and in at `/login`, and `/dashboard` is for those who did. There is no account in advance. `--saas` adds projects and settings,
+`--minimal` leaves the accounts out, and `--api` makes endpoints without pages.
+
+`lyns serve` compiles the app and runs it, and does both again when you save a file. A change takes a few
 seconds. Stop it with Ctrl+C.
 
 ## The first page
@@ -103,7 +124,7 @@ hello/
   lyn.json              configuration
   .env                  secrets and settings of this machine (don't commit it)
   app/                  optional: plain Swift files, such as bootstrap.swift
-  database/migrations/  SQL files for `lyns migrate`
+  database/migrations/  SQL files for `lyns migrate`: the table `users`
   public/               files served as they are: /app.css is public/app.css
   ui/
     api/                JSON endpoints (any folder name will do)
@@ -238,7 +259,7 @@ Lyn. A server function can't be `async` either. See [Limits](limits.md#swift).
 
 ```bash
 lyns check
-# OK: 3 source file(s) checked with 0 errors.
+# OK: 8 source file(s) checked with 0 errors. (Mistakes that only the Swift compiler sees show in lyns serve and lyns build.)
 ```
 
 `lyns check` finds mistakes in markup and in code for the browser, in under a second. Mistakes that only the Swift compiler sees, such as a
@@ -247,6 +268,15 @@ wrong type on the server, show up in `lyns serve` and `lyns build`, with the `.l
 ```text
 /Users/ann/hello/ui/pages/index.lyns:5:1: cannot convert value of type 'String' to specified type 'Int'
 ```
+
+## A page over a table
+
+```bash
+lyns make:crud Tea --fields=name:string,price:float
+lyns migrate
+```
+
+This writes the page `/teas` and the migration of its table, and prints who may open the page: here whoever is signed in. See [UI Components](ui-components.md#a-page-over-a-table).
 
 ## Next
 

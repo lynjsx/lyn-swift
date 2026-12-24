@@ -11,9 +11,24 @@ public enum CompiledApp {
       schedule:list | schedule:run | schedule:work
     """
 
+    static let commands = ["migrate", "migrate:rollback", "migrate:status", "queue:work", "queue:status", "queue:failed", "queue:retry", "schedule:list", "schedule:run", "schedule:work"]
+    /// Of the app, of its commands, and of the programs that start it. Those with a value end in `=`
+    private static let options = ["--port=", "--host=", "--dir=", "--admin", "--service=", "--no-hot", "--status=", "--supervised", "--render=", "--path=", "--steps=",
+                                  "--queue=", "--max-jobs=", "--stop-when-empty", "--once", "--json", RunNow.flag]
+
+    /// Refuses a command or an option that no app has: a misspelled one would serve.
+    private static func check(_ args: [String]) throws {
+        if let command = args.first, !command.hasPrefix("-"), !commands.contains(command) { throw LynFrameworkError("Unknown command '\(command)'. There are \(commands.joined(separator: ", ")) (see --help)") }
+        for arg in args where arg.hasPrefix("--") && !options.contains(where: { $0.hasSuffix("=") ? arg.hasPrefix($0) || arg + "=" == $0 : arg == $0 }) {
+            throw LynFrameworkError("Unknown option \(arg.prefix { $0 != "=" }) (see --help)")
+        }
+    }
+
     /// dir: the project's folder, or nil for the one it is started in (or `--dir`).
+    /// - name: the app's name, for where lyn.json isn't
+    /// - isBuilt: made by `lyns build`: production, unless APP_ENV or LYN_ENV says otherwise
     public static func main(
-        arguments: [String] = CommandLine.arguments, dir: String? = nil,
+        arguments: [String] = CommandLine.arguments, dir: String? = nil, name: String? = nil, isBuilt: Bool = false,
         permissions: [(key: String, kind: String, file: String, line: Int)] = [],
         register: (RouteTable) throws -> Void, bootstrap: (LynApp) throws -> Void = { _ in }
     ) -> Int32 {
@@ -23,9 +38,12 @@ public enum CompiledApp {
         if args.contains("--help") || args.contains("-h") { print(usage); return 0 }
         RemoteDemo.launcher.current = Bundle.main.executablePath
         do {
+            try check(args)
             let root = dir ?? CliApplication.flagValue("--dir", in: args) ?? FileManager.default.currentDirectoryPath
             guard FileManager.default.changeCurrentDirectoryPath(root) else { throw LynFrameworkError("No such folder: \(root)") }
             let project = LynProject(rootDir: root)
+            project.builtName.current = name
+            if isBuilt { Env.isProductionByDefault.current = true }
             let studioRun = args.first { $0.hasPrefix(RunNow.flag) }
             if !args.contains("--supervised") && studioRun == nil { project.announce() } // (`lyns serve` did)
             if let p = project.config.problem { throw p }
@@ -40,7 +58,7 @@ public enum CompiledApp {
             if !Db.isConnected() { Db.register(dsn: project.config.dsn) }
             let command = args.first ?? ""
             if args.contains("--supervised") { exitWithParent() }
-            if command.hasPrefix("migrate") { return try AppCommands.migrate(command, Array(args.dropFirst())) }
+            if command.hasPrefix("migrate") { return try AppCommands.migrate(command, Array(args.dropFirst()), in: project) }
             let app = LynApp(project: project)
             try register(app.routes)
             try bootstrap(app)
@@ -58,6 +76,10 @@ public enum CompiledApp {
                 app.buildStatus = CliApplication.flagValue("--status", in: args)
                 if !args.contains("--no-hot") { try app.hot() }
                 try app.enableStudio()
+                // (for a browser at this computer only, and for admins once there are accounts)
+                if app.adminPanel == nil && Env.get("LYN_SERVICE") == nil { _ = try? app.enableAdmin() }
+            } else if (Env.get("APP_KEY") ?? "").utf8.count < Env.minSecretBytes {
+                Terminal.error("[lyn] Warning: APP_KEY is \((Env.get("APP_KEY") ?? "").isEmpty ? "missing" : "shorter than \(Env.minSecretBytes) bytes"), so what is signed with it (tokens, OAuth, storage links) fails. Put one into .env or the environment: openssl rand -hex 32\n")
             }
             if args.contains("--admin") && app.adminPanel == nil { try app.enableAdmin() }
 
