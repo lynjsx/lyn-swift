@@ -177,6 +177,11 @@ final class FullStackBatteriesTests: LynTestCase {
         let z1 = ZIndex.next("modal")
         XCTAssertEqual(z1, 501)
         XCTAssertTrue(ZIndex.release("modal", value: z1))
+        // A component's body asks once for each page view, and nothing on the server gives the number back
+        ZIndex.reset()
+        for i in 0..<500 { XCTAssertEqual(ZIndex.next("modal"), 501 + i % 99) }
+        XCTAssertLessThanOrEqual(ZIndex.stack("modal").count, 99)
+        ZIndex.reset()
     }
 
     func testAdminConsoleRbacLspUiKitAndLiveTcpHttpServer() throws {

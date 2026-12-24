@@ -16,6 +16,11 @@ public enum CliApplication {
             return 0
         }
         let rest = Array(args.dropFirst())
+        // Asked for how a command is used: it isn't run (`lyns migrate --help` ran the migrations)
+        if let asked = cmd == "help" ? rest.first : rest.contains(where: { $0 == "--help" || $0 == "-h" }) ? cmd : nil, let text = usage(of: asked) {
+            print(text)
+            return 0
+        }
         do {
             switch cmd {
             case "-h", "--help", "help":
@@ -61,49 +66,65 @@ public enum CliApplication {
         }
     }
 
-    public static func printUsage() {
-        print("""
-        Lyn-Swift CLI (lyns v\(version)) — Full-stack reactive Swift web apps (.lyns, .lswift)
-
-        Usage: lyns <command> [options]
-
-        Project & Build:
-          new <dir> [--minimal|--api|--saas] [--ext=lyns|lswift]
-                                                Scaffold a new Lyn-Swift project
-          check [dir] [--format=text|github|json] Check all source files for errors
-          list [dir] [--json]                   List pages, endpoints, components, RPCs
-          serve [dir] [--host --port --admin --service NAME --no-hot]  Build the project's app and run it; rebuild on changes
-          serve [dir] --split [--replicas=1]    The same, with each @Service in a program of its own
-          build [dir] [--out=dist]              Build the app as one program, dist/app
-          compile <file.lyns> [--out-swift --out-js]
-          cache [dir]                           Compile and freeze production cache
-          clear [dir]                           Delete compiled .lyn-cache
-
-        Database, Queue & Scheduler:
-          migrate [dir] [--path=database/migrations]  Run pending SQL migrations
-          migrate:rollback [dir] [--steps=1]    Rollback last migration batch
-          migrate:status [dir]                  Show migration status
-          queue:work [dir] [--queue=high,default --max-jobs=N --stop-when-empty]
-                                                Run the app's jobs until you stop it
-          queue:status [dir]                    Show queue metrics
-          queue:failed [dir]                    List dead-letter failed jobs
-          queue:retry <id|all> [dir]            Retry failed job(s)
-          schedule:list | schedule:run | schedule:work [dir] [--once]
-                                                The app's tasks: list them, run those that are due, or run them every minute
-
-        Generators, UI Kit, Mesh & Tooling:
-          make <Name> [dir] [--island]          Create a component
-          make:model <Name> [dir] [-m]          Create a model in app/models (+ migration)
-          make:crud <Model> [dir] [--fields=… --virtual --public --force]
-                                                A page to find, add, change and delete a table's rows
-          make:migration <name> [dir]           Create timestamped SQL migration
-          ui:list | ui:add <Name> | ui:export <file> | ui:install <bundle>
-          split:plan [dir] [--replicas=1]       Print microservice --split topology
-          service:keygen [name]                 Generate Ed25519 microservice keypair
-          lsp                                   Start LSP 3.17 server on stdio
-          hmr                                   Show native SSE HMR status
-        """)
+    /// The lines of the usage about one command, or nil when there is no such command.
+    static func usage(of command: String) -> String? {
+        var lines: [Substring] = [], isIt = false
+        for line in usage.split(separator: "\n") {
+            let indent = line.prefix { $0 == " " }.count
+            // (a line that begins further right goes on with the one above)
+            if indent <= 2 {
+                let names = line.dropFirst(2).components(separatedBy: " | ").map { $0.prefix { $0 != " " } }
+                isIt = indent == 2 && names.contains { $0 == command }
+            }
+            if isIt { lines.append(line) }
+        }
+        if lines.isEmpty { return nil }
+        return "Usage: lyns <command> [options]\n\n\(lines.joined(separator: "\n"))\n\nEvery command: lyns --help."
     }
+
+    public static func printUsage() { print(usage) }
+
+    static let usage = """
+    Lyn-Swift CLI (lyns v\(version)) — Full-stack reactive Swift web apps (.lyns, .lswift)
+
+    Usage: lyns <command> [options]
+
+    Project & Build:
+      new <dir> [--minimal|--api|--saas] [--ext=lyns|lswift]
+                                            Scaffold a new Lyn-Swift project
+      check [dir] [--format=text|github|json] Check all source files for errors
+      list [dir] [--json]                   List pages, endpoints, components, RPCs
+      serve [dir] [--host --port --admin --service NAME --no-hot]  Build the project's app and run it; rebuild on changes
+      serve [dir] --split [--replicas=1]    The same, with each @Service in a program of its own
+      build [dir] [--out=dist]              Build the app as one program, dist/app
+      compile <file.lyns> [--out-swift --out-js]
+      cache [dir]                           Compile and freeze production cache
+      clear [dir]                           Delete compiled .lyn-cache
+
+    Database, Queue & Scheduler:
+      migrate [dir] [--path=database/migrations]  Run pending SQL migrations
+      migrate:rollback [dir] [--steps=1]    Rollback last migration batch
+      migrate:status [dir]                  Show migration status
+      queue:work [dir] [--queue=high,default --max-jobs=N --stop-when-empty]
+                                            Run the app's jobs until you stop it
+      queue:status [dir]                    Show queue metrics
+      queue:failed [dir]                    List dead-letter failed jobs
+      queue:retry <id|all> [dir]            Retry failed job(s)
+      schedule:list | schedule:run | schedule:work [dir] [--once]
+                                            The app's tasks: list them, run those that are due, or run them every minute
+
+    Generators, UI Kit, Mesh & Tooling:
+      make <Name> [dir] [--island]          Create a component
+      make:model <Name> [dir] [-m]          Create a model in app/models (+ migration)
+      make:crud <Model> [dir] [--fields=… --virtual --public --force]
+                                            A page to find, add, change and delete a table's rows
+      make:migration <name> [dir]           Create timestamped SQL migration
+      ui:list | ui:add <Name> | ui:export <file> | ui:install <bundle>
+      split:plan [dir] [--replicas=1]       Print microservice --split topology
+      service:keygen [name]                 Generate Ed25519 microservice keypair
+      lsp                                   Start LSP 3.17 server on stdio
+      hmr                                   Show native SSE HMR status
+    """
 
     // MARK: - Scaffolding (`lyns new`)
 

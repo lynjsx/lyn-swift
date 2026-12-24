@@ -1,6 +1,6 @@
 # Command Line
 
-`lyns` with no arguments, or `lyns --help`, lists the commands. `[dir]` is the app's folder, and the current one if you leave it out.
+`lyns` with no arguments, or `lyns --help`, lists the commands; `lyns serve --help` shows one of them and runs nothing. `[dir]` is the app's folder, and the current one if you leave it out.
 
 ## The app
 

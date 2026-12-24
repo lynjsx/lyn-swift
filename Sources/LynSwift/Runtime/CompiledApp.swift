@@ -2,6 +2,15 @@ import Foundation
 
 /// The app `lyns serve` and `lyns build` make: a program with the project's own Swift in it, which serves it.
 public enum CompiledApp {
+    static let usage = """
+    A Lyn-Swift app. Without a command it serves:
+      [--port 8080] [--host 127.0.0.1] [--dir the/app's/folder] [--admin] [--service NAME]
+    Commands, with --dir as well:
+      migrate | migrate:rollback [--steps=1] | migrate:status
+      queue:work [--queue=high,default --max-jobs=N --stop-when-empty] | queue:status | queue:failed | queue:retry <id|all>
+      schedule:list | schedule:run | schedule:work
+    """
+
     /// dir: the project's folder, or nil for the one it is started in (or `--dir`).
     public static func main(
         arguments: [String] = CommandLine.arguments, dir: String? = nil,
@@ -11,6 +20,7 @@ public enum CompiledApp {
         var args = Array(arguments.dropFirst())
         if args.isEmpty, let page = RemoteDemo.pageToShow() { args = ["--render", page] }
         if args.first == RemoteDemo.jailFlag { return RemoteDemo.jail(Array(args.dropFirst())) }
+        if args.contains("--help") || args.contains("-h") { print(usage); return 0 }
         RemoteDemo.launcher.current = Bundle.main.executablePath
         do {
             let root = dir ?? CliApplication.flagValue("--dir", in: args) ?? FileManager.default.currentDirectoryPath

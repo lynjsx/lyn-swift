@@ -15,6 +15,10 @@ public enum ZIndex {
         "tooltip": 800
     ]
 
+    /// How far the numbers of a layer go, as many as fit below the next one of the default layers. After that they begin
+    /// again: neither they nor the memory they take grow for as long as the server runs.
+    private static let maxOpen = 99
+
     private struct State {
         var layers: [String: Int] = ZIndex.defaultLayers
         var stacks: [String: [Int]] = [:]
@@ -42,7 +46,11 @@ public enum ZIndex {
         state.withLock { st in
             let base = st.layers[layer] ?? 500
             let top = st.stacks[layer]?.max() ?? base
-            let val = top + 1
+            var val = top + 1
+            if val > base + maxOpen { // nothing on the server gives them back: they came from components, one for each page view
+                st.stacks[layer] = nil
+                val = base + 1
+            }
             st.stacks[layer, default: []].append(val)
             return val
         }

@@ -10,7 +10,7 @@ enum TestPages {
             "ui/guards.lyns": guards, "ui/pages/staff/layout.lyns": "import LynSwift\n\n@Auth\nfunc StaffLayout(children: LynNode) -> LynNode { return (<div class=\"staff\">{children}</div>) }\n",
             "ui/pages/staff/index.lyns": "import LynSwift\n\nfunc Staff() -> LynNode { return (<p>staff only</p>) }\n",
             "ui/rows.lyns": rows, "database/migrations/001_notes.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\n-- down\nDROP TABLE notes;\n", "ui/pages/home.lyns": home,
-            "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity, "ui/pages/filled.lyns": filled, "ui/pages/typed.lyns": typed
+            "ui/shared.lyns": shared, "ui/pages/own.lyns": own, "ui/pages/parts.lyns": parts, "ui/pages/parity.lyns": parity, "ui/pages/filled.lyns": filled, "ui/pages/typed.lyns": typed, "ui/pages/shapes.lyns": shapes
         ]
         for (name, c) in conditions {
             out["ui/pages/\(name).lyns"] = "import LynSwift\n\n@Route(\"/\(name)\")\nfunc P\(name)() -> LynNode {\n    var n = state(0)\n\(c.body)\n}\n"
@@ -216,6 +216,35 @@ enum TestPages {
     }
     """
 
+    /// A key for a JSON value of every kind
+    static let shapes = """
+    import LynSwift
+
+    @Route("/shapes")
+    func Shapes() -> LynNode {
+        var list: LynValue = state(LynValue.array(["x"]))
+        var text: LynValue = state(LynValue.string("ab"))
+        var number: LynValue = state(LynValue.int(5))
+        var none: LynValue = state(LynValue.null)
+        var empty: LynValue = state(LynValue.null)
+        var object: LynValue = state(LynValue.object([("a", 1), ("b", 2)]))
+        func set() {
+            list["k"] = "v"
+            text["k"] = "v"
+            number["k"] = "v"
+            none["k"] = "v"
+            object["k"] = "v"
+        }
+        func drop() {
+            list["k"] = nil
+            text["k"] = nil
+            number["k"] = nil
+            object["a"] = nil
+            empty["k"] = nil
+        }
+        return (<main><p id="label">{list.coercedString} {text.coercedString} {number.coercedString} {none.coercedString} {object.coercedString} {empty.isNull ? "still null" : "no"}</p><button id="set" onClick={set}>set</button><button id="drop" onClick={drop}>drop</button></main>)
+    }
+    """
     static let own = """
     import LynSwift
 

@@ -11,7 +11,7 @@ final class CompiledAppTests: LynTestCase {
     static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
 
     struct Seen { let label: String?; let title: String; let html: String }
-    struct Page { let uri: String; let source: String; let seen: [Seen]; let errors: [String] }
+    struct Page { let uri: String; let source: String; let seen: [Seen]; let errors: [String]; let said: [String] }
 
     /// The app, built once for these tests.
     final class Running: @unchecked Sendable {
@@ -105,7 +105,7 @@ final class CompiledAppTests: LynTestCase {
             out[uri] = Page(
                 uri: uri, source: v["source"]!.stringValue!,
                 seen: v["seen"]!.arrayValue!.map { Seen(label: $0["label"]?.stringValue, title: $0["title"]!.stringValue!, html: $0["html"]!.stringValue!) },
-                errors: v["errors"]!.arrayValue!.compactMap(\.stringValue)
+                errors: v["errors"]!.arrayValue!.compactMap(\.stringValue), said: v["said"]!.arrayValue!.compactMap(\.stringValue)
             )
         }
         return out
@@ -256,6 +256,21 @@ final class CompiledAppTests: LynTestCase {
 
     // MARK: The app's own jobs
 
+    func testTheAppsProgramTellsHowItIsUsed() throws {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: try app().process.executableURL!.path)
+        p.arguments = ["--help"]
+        p.standardOutput = out
+        try p.run()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if p.isRunning { p.terminate() } } // (it served)
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+        XCTAssertTrue(text.contains("[--port 8080]") && text.contains("queue:work"), text)
+        XCTAssertTrue(try command(["migrate", "--help"]).out.contains("migrate:status"))
+        XCTAssertTrue(try command(["migrate:status"]).out.contains("[pending] 001_notes"), "asking for help ran it")
+    }
+
     /// Runs the app's program with a command, and gives what it printed.
     private func command(_ args: [String]) throws -> (status: Int32, out: String) {
         let p = Process()
@@ -311,6 +326,16 @@ final class CompiledAppTests: LynTestCase {
             XCTAssertEqual(browser.count, TestPages.expressions.count)
             for (i, e) in TestPages.expressions.enumerated() { XCTAssertEqual(browser[i], first[i], "\(e) for n = \(n)") }
         }
+    }
+
+    /// As `LynValue` does on the server: null becomes an object, and what is no object stays as it was, with a line that says so.
+    func testAKeyForAJSONValueThatIsNoObject() throws {
+        let p = try drive([("/shapes", ["#set", "#drop"])])["/shapes"]!
+        XCTAssertEqual(p.seen.map { $0.label ?? "none" }, [
+            #"["x"] ab 5  {"a":1,"b":2} still null"#, #"["x"] ab 5 {"k":"v"} {"a":1,"b":2,"k":"v"} still null"#, #"["x"] ab 5 {"k":"v"} {"b":2,"k":"v"} still null"#
+        ])
+        XCTAssertEqual(p.errors, [])
+        XCTAssertEqual(p.said, Array(repeating: #"LynValue: this isn't an object, so "k" isn't set"#, count: 6))
     }
 
     func testComponentsListsAndFormsInTheBrowser() throws {

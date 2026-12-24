@@ -15,6 +15,8 @@ async function drive(page) {
   const body = await res.text();
   const b = installBrowser({ [page.uri]: { status: res.status, headers: Object.fromEntries(res.headers), body } }, page.uri, spec.origin);
   let calls = 0;
+  const said = [], print = console.error;
+  console.error = (...a) => { said.push(a.map(String).join(' ')); print(...a); };
   global.fetch = async (url, init) => {
     calls++;
     try {
@@ -48,7 +50,8 @@ async function drive(page) {
     await rest();
     seen.push(see());
   }
-  return { uri: page.uri, status: res.status, source: body, seen, errors: b.errors.map((e) => String((e && e.error) || e)) };
+  console.error = print;
+  return { uri: page.uri, status: res.status, source: body, seen, said, errors: b.errors.map((e) => String((e && e.error) || e)) };
 }
 
 (async () => {
