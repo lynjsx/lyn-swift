@@ -6,7 +6,7 @@ import Foundation
 /// `make:migration`, `queue:work|status|failed|retry`, `schedule:list|run|work`, `split:plan`,
 /// `service:keygen`, `ui:list|add|export|install`, `lsp`, `hmr`.
 public enum CliApplication {
-    public static let version = "0.5.3"
+    public static let version = "0.6.0"
 
     @discardableResult
     public static func run(args rawArgs: [String]) -> Int32 {

@@ -111,7 +111,7 @@ The code of event handlers runs in the browser and isn't Swift that `swiftc` see
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lyns lsp
 # Content-Length: 327
 #
-# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-swift-lsp","version":"0.5.3"}}}
+# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-swift-lsp","version":"0.6.0"}}}
 ```
 
 ## Checks elsewhere
