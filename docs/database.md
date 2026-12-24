@@ -114,7 +114,7 @@ print(mine)
 | `sum(column)`, `avg(column)`, `min(column)`, `max(column)` | `sum` is 0 without rows, the others `nil` |
 | `paginate(page:, perPage:)` | `data`, `total`, `page`, `perPage`, `lastPage`. At most 1000 a page |
 | `insert(row)` | Returns the new id |
-| `update(row)`, `delete()`, `increment(column, by: 1)`, `decrement(…)` | Return the number of rows. **Without a `where` they change every row** |
+| `update(row)`, `delete()`, `increment(column, by: 1)`, `decrement(…)` | Return the number of rows. **Without a `where` they change every row.** After `limit`, `offset`, `join` or `groupBy` they throw and change nothing: read the ids first, then `whereIn("id", ids)` |
 | `upsert(row, uniqueBy: ["email"])` | Insert, or update the row with the same `email` |
 
 Conditions are joined with `AND` and `OR` from left to right, without parentheses. For anything the builder can't say, write SQL with `?` for

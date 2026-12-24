@@ -42,7 +42,7 @@ Functions that start with a small letter are [server functions](#server-function
 | Write | For |
 | --- | --- |
 | `<p>{name}</p>` | A value, escaped: String, Int, Double, Bool, `LynValue`, markup, arrays and Optionals of these. `nil` shows nothing |
-| `<img src={url} alt="Photo" />` | Attributes: a Swift expression in braces, or text in quotes. Quoted text doesn't interpolate: write `title={"Hi \(name)"}` |
+| `<img src={url} alt="Photo" />` | Attributes: a Swift expression in braces, or text in quotes. Quoted text doesn't interpolate: write `title={"Hi \(name)"}`. A backslash stays (`pattern="\d+"`), but `\"`, `\\`, `\n`, `\t` and `\r` are what they are in Swift |
 | `<>…</>` | Several elements without one around them |
 | `<input disabled />` | An attribute that is `true`. One that is `false` or `nil` is left out |
 | `class={["tab", open ? "on" : ""]}` | Several classes |

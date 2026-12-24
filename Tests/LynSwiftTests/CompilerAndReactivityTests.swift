@@ -78,6 +78,25 @@ final class CompilerAndReactivityTests: LynTestCase {
         XCTAssertFalse(prelude.contains("nl2br"))
     }
 
+    func testABackslashInQuotedTextStays() throws {
+        let src = #"""
+        func Field() -> LynNode {
+            var open = state(true)
+            return (
+                <form onClick={() => open = !open}>
+                    <input pattern="\d+\.\w" title="a \"b\" c" />
+                    {open ? <input pattern='\d\\s' /> : nil}
+                </form>
+            )
+        }
+        """#
+        let compiled = try FileCompiler.compile(source: src, filePath: "Field.lyns")
+        for (code, form) in [(compiled.swiftCode, "server"), (compiled.jsCode, "browser")] {
+            XCTAssertTrue(code.contains(#"\\d\\s"#), "\(form): \(code)")
+        }
+        XCTAssertTrue(compiled.swiftCode.contains(#"\\d+\\.\\w"#), compiled.swiftCode)
+    }
+
     func testJsxSecurityCompileErrorsH25() {
         // srcdoc={...} forbidden
         let srcdocSource = """
