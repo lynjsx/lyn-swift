@@ -408,9 +408,9 @@ final class StudioActivityTests: ServerTestCase {
         // Files that aren't one of ours are left out, those that a process left half written go
         let folder = f.app.project!.cacheDir + "/studio/mail"
         for (name, text) in [("9999999999999999-00000000.json", "{"), ("9999999999999998-00000000.json", "{\"sentAt\": 1}")] { try text.write(toFile: "\(folder)/\(name)", atomically: true, encoding: .utf8) }
-        try "x".write(toFile: folder + "/half.tmp", atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: folder + "/half.tmp")
-        XCTAssertEqual(try mails(f).first?["subject"], "big39"); XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/half.tmp"))
+        try "x".write(toFile: folder + "/0000000000000001-00000000.json.0123456789abcdef.tmp", atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: folder + "/0000000000000001-00000000.json.0123456789abcdef.tmp")
+        XCTAssertEqual(try mails(f).first?["subject"], "big39"); XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/0000000000000001-00000000.json.0123456789abcdef.tmp"))
         // One that is over a day old goes, though somebody looked all the time
         let old = "\(folder)/\(String(format: "%016lld", ActivityStore.now() - 25 * 3600 * 1_000_000))-00000000.json"
         try FileManager.default.removeItem(atPath: "\(folder)/9999999999999999-00000000.json")

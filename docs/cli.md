@@ -12,7 +12,7 @@
 | `lyns check [dir]` | Looks for mistakes: see [below](#check) |
 | `lyns list [dir]` | The pages and endpoints with their guards, and the functions that browser code calls. `--json` for tools |
 | `lyns compile <file.lyns>` | Prints the Swift that a file becomes. `--out-swift=file`, `--out-js=file` write it, and the JavaScript, to files |
-| `lyns clear [dir]` | Deletes `.lyn-cache/`. The next build compiles the framework again |
+| `lyns clear [dir]` | Deletes `.lyn-cache/`. Of a `cache` folder with another name only what Lyn made goes, and one that holds the app or one of its folders (`"cache": "app"`) is refused: nothing is deleted, and the command exits with `1`. The next build compiles the framework again |
 
 `lyns new` changes nothing if the folder has an app already: `hello has lyn.json, .env already: nothing was changed. …`
 

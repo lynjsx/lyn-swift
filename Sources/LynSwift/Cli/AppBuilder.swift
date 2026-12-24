@@ -64,6 +64,7 @@ public final class AppBuilder {
         if !errors.isEmpty { throw Failure(errors: errors, output: "") }
         try project.refresh(force: true)
 
+        try CacheFolder(path: project.cacheDir).claimApp(dir)
         let sources = (dir as NSString).appendingPathComponent("Sources/App")
         try fm.createDirectory(atPath: sources, withIntermediateDirectories: true)
         var files: [String: String] = [:]

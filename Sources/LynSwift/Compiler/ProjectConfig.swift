@@ -18,6 +18,8 @@ public struct LynProjectConfig: Sendable {
     /// What the generators' files end in, without the dot: "lyns" or "lswift" (the compiler reads both)
     public let fileExtension: String
     public let cacheDir: String
+    /// The cache folder as lyn.json has it, also when that can't be used
+    let cacheGiven: String
     public let publicDir: String
     /// "spa" or "mpa"
     public let navigation: String
@@ -78,6 +80,7 @@ public struct LynProjectConfig: Sendable {
         let migrations = reader.folder("migrations") ?? "database/migrations"
 
         var cache = reader.folder("cache") ?? ".lyn-cache"
+        let cacheGiven = cache
         // (`lyns clear` removes it)
         let cachePath = resolve(cache, in: root)
         if ([root] + (folders + [publicDir, database, migrations, components] + [pages].compactMap { $0 }).map { resolve($0, in: root) }).contains(where: { ($0 + "/").hasPrefix(cachePath == "/" ? "/" : cachePath + "/") }) {
@@ -119,7 +122,7 @@ public struct LynProjectConfig: Sendable {
 
         return LynProjectConfig(
             rootDir: root, name: name, sources: sources, sourceFolders: folders, pagesDir: pages, componentsDir: components, fileExtension: fileExtension,
-            cacheDir: resolve(cache, in: root), publicDir: resolve(publicDir, in: root), navigation: navigation, bootstrap: bootstrap,
+            cacheDir: resolve(cache, in: root), cacheGiven: cacheGiven, publicDir: resolve(publicDir, in: root), navigation: navigation, bootstrap: bootstrap,
             database: resolve(database, in: root), migrationsDir: resolve(migrations, in: root), port: port,
             problem: reader.problem, missingBootstrap: missing, wrongKeys: reader.wrongKeys, notices: notices
         )
