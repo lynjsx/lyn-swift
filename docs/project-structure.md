@@ -79,7 +79,7 @@ doesn't know are ignored; one that looks like a misspelled `bootstrap` is named,
 | `components` | The components folder: where `lyns ui:add`, Studio's UI kit and the generators put components | `components` in the first source folder |
 | `extension` | What the generators' files end in: `lyns` or `lswift`. Both are always read | `lyns` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Generated code, builds and Studio's lists. A folder of its own: `lyns clear` removes it | `.lyn-cache` |
+| `cache` | Generated code, builds and Studio's lists. A folder of its own: `lyns clear` removes it, unless it holds files of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | A Swift file with `func bootstrap(_ app: LynApp) throws`, which runs before the first request and before a job | none |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | `database/app.sqlite` |

@@ -45,7 +45,7 @@ enum Files {
         }
     }
 
-    private static func problem() -> String { String(cString: strerror(errno)) }
+    static func problem() -> String { String(cString: strerror(errno)) }
 
     /// The whole path of a file that is there, without symbolic links and `..`; nil when it isn't.
     static func real(_ path: String) -> String? {

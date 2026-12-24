@@ -186,7 +186,7 @@ enum RemoteDemo {
     /// Keeps the pages that were made last. Another one is made again when somebody looks at it.
     static func forgetOld(_ folder: String) {
         let fm = FileManager.default
-        let pages = ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".html") }.map { name -> (Date, String) in
+        let pages = ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).filter(CacheFolder.isDemo).map { name -> (Date, String) in
             let path = (folder as NSString).appendingPathComponent(name)
             return ((try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date ?? .distantPast, path)
         }
