@@ -40,10 +40,24 @@ public struct RpcError: Error, Sendable, LocalizedError {
 public struct LynFrameworkError: Error, Sendable, LocalizedError {
     public let message: String
     public let status: Int
+    /// What SQLite calls it (its extended result code), when it comes from the database
+    public private(set) var sqliteCode: Int32?
 
     public init(_ message: String, status: Int = 500) {
         self.message = message
         self.status = status
+    }
+
+    init(_ message: String, sqlite code: Int32) {
+        self.init(message)
+        sqliteCode = code
+    }
+
+    /// The same error with more in front of its message.
+    func said(in place: String) -> LynFrameworkError {
+        var e = LynFrameworkError("\(place): \(message)", status: status)
+        e.sqliteCode = sqliteCode
+        return e
     }
 
     public var errorDescription: String? { message }
@@ -122,28 +136,37 @@ public enum FilePermissions {
         path.utf8.lastIndex(of: UInt8(ascii: "/")).map { $0 == path.startIndex ? "/" : String(path[..<$0]) } ?? ""
     }
 
-    /// A folder for the app in the system's folder for temporary files.
-    ///
-    /// On macOS each user has a temporary folder of their own. On Linux it is /tmp, for all users: there the name has the
-    /// user's number in it, and `isOurs` says whether someone else made the folder first.
-    static func temporary(_ name: String) -> String {
-        let all = NSTemporaryDirectory() as NSString
+    /// The folder for temporary files, with a slash at its end: TMPDIR, or the system's. (The tests have one of their own.)
+    static let temporaryFolder = Locked(folder(ProcessInfo.processInfo.environment["TMPDIR"]))
+
+    static func folder(_ own: String?) -> String {
+        var isFolder: ObjCBool = false
+        guard let own, own.hasPrefix("/"), FileManager.default.fileExists(atPath: own, isDirectory: &isFolder), isFolder.boolValue else { return NSTemporaryDirectory() }
+        return own.hasSuffix("/") ? own : own + "/"
+    }
+
+    /// On macOS each user has a temporary folder of their own. Any other, such as Linux's /tmp, may be for all users.
+    private static func isForAll(_ folder: String) -> Bool {
         #if canImport(Darwin)
-        return all.appendingPathComponent(name)
+        return folder != NSTemporaryDirectory()
         #else
-        return all.appendingPathComponent("\(name)-\(geteuid())")
+        return true
         #endif
+    }
+
+    /// A folder for the app in the folder for temporary files. Where all users have that one, its name has the user's
+    /// number in it, and `isOurs` says whether someone else made it first.
+    static func temporary(_ name: String) -> String {
+        let all = temporaryFolder.current
+        return all + (isForAll(all) ? "\(name)-\(geteuid())" : name)
     }
 
     /// Whether nobody else can change what is in a folder that `temporary` named. (Yes for any other folder: the app chose it.)
     static func isOurs(_ path: String) -> Bool {
-        #if canImport(Darwin)
-        return true
-        #else
-        guard path.hasPrefix(NSTemporaryDirectory()) else { return true }
+        let all = temporaryFolder.current
+        guard isForAll(all) && path.hasPrefix(all) else { return true }
         var info = stat()
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == geteuid() && info.st_mode & 0o022 == 0
-        #endif
     }
 
     public static func writePrivateFile(_ data: Data, to path: String) throws {
@@ -152,12 +175,23 @@ public enum FilePermissions {
             try ensurePrivateDirectory(dir)
         }
         let tmp = "\(path).\(LynCrypto.randomHex(8)).tmp"
-        FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp)
-        if rename(tmp, path) != 0 {
-            try? FileManager.default.removeItem(atPath: tmp)
+        // (nobody else can read it, from its first byte on)
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        var isWhole = fd >= 0
+        if fd >= 0 {
+            isWhole = data.withUnsafeBytes { bytes in
+                var at = 0
+                while at < bytes.count {
+                    let n = Foundation.write(fd, bytes.baseAddress! + at, bytes.count - at)
+                    if n > 0 { at += n } else if errno != EINTR { return false }
+                }
+                return true
+            }
+            close(fd)
+        }
+        if !isWhole || rename(tmp, path) != 0 {
+            unlink(tmp)
             throw LynFrameworkError("Failed to atomically write file at \(path)")
         }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
     }
 }

@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// examples/roster, compiled and served: its pages, the rules for a shift, requests, jobs, and who may do what.
-final class RosterAppTests: XCTestCase {
+final class RosterAppTests: LynTestCase {
     func testShiftGrid() throws {
         let app = try RunningApp.example("roster")
         defer { app.stop() }
@@ -96,6 +96,15 @@ final class RosterAppTests: XCTestCase {
         try priya.rpc("switch_persona", args: [.int(3)]).assertOk()
         try priya.get("/").assertOk().assertSee("Staff View · Claim").assertDontSee("class=\"cell-add\"")
         try priya.rpc("delete_shift", args: [.int(Int64(openShiftId))]).assertStatus(403)
+        // Pay is for who manages the roster: for the others it isn't only hidden
+        try tester.get("/staff").assertSee(">Rate<").assertSee("href=\"/analytics\"")
+        try priya.get("/staff").assertOk().assertDontSee(">Rate<").assertDontSee("href=\"/analytics\"")
+        for (who, isShown) in [(tester, true), (priya, false)] {
+            let rates = try XCTUnwrap(try who.rpc("list_staff_directory").assertOk().rpcResult()["employees"]?.arrayValue).compactMap { $0["hourly_rate"]?.doubleValue }
+            XCTAssertGreaterThan(rates.count, 5); XCTAssertEqual(rates.contains { $0 > 0 }, isShown)
+        }
+        try priya.get("/analytics").assertRedirect("/")
+        try priya.rpc("get_analytics", args: [.string("")]).assertStatus(403)
         try priya.rpc("dispatch_payroll_export", args: [.string(week)]).assertStatus(403)
         try priya.rpc("review_time_off", args: [.int(Int64(ptoId)), .string("rejected")]).assertStatus(403)
         try priya.rpc("create_swap_request", args: [.int(1), .int(0), .string("Not my shift")]).assertStatus(404)

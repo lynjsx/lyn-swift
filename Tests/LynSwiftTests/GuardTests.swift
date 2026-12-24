@@ -3,7 +3,7 @@ import Foundation
 @testable import LynSwift
 
 /// Who may reach what: the admin console, its functions, the tools of development, and the data of others.
-final class GuardTests: XCTestCase {
+final class GuardTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset()
@@ -39,7 +39,8 @@ final class GuardTests: XCTestCase {
         let guarded = EndpointRoute(method: "POST", pattern: "/api/wipe", name: "wipe_url") { [ran] _, _ in ran.withLock { $0.append("url") }; return Response.noContent() }
         app.routes.addEndpoint(guarded)
         Admin.registerCompiled(id: "wipe_url", spec: AdminSpec(title: "x"), params: [], attributes: HandlerAttributes(), kind: "endpoint", path: "/api/wipe")
-        try app.enableAdmin(AdminPanelConfig(requireLogin: true))
+        Env.set("LYN_ADMIN_PASSWORD", "sesame")
+        try app.enableAdmin()
         let tester = AppTester(app)
         XCTAssertGreaterThanOrEqual(tester.rpc("wipe_all").status, 400)
         XCTAssertGreaterThanOrEqual(tester.rpc("wipe_guarded").status, 400)
@@ -51,7 +52,8 @@ final class GuardTests: XCTestCase {
         _ = tester.actingAs(["id": "u", "role": "member"]).rpc("wipe_all")
         XCTAssertEqual(ran.current, [], "nor a signed-in user who is no admin")
         tester.guest()
-        XCTAssertEqual(adminCall(tester, "dev-login").status, 200)
+        XCTAssertEqual(adminCall(tester, "invoke", .object(["id": "wipe_all"])).status, 401)
+        XCTAssertEqual(adminCall(tester, "login", ["username": "admin", "password": "sesame"]).status, 200)
         XCTAssertEqual(adminCall(tester, "invoke", .object(["id": "wipe_all"])).status, 200)
         XCTAssertEqual(ran.current, ["wipe_all"])
         XCTAssertEqual(tester.post("/api/wipe").status, 204, "an admin may use the URL")
@@ -72,7 +74,7 @@ final class GuardTests: XCTestCase {
             try app.enableAdmin(config)
             let tester = AppTester(app).actingAs(["id": "7", "email": "ann@example.com", "role": "member"])
             for action in ["schema", "rbac", "invoke"] { XCTAssertGreaterThanOrEqual(adminCall(tester, action).status, 401, "\(what): \(action)") }
-            XCTAssertFalse(tester.get("/_lyn/admin").body.contains("Application Admin Console</title>"), what)
+            XCTAssertFalse(tester.get("/_lyn/admin").body.contains("tb-section-menu"), what)
             // Who signs in there is
             let admin = AppTester(app)
             XCTAssertEqual(adminCall(admin, "login", .object(["username": .string(what == "authenticate" ? "boss" : "admin"), "password": "sesame"])).status, 200, what)
@@ -100,7 +102,7 @@ final class GuardTests: XCTestCase {
     // MARK: (3) Through a proxy isn't local
 
     func testARequestThroughAProxyIsNotLocal() throws {
-        let app = LynApp(project: LynProject(rootDir: NSTemporaryDirectory()))
+        let app = LynApp(project: LynProject(rootDir: TestFolders.all))
         try app.hot()
         try app.enableStudio()
         try app.enableAdmin(AdminPanelConfig(requireLogin: false))
@@ -119,7 +121,6 @@ final class GuardTests: XCTestCase {
             XCTAssertEqual(t.get("/_lyn/hmr", headers: headers).status, 403, "hmr \(headers)")
         }
         let local = AppTester(app)
-        XCTAssertEqual(adminCall(local, "dev-login").status, 200)
         XCTAssertEqual(adminCall(local, "schema").status, 200)
         XCTAssertEqual(local.get("/_lyn/studio").status, 200)
         XCTAssertEqual(local.get("/_lyn/hmr").status, 200)
@@ -139,7 +140,7 @@ final class GuardTests: XCTestCase {
     // MARK: (6) Transactions
 
     func testOtherThreadsStayOutOfAnOpenTransaction() throws {
-        let path = NSTemporaryDirectory() + "lyn-tx-\(UUID().uuidString).sqlite"
+        let path = TestFolders.all + "lyn-tx-\(UUID().uuidString).sqlite"
         defer { try? FileManager.default.removeItem(atPath: path) }
         let db = try Db.connect("sqlite:" + path)
         _ = try db.execute("CREATE TABLE notes (body TEXT)")

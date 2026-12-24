@@ -2,7 +2,7 @@ import XCTest
 import Foundation
 @testable import LynSwift
 
-final class SecurityHardeningTests: XCTestCase {
+final class SecurityHardeningTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset()
@@ -160,7 +160,7 @@ final class SecurityHardeningTests: XCTestCase {
     }
 
     func testH10StaticFileTraversalDotfilesAndSymlinks() throws {
-        let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-static-\(LynCrypto.randomHex(6))")
+        let tmp = (TestFolders.all as NSString).appendingPathComponent("lyn-static-\(LynCrypto.randomHex(6))")
         let pub = (tmp as NSString).appendingPathComponent("public")
         let outside = (tmp as NSString).appendingPathComponent("secret.txt")
         try FileManager.default.createDirectory(atPath: (pub as NSString).appendingPathComponent(".well-known"), withIntermediateDirectories: true)
@@ -312,7 +312,7 @@ final class SecurityHardeningTests: XCTestCase {
         try pngFile.validate(allowedMimes: ["image/*"])
 
         // H-30 LocalDisk symlink containment & HMAC temporary URL
-        let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-disk-\(LynCrypto.randomHex(6))")
+        let tmp = (TestFolders.all as NSString).appendingPathComponent("lyn-disk-\(LynCrypto.randomHex(6))")
         let rootDir = (tmp as NSString).appendingPathComponent("storage")
         let outside = (tmp as NSString).appendingPathComponent("outside.txt")
         try FileManager.default.createDirectory(atPath: rootDir, withIntermediateDirectories: true)
@@ -332,7 +332,7 @@ final class SecurityHardeningTests: XCTestCase {
         XCTAssertThrowsError(try Outbound.validateHeaders(["X-Bad": "ok\r\nEvil: 1"]))
     }
 
-    /// On Linux the folder for temporary files is everyone's: what someone else could have put there isn't used.
+    /// The folder for temporary files may be everyone's, as on Linux: what someone else could have put there isn't used.
     func testATemporaryFolderIsOnlyUsedWhenItIsOurs() throws {
         let path = FilePermissions.temporary("lyn-test-\(UUID().uuidString)"), link = path + "-link"
         defer { for p in [path, link] { try? FileManager.default.removeItem(atPath: p) } }
@@ -340,12 +340,21 @@ final class SecurityHardeningTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int, 0o700)
         XCTAssertTrue(FilePermissions.isOurs(path))
         XCTAssertTrue(FilePermissions.isOurs("/srv/locks"), "a folder that the app names is the app's business")
-        #if os(Linux)
         XCTAssertTrue(path.hasSuffix("-\(geteuid())"))
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
         XCTAssertFalse(FilePermissions.isOurs(link), "a link")
         try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: path)
         XCTAssertFalse(FilePermissions.isOurs(path), "a folder that others can write to")
+        // TMPDIR says which it is, when there is such a folder
+        let all = FilePermissions.temporaryFolder.current
+        XCTAssertEqual(FilePermissions.folder(all), all); XCTAssertEqual(FilePermissions.folder(String(all.dropLast())), all)
+        #if canImport(Darwin)
+        // Each user has one on macOS: there the names need no number, and nobody else could have made one
+        let own = NSTemporaryDirectory()
+        XCTAssertNotEqual(own, all)
+        for none in [nil, "", "tmp", "/no/such/folder", #filePath] { XCTAssertEqual(FilePermissions.folder(none), own, none ?? "none") }
+        FilePermissions.temporaryFolder.current = own; defer { FilePermissions.temporaryFolder.current = all }
+        XCTAssertEqual(FilePermissions.temporary("lyn-x"), own + "lyn-x"); XCTAssertTrue(FilePermissions.isOurs(own + "lyn-x"))
         #endif
     }
 }

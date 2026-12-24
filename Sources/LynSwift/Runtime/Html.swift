@@ -49,7 +49,10 @@ public indirect enum LynNode: Sendable {
                     continue
                 }
                 if lowerTag == "textarea" && lowerName == "value" {
-                    textareaValue = val.stringRepresentation
+                    switch val {
+                    case .bool(let b), .value(.bool(let b)): textareaValue = b ? "1" : "" // (as the browser writes it)
+                    default: textareaValue = val.stringRepresentation
+                    }
                     continue
                 }
                 if lowerTag == "select" && lowerName == "value" {
@@ -91,7 +94,8 @@ public indirect enum LynNode: Sendable {
             if let rawInner = rawInnerHtml {
                 inner = rawInner
             } else if let tv = textareaValue {
-                inner = Html.escape(tv)
+                // (browsers leave out the first line break after <textarea>)
+                inner = (tv.unicodeScalars.first.map { $0 == "\n" || $0 == "\r" } ?? false ? "\n" : "") + Html.escape(tv)
             } else if lowerTag == "style" {
                 inner = children.map { $0.renderRawText() }.joined()
                     .replacingOccurrences(of: "</style", with: "<\\/style", options: [.caseInsensitive, .literal])
@@ -285,7 +289,7 @@ public enum Html {
             if lower == "style", case .object(let map) = lv {
                 var cssParts: [String] = []
                 for (k, v) in map {
-                    if v.isNull { continue }
+                    if v.isNull || v == false { continue }
                     cssParts.append("\(escapeCss(k)):\(escapeCss(v.coercedString));")
                 }
                 if cssParts.isEmpty { return nil }

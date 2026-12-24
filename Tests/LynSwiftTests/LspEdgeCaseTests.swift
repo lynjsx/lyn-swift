@@ -3,7 +3,7 @@ import XCTest
 
 /// The edge cases of `lyns lsp`: what swiftc says of odd text, files outside a project or beside the page, no swiftc,
 /// a check that a close or a newer change makes stale, and the protocol around it (stdio included).
-final class LspEdgeCaseTests: XCTestCase {
+final class LspEdgeCaseTests: LynTestCase {
     private static let clean = """
     import LynSwift
 
@@ -41,7 +41,7 @@ final class LspEdgeCaseTests: XCTestCase {
 
     /// A project with `ui/pages/index.lyns`, the clean page.
     private func project() throws -> (dir: String, uri: String) {
-        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn lsp edge \(LynCrypto.randomHex(6))")
+        let dir = (TestFolders.all as NSString).appendingPathComponent("lyn lsp edge \(LynCrypto.randomHex(6))")
         try FileManager.default.createDirectory(atPath: dir + "/ui/pages", withIntermediateDirectories: true)
         try "{}".write(toFile: dir + "/lyn.json", atomically: true, encoding: .utf8)
         try Self.clean.write(toFile: dir + "/ui/pages/index.lyns", atomically: true, encoding: .utf8)
@@ -102,7 +102,7 @@ final class LspEdgeCaseTests: XCTestCase {
     // MARK: Where the page is
 
     func testAFileOutsideAnyProjectIsCompiledAloneAndNotCheckedBySwiftc() throws {
-        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn lsp alone \(LynCrypto.randomHex(6))")
+        let dir = (TestFolders.all as NSString).appendingPathComponent("lyn lsp alone \(LynCrypto.randomHex(6))")
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let uri = URL(fileURLWithPath: dir + "/loose.lyns").absoluteString

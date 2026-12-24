@@ -2,7 +2,7 @@ import XCTest
 import Foundation
 @testable import LynSwift
 
-final class CompilerAndReactivityTests: XCTestCase {
+final class CompilerAndReactivityTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset()
@@ -64,7 +64,7 @@ final class CompilerAndReactivityTests: XCTestCase {
         let compiled = try FileCompiler.compile(source: src, filePath: "ProductCard.lyns")
         XCTAssertEqual(compiled.components.count, 1)
         XCTAssertTrue(compiled.components[0].isInteractive)
-        XCTAssertTrue(compiled.jsCode.contains("window.__lyn&&window.__lyn.register(\"ProductCard\""))
+        XCTAssertTrue(compiled.jsCode.hasPrefix("window.__lyn&&window.__lyn.guard(\"ProductCard\",()=>{") && compiled.jsCode.contains("window.__lyn.register(\"ProductCard\""))
         XCTAssertTrue(compiled.jsCode.contains("await window.__lyn.callServer(\"save_cart\""))
         XCTAssertTrue(compiled.jsCode.contains("__pe.swift.formatNumber("))
         XCTAssertTrue(compiled.jsCode.contains("__pe.swift.max("))
@@ -76,6 +76,25 @@ final class CompilerAndReactivityTests: XCTestCase {
         XCTAssertTrue(prelude.contains("formatNumber"))
         XCTAssertTrue(prelude.contains("max"))
         XCTAssertFalse(prelude.contains("nl2br"))
+    }
+
+    func testABackslashInQuotedTextStays() throws {
+        let src = #"""
+        func Field() -> LynNode {
+            var open = state(true)
+            return (
+                <form onClick={() => open = !open}>
+                    <input pattern="\d+\.\w" title="a \"b\" c" />
+                    {open ? <input pattern='\d\\s' /> : nil}
+                </form>
+            )
+        }
+        """#
+        let compiled = try FileCompiler.compile(source: src, filePath: "Field.lyns")
+        for (code, form) in [(compiled.swiftCode, "server"), (compiled.jsCode, "browser")] {
+            XCTAssertTrue(code.contains(#"\\d\\s"#), "\(form): \(code)")
+        }
+        XCTAssertTrue(compiled.swiftCode.contains(#"\\d+\\.\\w"#), compiled.swiftCode)
     }
 
     func testJsxSecurityCompileErrorsH25() {

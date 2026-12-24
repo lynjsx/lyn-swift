@@ -10,7 +10,7 @@ import XCTest
 ///
 /// Each app goes through the .lyns compiler, its Swift through swiftc's type checker, and its JavaScript through
 /// `node --check`.
-final class DocsTests: XCTestCase {
+final class DocsTests: LynTestCase {
     private static let repo = CompiledAppTests.repo
     private struct App { var files: [String: String] = [:]; var fragments: [String] = [] }
 
@@ -42,17 +42,20 @@ final class DocsTests: XCTestCase {
         return out.filter { !$0.files.isEmpty || !$0.fragments.isEmpty }
     }
 
-    /// The guides in the admin console's page, as an app.
-    private static func consoleGuides() throws -> App {
-        var app = App()
-        for m in try read("Sources/LynSwift/Resources/ui/admin.html").matches(of: /docCodeBlock\(`((?:[^`\\]|\\.)+)`\)/) {
-            let code = String(m.1).replacingOccurrences(of: "\\\\", with: "\\")
-            let name = "block\(app.files.count + app.fragments.count)"
-            if code.contains("func bootstrap") { app.files["app/\(name).swift"] = code } else if code.contains(/(^|\n)@/) { app.files["ui/api/\(name).lyns"] = code } else if code.contains("</") { continue } else {
-                app.fragments.append(code.hasPrefix("return ") ? "func result() throws -> LynValue {\n\(code)\n}" : "let app = LynApp()\n" + code)
+    /// The code in the admin console's Docs tab, and in the texts that its page and Studio's get, as apps.
+    private static func consoleGuides() throws -> [App] {
+        var blocks: [String] = []
+        for section in PortInfo.adminDocs().arrayValue ?? [] {
+            for m in (section["html"]?.stringValue ?? "").matches(of: /<pre>([\s\S]*?)<\/pre>/) { 
+                blocks.append([("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")].reduce(String(m.1)) { $0.replacingOccurrences(of: $1.0, with: $1.1) })
             }
         }
-        return app
+        XCTAssertGreaterThan(blocks.count, 12)
+        let named = ["{nameJson}": "\"R&D\"", "{iconJson}": "\"folder\"", "{descriptionJson}": "\"\"", "{order}": "4", "{nextOrder}": "5", "{slugIdent}": "r_d", "{name}": "R&D"]
+        let snippet = named.reduce(PortInfo.adminText["groupSnippet"]!) { $0.replacingOccurrences(of: $1.key, with: $1.value) }.components(separatedBy: "\n\n")
+        XCTAssertEqual(snippet.count, 2)
+        blocks += [PortInfo.adminText["emptyCode"]!, "Admin.group" + snippet[0].components(separatedBy: "Admin.group")[1], "// ui/api/more.lyns\n" + snippet[1]]
+        return apps(blocks.map { "```swift\n" + ($0.hasPrefix("return [") ? "let _: LynValue = [" + $0.dropFirst(8) : $0) + "\n```" }.joined(separator: "\n"))
     }
 
     private static func run(_ args: [String]) throws -> (status: Int32, output: String) {
@@ -64,14 +67,14 @@ final class DocsTests: XCTestCase {
         // Where swift build put the framework's module, next to these tests
         #if os(Linux)
         let products = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().path
-        let systemModules = ["CLynOpenSSL", "CLynSQLite", "CLynStdio"].flatMap { ["-Xcc", "-fmodule-map-file=\(Self.repo)/Sources/\($0)/module.modulemap"] }
+        let systemModules = ["CLynOpenSSL", "CLynSQLite", "CLynStdio", "CLynJail"].flatMap { ["-Xcc", "-fmodule-map-file=\(Self.repo)/Sources/\($0)/module.modulemap"] }
         #else
         let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().path
         let systemModules: [String] = []
         #endif
         let modules = [products, products + "/Modules"].first { FileManager.default.fileExists(atPath: $0 + "/LynSwift.swiftmodule") }
         var js = ""
-        let all = try Self.guides().map { ($0, Self.apps(try Self.read($0))) } + [("admin.html", [Self.consoleGuides()])]
+        let all = try Self.guides().map { ($0, Self.apps(try Self.read($0))) } + [("the console's texts", try Self.consoleGuides())]
         for (guide, apps) in all {
             for (i, app) in apps.enumerated() {
                 var files = app.files
@@ -92,7 +95,7 @@ final class DocsTests: XCTestCase {
                 XCTAssertEqual(check.status, 0, "\(guide) (\(i)):\n" + check.output.components(separatedBy: "\n").filter { $0.contains(": error: ") }.joined(separator: "\n"))
             }
         }
-        let script = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-docs-\(UUID().uuidString).js")
+        let script = (TestFolders.all as NSString).appendingPathComponent("lyn-docs-\(UUID().uuidString).js")
         try js.write(toFile: script, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(atPath: script) }
         let node = try Self.run(["node", "--check", script])
@@ -128,12 +131,10 @@ final class DocsTests: XCTestCase {
         }
     }
 
-    func testNoPageSpeaksOfAnotherLanguage() throws {
-        for page in ["admin", "admin_login", "admin_forbidden", "studio"] {
-            let html = try Self.read("Sources/LynSwift/Resources/ui/\(page).html")
-            for word in ["<?php", "$app", "#[", "Admin::", "Db::", "Auth::", "bootstrap.php", "PHPDoc", "PHP ", ".lyn</code>", "->use("] {
-                XCTAssertFalse(html.contains(word), "\(page).html has \(word)")
-            }
+    func testNoTextSpeaksOfAnotherLanguage() throws {
+        let texts = [PortInfo.json(PortInfo.studioText), PortInfo.json(PortInfo.adminText), PortInfo.adminDocs(), PortInfo.builtinMiddleware].map { $0.toJSONString() }
+        for word in ["<?php", "$app", "#[", "Admin::", "Db::", "Auth::", "boot.php", "PHP", ".lyn<", "->", "null<", "Lyn\\\\"] {
+            for t in texts { XCTAssertFalse(t.replacingOccurrences(of: "-> ", with: "").contains(word), "\(word): \(t.range(of: word).map { t[$0.lowerBound...].prefix(60) } ?? "")") }
         }
     }
 }

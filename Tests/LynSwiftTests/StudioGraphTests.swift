@@ -2,9 +2,9 @@ import XCTest
 @testable import LynSwift
 
 /// The component graph Lyn Studio draws: props, what renders what (with the props passed), pages, layouts and contexts.
-final class StudioGraphTests: XCTestCase {
+final class StudioGraphTests: LynTestCase {
     private func project(_ files: [String: String]) throws -> (LynProject, String) {
-        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-graph-\(UUID().uuidString)")
+        let dir = (TestFolders.all as NSString).appendingPathComponent("lyn-graph-\(UUID().uuidString)")
         for (rel, text) in files {
             let path = (dir as NSString).appendingPathComponent(rel)
             try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)

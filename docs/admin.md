@@ -16,12 +16,12 @@ func bootstrap(_ app: LynApp) throws {
         t.integer("total")
     }
     try Permissions.createRole(name: "Admin", permissions: ["*"])
-    try app.enableAdmin(AdminPanelConfig(title: "Shop admin", ability: "admin.access"))
+    try app.enableAdmin(AdminPanelConfig(ability: "admin.access"))
     registerOrders()
 }
 ```
 
-With an `ability`, users need it to get in. The role `Admin` gives it to those with `admin` in their column `role`, and to whoever signs in with the password from the environment.
+The console is called after the `name` in `lyn.json`, "Shop Admin", unless you give a `title:`. With an `ability`, users need it to get in. The role `Admin` gives it to those with `admin` in their column `role`, and to whoever signs in with the password from the environment.
 
 ## Items
 
@@ -89,7 +89,7 @@ The handler gets the arguments and the request, and returns a `LynValue`. Number
 | `order` | `100` | Lower first |
 | `ability` | none | An ability or permission the user needs for this item, besides the one for the console |
 | `params` | none | The inputs: name, type (`.string`, `.int`, `.double`, `.bool`), `optional:`, `defaultValue:` |
-| `fields` | none | More about an input: `label`, `input` (`"textarea"`, `"email"`, `"date"` and the like), `options`, `placeholder`, `help`, `required` |
+| `fields` | none | More about an input: `label`, `input` (`"textarea"`, `"email"`, `"date"` and the like), `options`, `placeholder`, `help`, `required`, `min`, `max`, `step`, `rows` |
 | `columns` | none | For an import: the columns of the template |
 | `confirm` | none | A question to answer before it runs |
 | `danger` | `false` | Shown in red |
@@ -121,7 +121,7 @@ func biggestOrders() throws -> [[String: LynValue]] {
 }
 ```
 
-`@Admin` takes `group`, `type`, `title`, `description`, `icon`, `order`, `ability`, `columns`, `confirm`, `danger`, `submitLabel` and `hidden`, with the meanings above. The function's parameters are the
+`@Admin` takes `group`, `type`, `title`, `description`, `icon`, `order`, `groupOrder` (of the group), `ability`, `columns`, `confirm`, `danger`, `submitLabel`, `autoLoad` and `hidden`, with the meanings above. The function's parameters are the
 inputs. Nobody else can call it: for others it is a function that doesn't exist. Give it a guard of its own (`@Auth`, `@Permission`) if a page calls it too.
 
 ### Endpoints that are found by their name
@@ -148,19 +148,25 @@ Other settings: `title`, `prefix: "/back-office"`, `builtInLogin: false` (no sig
 Who signs in at the console is signed in there only: in your app `Auth.user()` stays who it was. A user of your app who has the `ability` needs no second sign-in.
 
 Abilities, of the console and of items, are asked of everyone, also of those who sign in with `LYN_ADMIN_PASSWORD`: without the role `Admin` above they see
-`Your account does not hold the required ability 'admin.access'`. Someone who is in may use every item without an `ability`. Roles are [another matter](#who-may-change-roles).
+`Signed-in account lacks the required 'admin.access' permission.`. Someone who is in may use every item without an `ability`. Roles are [another matter](#who-may-change-roles).
 
 ### Signing in
 
 With a password from the environment, the name is `LYN_ADMIN_USER`, or `admin`. Better than the password itself is its hash, which `Auth.hash("…")` makes, in `LYN_ADMIN_PASSWORD_HASH`. Put it in single quotes in `.env`:
-it contains `$`. More than 10 attempts a minute from one address get 429.
+it contains `$`. More than 10 attempts a minute from one address get 429, and so do more than 20 in five minutes at one account. An address that signed in to the account before isn't held up by the others.
+
+Who signed in stays signed in until the password changes, or the account is gone or no admin any more: the next click then asks again.
+When the table with the accounts can't be read, nobody comes in, also not at this computer: the pages answer 403 and the API 503, and the server's log says why. Who was signed in still is once it is back. A password from the
+environment, a `guard` and an `authenticate` need no table, so they go on.
 
 While developing, on this machine:
 
-- `lyns serve --admin` opens the console without asking, as "Local Dev Admin", if no password is set.
-- Otherwise the sign-in page has a button for each admin in `users`, or for "Local Dev Admin" if there is none.
+- Without the table `users` and without a password, `lyns serve --admin` opens the console without asking.
+- With the table it asks who you are, and the sign-in page has a button for each admin in it. `requireLogin: false` opens the console without that, also while there is no admin yet.
+- The buttons are gone once there is a password, an `ability`, a `guard` or an `authenticate`: then those say who gets in.
 
-Both are for a browser on this computer only, and never in production. **Run every copy of the app that others can reach, a test site too, with [production mode](building-and-deploying.md#production-mode).**
+Both are for a browser on this computer only, by the [same rule as Studio](studio.md#who-can-open-it), and never in production. `requireLogin: false` in production needs a `guard` or an `ability`: with only a password or
+`authenticate` nobody would be asked for it, so the console answers everyone with 403. **Run every copy of the app that others can reach, a test site too, with [production mode](building-and-deploying.md#production-mode).**
 
 ## Permission Objects
 
@@ -206,7 +212,7 @@ What the console's page does, a script can do. Every call needs the header `X-Ly
 ```bash
 A=http://127.0.0.1:8080/_lyn/admin/api
 curl -c jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' -d '{"username":"admin","password":"…"}' $A/login
-# {"ok":true,"user":{"email":"admin","id":"admin","name":"Administrator","role":"admin"}}
+# {"ok":true,"user":{"id":"env-admin","name":"admin","email":"admin","role":"admin"}}
 
 curl -b jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' -d '{"id":"orders.add","args":{"item":"Mug","total":9}}' $A/invoke
 # {"durationMs":0.31,"ok":true,"result":"Order 2"}
@@ -219,12 +225,13 @@ curl -b jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' -d '{"id":"b
 | --- | --- |
 | `POST login`, `POST logout` | |
 | `GET schema` | Groups and items with their parameters |
+| `GET docs` | The guides that the console shows |
 | `POST invoke` | Runs an item: `{"id": …, "args": {…}}` |
 | `GET rbac` | Permission Objects, roles, groups and users |
 | `POST rbac/permissions` | `{"key": "orders.view", "label": "See orders", "category": "Orders"}` |
 | `POST rbac/roles` | `{"name": "Clerk", "permissions": ["orders.*"]}`. With `"id"` it changes that role |
-| `POST rbac/groups` | `{"name": "Sales", "roleIds": [1], "memberIds": ["7"]}`. With `"id"` it changes that group |
+| `POST rbac/groups` | `{"name": "Sales", "roleIds": [1], "memberIds": ["7"]}`. With `"id"` it changes that group. Roles and accounts that don't exist: 422 |
 | `DELETE rbac/permissions`, `rbac/roles`, `rbac/groups` | `{"key": …}` or `{"id": …}` |
 | `GET rbac/inspect?userId=7&check=orders.view` | The roles and permissions of a user |
 
-Errors look like `{"error":"Forbidden: missing ability 'orders.purge'"}`, with 401 for nobody signed in, 403 for not allowed and 422 for failed validation.
+Errors look like `{"error":"Forbidden"}`, with 401 for nobody signed in, 403 for not allowed, 422 for failed validation, and 503 while the accounts can't be read.

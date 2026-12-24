@@ -147,6 +147,18 @@ struct Symbols {
         for t in scan.types { types[t.name] = t }
         for (n, t) in scan.globals { globals[n] = t }
     }
+
+    /// Whether a component has live values, or one that its markup names, or one of theirs. (By the text of the code: a page
+    /// that takes a number it doesn't need loses nothing.)
+    func hasLive(_ fn: FuncDecl) -> Bool {
+        var seen: Set<String> = [fn.name], next = [fn]
+        while let f = next.popLast() {
+            let text = f.src[f.body]
+            if text.contains(/\blive\s*\(/) { return true }
+            for m in text.matches(of: /<([A-Z]\w*)/) where seen.insert(String(m.1)).inserted { if let g = functions[String(m.1)] { next.append(g) } }
+        }
+        return false
+    }
 }
 
 /// The declarations at the top of a `.lyns` file.
@@ -555,14 +567,14 @@ struct Directives {
                     guard let n = a.string(nil) else { throw bad("@Service needs a name") }
                     service = n
                 default:
-                    try a.allow(["group", "type", "title", "description", "icon", "order", "ability", "columns", "confirm", "danger", "submitLabel", "hidden"], positional: 0, f.src, d.offset)
+                    try a.allow(["group", "type", "title", "description", "icon", "order", "groupOrder", "ability", "columns", "confirm", "danger", "autoLoad", "submitLabel", "hidden"], positional: 0, f.src, d.offset)
                     guard let type = AdminPanelType(rawValue: (a.string("type") ?? "action").lowercased()) else {
                         throw bad("@Admin(type:) is one of \(AdminPanelType.allCases.map(\.rawValue).joined(separator: ", "))")
                     }
                     admin = AdminSpec(
                         group: a.string("group") ?? "General", type: type, title: a.string("title"), description: a.string("description") ?? "",
-                        icon: a.string("icon") ?? "", order: a.int("order") ?? 100, ability: a.string("ability"), columns: a.list("columns") ?? [],
-                        confirm: a.string("confirm"), danger: a.bool("danger") ?? false, autoLoad: nil, submitLabel: a.string("submitLabel"),
+                        icon: a.string("icon") ?? "", order: a.int("order") ?? 100, groupOrder: a.int("groupOrder"), ability: a.string("ability"), columns: a.list("columns") ?? [],
+                        confirm: a.string("confirm"), danger: a.bool("danger") ?? false, autoLoad: a.bool("autoLoad"), submitLabel: a.string("submitLabel"),
                         hidden: a.bool("hidden") ?? false
                     )
                 }

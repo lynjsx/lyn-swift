@@ -42,7 +42,7 @@ Functions that start with a small letter are [server functions](#server-function
 | Write | For |
 | --- | --- |
 | `<p>{name}</p>` | A value, escaped: String, Int, Double, Bool, `LynValue`, markup, arrays and Optionals of these. `nil` shows nothing |
-| `<img src={url} alt="Photo" />` | Attributes: a Swift expression in braces, or text in quotes. Quoted text doesn't interpolate: write `title={"Hi \(name)"}` |
+| `<img src={url} alt="Photo" />` | Attributes: a Swift expression in braces, or text in quotes. Quoted text doesn't interpolate: write `title={"Hi \(name)"}`. A backslash stays (`pattern="\d+"`), but `\"`, `\\`, `\n`, `\t` and `\r` are what they are in Swift |
 | `<>…</>` | Several elements without one around them |
 | `<input disabled />` | An attribute that is `true`. One that is `false` or `nil` is left out |
 | `class={["tab", open ? "on" : ""]}` | Several classes |
@@ -345,6 +345,9 @@ func Events() -> LynNode {
 A handler is written `() => …` or `(e) => …`, with one expression or a block in braces. Inside is Swift:
 `let`/`var`, `if`, `guard`, `for … in`, `do`/`catch`, assignments and calls. [Swift in the Browser](browser-stdlib.md) has the whole list.
 `e` is the browser's event: `e.target.value`, `e.target.checked`, `e.key`, `e.preventDefault()`.
+
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's script ran stays when it starts. The next time that markup is rendered it shows the state again, so give the field a handler
+that stores what it holds. A `<select>` shows the state from the start.
 
 `onclick={…}` in small letters is an error: `Lowercase event attribute 'onclick={...}' is forbidden; use 'onClick={...}'`.
 

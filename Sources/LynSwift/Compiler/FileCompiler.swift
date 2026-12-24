@@ -123,6 +123,10 @@ public enum FileCompiler {
 
     /// symbols: what the project's other files declare.
     static func compile(source: String, filePath: String, moduleName: String, symbols outer: Symbols) throws -> CompiledFile {
+        try DeepWork.run { try compiled(source, filePath, moduleName, outer) }
+    }
+
+    private static func compiled(_ source: String, _ filePath: String, _ moduleName: String, _ outer: Symbols) throws -> CompiledFile {
         let src = Src(source, file: filePath)
         let scan = try FileScan(src)
         var symbols = Symbols()
@@ -257,11 +261,11 @@ public enum FileCompiler {
     }
 
     /// The function that registers what a file has. exposed: the functions the project's browser code calls.
-    static func registration(_ path: String, _ functions: [CompiledFunction], exposed: Set<String>, js: (CompiledFunction) -> String = { $0.minifiedJs }) -> String {
+    static func registration(_ path: String, _ functions: [CompiledFunction], exposed: Set<String>, debugJs: (CompiledFunction) -> String? = { _ in nil }) -> String {
         var out = "\nfunc \(registerName(path))(_ routes: RouteTable) {\n"
         for f in functions {
             if let c = f.component {
-                out += Registration.component(f.decl, c, f.directives, js: js(f))
+                out += Registration.component(f.decl, c, f.directives, js: f.minifiedJs, debugJs: debugJs(f))
                 continue
             }
             if let r = f.route { out += Registration.endpoint(f.decl, r, f.directives) }
@@ -294,8 +298,9 @@ extension ComponentCompiler {
         if !pageJs.isEmpty { parts.append("page:[\(pageJs.map { "{kind:\(js($0.kind)),fn:(s,p)=>(\($0.js))}" }.joined(separator: ","))]") }
         if !callJs.isEmpty { parts.append("calls:[\(callJs.joined(separator: ","))]") }
         if usesPath { parts.append("nav:true") }
-        let register = "window.__lyn&&window.__lyn.register(\(js(fn.name)),{\(parts.joined(separator: ","))});"
+        let register = "window.__lyn.register(\(js(fn.name)),{\(parts.joined(separator: ","))});"
         let consts = clientComponents.sorted { $0.key < $1.key }.map { "C_\($0.key)=\($0.value)" } + definitions.map { "\($0.name)=\($0.code)" }
-        return consts.isEmpty ? register : "(()=>{const \(consts.joined(separator: ","));\(register)})();"
+        // (in lyn.guard: an error in this component's code doesn't keep the ones after it from working)
+        return "window.__lyn&&window.__lyn.guard(\(js(fn.name)),()=>{\(consts.isEmpty ? "" : "const \(consts.joined(separator: ","));")\(register)});"
     }
 }

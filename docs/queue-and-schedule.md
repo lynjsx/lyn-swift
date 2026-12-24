@@ -73,7 +73,7 @@ An error in the handler puts the job back, to try again after 5, then 10 seconds
 These commands are there for `lyns` too:
 
 ```bash
-./dist/app queue:status       # {"delayed": 0, "failed": 1, "pending": 0, "reserved": 0}
+./dist/app queue:status       # {"pending": 0, "delayed": 0, "reserved": 0, "failed": 1, "queues": {}}
 ./dist/app queue:failed       # the failed ones with their errors, as JSON
 ./dist/app queue:retry 4      # one again, or: queue:retry all
 ```
@@ -81,7 +81,9 @@ These commands are there for `lyns` too:
 The same happens when the worker itself stops in the middle of a job, because the program crashed or the server was restarted. The next worker tries the job
 again after 60 seconds, and that counts as a try. A job that stops its worker every time goes to the failed jobs with `The worker stopped while the job ran, 3 times`.
 
-A job whose name has no handler fails with `No handler registered for job 'exprt'`.
+A job whose name has no handler fails with `No handler registered for job 'exprt'`. One whose payload isn't a JSON object any more fails too, without running, and keeps its text.
+
+While the database doesn't answer, a worker tries again for 30 seconds, and ends then. A job that was done when the database went away isn't run again: the worker stores its end before it takes the next one.
 
 A worker has a job for 60 seconds. If it is still running then, another worker may start it as well, unless it says `job.progress(…)` in between, which gives it
 60 more. So write jobs that can run twice: check what is done already.
@@ -89,7 +91,7 @@ A worker has a job for 60 seconds. If it is still running then, another worker m
 ### Progress
 
 `jobProgress(id)` is the state of a job: `status` (`pending`, `running`, `completed` or `failed`), `progress`, `message`, `result` and `error`. `error` is
-what the job says itself: the text of an `RpcError` or a `ValidationError`. For any other error it is `The job failed`. The details are for you: in `queue:failed` and in the log. It stays in the database. A page of its own shows it as it goes:
+what the job says itself: the text of an `RpcError` or a `ValidationError`. For any other error it is `The job failed`, in development too. The details are for you: in Studio, in `queue:failed` and in the log. It stays in the database. A page of its own shows it as it goes:
 
 ```swift
 // ui/pages/exports.lyns
@@ -143,8 +145,8 @@ Each step sends an event on the channel `job:<id>`, which the rule in the bootst
 Tasks that run at certain times go in the bootstrap file too:
 
 ```swift
-try Schedule.call("remove old carts") { try db("carts").where("updated_at", "<", "2026-01-01").delete() }.dailyAt(3, 30)
-try Schedule.call("report") { try Queue.dispatch("report") }.cron("0 8 * * 1-5").timezone("Europe/Berlin").withoutOverlapping()
+Schedule.call("remove old carts") { try db("carts").where("updated_at", "<", "2026-01-01").delete() }.dailyAt(3, 30)
+Schedule.call("report") { try Queue.dispatch("report") }.cron("0 8 * * 1-5").timezone("Europe/Berlin").withoutOverlapping()
 Schedule.call("sync") { print("sync") }.everyFiveMinutes().when { Env.isProduction() }
 ```
 
@@ -171,17 +173,20 @@ Or let cron, or any other timer, start this once a minute. It runs what is due a
 #   [ran] sync
 ```
 
-The exit code is 1 when a task failed. `schedule:work --once` is the same as `schedule:run`.
+The exit code is 1 when a task failed, or could not run since the file for its lock can't be made. The others run anyway. `schedule:work --once` is the same as `schedule:run`.
+
+While developing, [Lyn Studio](studio.md#activity) lists the tasks under Activity, Schedules, with their last run, and **Run now** runs one at once.
 
 | When | |
 | --- | --- |
 | `.everyMinute()`, `.everyFiveMinutes()`, `.hourly()`, `.daily()` | |
 | `.dailyAt(3, 30)`, `.weeklyOn(1, hour: 8)`, `.weekdays()` | 3:30; Mondays at 8:00 (0 is Sunday); Monday to Friday at 9:00 |
-| `try ….cron("*/15 * * * *")` | Minute, hour, day of the month, month, day of the week. Numbers, `a-b`, `a,b`, `*/n`, and `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` |
+| `.cron("*/15 * * * *")` | Minute, hour, day of the month, month, day of the week. Numbers, `a-b`, `a,b`, `*/n`, and `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` |
 | `.timezone("Europe/Berlin")` | Times are in UTC without it |
 | `.when { … }` | Only if it says yes |
 | `.withoutOverlapping()` | Not while it still runs, on this machine |
 
-The app doesn't start with a wrong time: `Scheduled task 'report': Invalid cron value 'mon'`. Days are numbers.
+A task with a wrong time never runs; the others do. The app says so when it starts (`Scheduled task 'report' never runs: Invalid cron value 'mon'`: days are numbers), `schedule:run`
+reports it as failed each time, and Lyn Studio shows it. If your app shouldn't start then, end the bootstrap with `try Schedule.check()`.
 
 Tasks run one after another in one process. Let a long one dispatch a job. `Schedule.job("nightly", jobName: "export", payload: [:], expression: "0 2 * * *")` is short for that.

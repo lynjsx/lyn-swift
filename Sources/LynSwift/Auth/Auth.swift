@@ -7,6 +7,8 @@ public protocol TokenRevocationStore: Sendable {
     func clear()
 }
 
+/// An entry that is there and can't be read counts: the token, or all of that user, is refused until the file can be read
+/// again, is written anew or is deleted.
 public final class FileTokenRevocations: TokenRevocationStore, @unchecked Sendable {
     public let directory: String
     private let lock = NSRecursiveLock()
@@ -27,11 +29,16 @@ public final class FileTokenRevocations: TokenRevocationStore, @unchecked Sendab
     public func lookup(key: String) -> String? {
         lock.lock(); defer { lock.unlock() }
         let file = (directory as NSString).appendingPathComponent(LynCrypto.sha256Hex(key))
+        var about = stat()
+        if stat(file, &about) != 0, errno == ENOENT { return nil }
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)),
               let parsed = try? LynValue.parseJSON(data),
               let until = parsed["until"]?.doubleValue,
               let val = parsed["v"]?.stringValue
-        else { return nil }
+        else {
+            Terminal.error("[error] Tokens are refused, because \(file) says which were taken back and can't be read\n")
+            return String(Int64.max) // later than any token was made
+        }
         if until < Date().timeIntervalSince1970 {
             try? FileManager.default.removeItem(atPath: file)
             return nil
@@ -96,7 +103,7 @@ public enum Auth {
 
     private static let state = Locked(ConfigState())
     /// Who this request's token or calling service says the user is
-    private struct Mine { var inConsole = false; var propagatedUser: [String: LynValue]?; var activeTokenJti: String?; var activeTokenExp: TimeInterval? }
+    private struct Mine { var consoleUser: [String: LynValue]?; var propagatedUser: [String: LynValue]?; var activeTokenJti: String?; var activeTokenExp: TimeInterval? }
     private static let mine = PerRequest(Mine())
     static func clearRequest() { mine.clear() }
 
@@ -153,7 +160,7 @@ public enum Auth {
                 return stripPassword(row)
             }
         }
-        if let active = user(), active["id"]?.coercedString == id {
+        if let active = user(), active["id"]?.coercedString.isExactly(id) == true {
             return active
         }
         return nil
@@ -195,6 +202,14 @@ public enum Auth {
     /// Attempts credential login against the configured DB table with dummy-hash timing mitigation & auto-rehash (H-15).
     @discardableResult
     public static func attempt(identifier: String, password: String, request: Request? = nil) -> [String: LynValue]? {
+        guard let row = verified(identifier: identifier, password: password) else { return nil }
+        let clean = stripPassword(row)
+        login(clean, request: request)
+        return clean
+    }
+
+    /// The row of the account that a name and a password are for, or nil. Nobody is signed in.
+    static func verified(identifier: String, password: String) -> [String: LynValue]? {
         let (tbl, idCol, passCol) = state.withLock { ($0.tableName, $0.identifierColumn, $0.passwordColumn) }
         var row: [String: LynValue]?
         if Db.isConnected() {
@@ -208,17 +223,13 @@ public enum Auth {
             _ = LynCrypto.verifyPassword(password, against: dummyHash())
             return nil
         }
-        guard LynCrypto.verifyPassword(password, against: storedHash) else {
-            return nil
-        }
+        guard LynCrypto.verifyPassword(password, against: storedHash) else { return nil }
         // H-15: auto-rehash if parameters upgraded
         if LynCrypto.passwordNeedsRehash(storedHash), let idVal = userRow["id"] {
             let upgraded = LynCrypto.hashPassword(password)
-            _ = try? Db.table(tbl).where("id", "=", idVal).update([passCol: .string(upgraded)])
+            if (try? Db.table(tbl).where("id", "=", idVal).update([passCol: .string(upgraded)])) != nil { row?[passCol] = .string(upgraded) }
         }
-        let clean = stripPassword(userRow)
-        login(clean, request: request)
-        return clean
+        return row
     }
 
     /// Logs in a user and rotates the session ID & CSRF token (H-11).
@@ -277,7 +288,7 @@ public enum Auth {
             return prop
         }
         // Who signed in at the admin console is the user there, and not in the app
-        if mine.current.inConsole, let admin = Session.get(AdminPanel.sessionAuthKey)?.dictionaryValue { return stripPassword(admin) }
+        if let admin = mine.current.consoleUser { return admin }
         if let sess = Session.get(sessionUserKey)?.dictionaryValue {
             return stripPassword(sess)
         }
@@ -287,8 +298,8 @@ public enum Auth {
         return nil
     }
 
-    /// This request is one to the admin console.
-    static func enterConsole() { mine.current.inConsole = true }
+    /// This request is one to the admin console, by somebody who signed in there.
+    static func enterConsole(as user: [String: LynValue]?) { mine.current.consoleUser = user.map(stripPassword) }
 
     public static func check() -> Bool {
         user() != nil
@@ -327,45 +338,93 @@ public enum Auth {
 
     // MARK: - Impersonation (Studio Dev Only)
 
+    /// Signs in as another account. Nothing changes when there is no such account.
     public static func impersonate(userIdOrEmail: String) -> [String: LynValue]? {
-        guard !Env.isProduction() else { return nil }
-        var target: [String: LynValue]?
-        if let loader = state.withLock({ $0.userLoader }) {
-            target = loader(userIdOrEmail)
-        } else if Db.isConnected() {
-            let tbl = tableName
-            target = (try? Db.table(tbl).where("id", "=", .string(userIdOrEmail)).first())
-                ?? (try? Db.table(tbl).where("email", "=", .string(userIdOrEmail)).first())
-        }
-        guard let found = target else { return nil }
-        let clean = stripPassword(found)
-        if let original = user(), Session.get(impersonateKey) == nil {
-            Session.put(impersonateKey, .object(original))
-        }
-        Session.put(sessionUserKey, .object(clean))
-        return clean
+        guard !Env.isProduction(), let found = account(id: userIdOrEmail) ?? account(email: userIdOrEmail) else { return nil }
+        impersonate(found)
+        return stripPassword(found)
     }
 
+    static func impersonate(_ account: [String: LynValue]) {
+        // (a guest has nobody to go back to: null says so)
+        if !isImpersonating() { Session.put(impersonateKey, user().map { .object($0) } ?? ["guest": true]) }
+        Session.put(sessionUserKey, .object(stripPassword(account)))
+    }
+
+    /// The account with an id, compared as text: "7x" isn't 7, and "1.0" isn't 1.
+    static func account(id: String) -> [String: LynValue]? {
+        if let loader = state.withLock({ $0.userLoader }) {
+            if let found = loader(id), found["id"].map({ $0.coercedString.isExactly(id) }) ?? true { return stripPassword(found) }
+        } else if Db.isConnected(), let row = try? Db.table(tableName).where("id", "=", .string(id)).first(), row["id"]?.coercedString.isExactly(id) == true { return stripPassword(row) }
+        if let listed = everyListed() { return listed.first { $0["id"]?.coercedString.isExactly(id) == true } }
+        return row(id: .string(id)).map(stripPassword)
+    }
+
+    /// The row of an account as it is now, with its password's hash. Nil when there is no such row.
+    static func row(id: LynValue) -> [String: LynValue]? {
+        guard hasTable, let row = try? Db.table(tableName).where("id", "=", id).first(), row["id"]?.coercedString.isExactly(id.coercedString) == true else { return nil }
+        return row
+    }
+
+    /// Whether who is signed in is an account of the table: not a token's user, and not one that the app finds itself.
+    static var isFromTable: Bool { mine.current.propagatedUser == nil && state.withLock { $0.userLoader == nil && $0.sessionUserResolver == nil } }
+
+    /// Whether the database has the table of accounts.
+    static var hasTable: Bool { (try? checkedTable()) ?? false }
+    /// The same, for who has to know that the database can't be read: that isn't an app without accounts.
+    @discardableResult
+    static func checkedTable() throws -> Bool { try Db.isConnected() && Db.connection().hasTable(tableName) }
+
+    static func account(email: String) -> [String: LynValue]? {
+        let (loader, column) = state.withLock { ($0.userLoader, $0.identifierColumn) }
+        if loader == nil, hasTable, let row = try? Db.table(tableName).where(column, "=", .string(email)).first() { return stripPassword(row) }
+        if let listed = everyListed() { return listed.first { ($0[column] ?? $0["email"])?.coercedString.lowercased() == email.lowercased() } }
+        guard hasTable else { return nil }
+        return (try? Db.table(tableName).whereSmall(column, in: [email.lowercased()]).first()).map(stripPassword)
+    }
+
+    /// The accounts with one of these roles, however many others there are.
+    static func accounts(roles: [String], limit: Int) -> [[String: LynValue]] {
+        func has(_ account: [String: LynValue]) -> Bool { roles.contains((account["role"]?.coercedString ?? "").trimmingCharacters(in: .whitespaces).lowercased()) && !(account["id"] ?? .null).isNull }
+        if let listed = everyListed() { return Array(listed.lazy.filter(has).prefix(limit)) }
+        guard hasTable, let columns = try? Db.connection().describe(tableName), columns.contains(where: { $0.name == "role" }) else { return [] }
+        return ((try? Db.table(tableName).whereSmall("role", in: roles).limit(limit).get()) ?? []).filter(has).map(stripPassword)
+    }
+
+    /// All the accounts of an app that lists them itself: a limit of ours would hide those behind it. Nil without such a list.
+    private static func everyListed() -> [[String: LynValue]]? { state.withLock { $0.accountsLoader }.map { $0(1_000_000).map(stripPassword) } }
+
+    /// Whether the session says who is signed in: a request with a token of its own, or an app that decides it itself
+    /// (`sessionUserResolver`), can't be made somebody else.
+    static func canImpersonate() -> Bool { mine.current.propagatedUser == nil && state.withLock { $0.statelessCookieName } == nil }
+
     public static func stopImpersonating() {
-        if let orig = Session.get(impersonateKey) {
-            Session.put(sessionUserKey, orig)
-            Session.forget(impersonateKey)
-        } else {
-            Session.forget(sessionUserKey)
-        }
+        guard let original = Session.get(impersonateKey) else { return }
+        if original["guest"] == .bool(true) { Session.forget(sessionUserKey) } else { Session.put(sessionUserKey, original) }
+        Session.forget(impersonateKey)
     }
 
     public static func isImpersonating() -> Bool {
         Session.get(impersonateKey) != nil
     }
 
+    /// The id of who really is there, while somebody is impersonated.
+    static func impersonatorId() -> LynValue { Session.get(impersonateKey)?["id"] ?? .null }
+
     public static func impersonatableAccounts(limit: Int = 50) -> [[String: LynValue]] {
         if let loader = state.withLock({ $0.accountsLoader }) {
-            return loader(limit).map(stripPassword)
+            return loader(limit).prefix(limit).map(stripPassword)
         }
-        guard Db.isConnected() else { return [] }
-        let rows = (try? Db.table(tableName).limit(limit).get()) ?? []
-        return rows.map(stripPassword)
+        return (try? accounts(limit: limit)) ?? []
+    }
+
+    /// `impersonatableAccounts`, for who has to know that the database can't be read. Accounts without an id are left out:
+    /// nobody could choose them.
+    static func accounts(limit: Int) throws -> [[String: LynValue]] {
+        func some(_ list: [[String: LynValue]]) -> [[String: LynValue]] { list.prefix(limit).map(stripPassword).filter { !($0["id"] ?? .null).isNull } }
+        if let loader = state.withLock({ $0.accountsLoader }) { return some(loader(limit)) }
+        guard Db.isConnected(), try Db.connection().hasTable(tableName) else { return [] }
+        return some(try Db.table(tableName).limit(limit).get())
     }
 
     // MARK: - Signed Tokens (H-03, H-16, H-17)
@@ -453,9 +512,9 @@ public enum Auth {
                 throw RpcError("Token has been revoked", status: 401)
             }
             if let sub = claims["sub"]?.coercedString, !sub.isEmpty,
-               let notBeforeStr = revStore.lookup(key: "sub:\(sub)"),
-               let notBefore = Int64(notBeforeStr) {
-                guard let iatu = claims["iatu"]?.int64Value, iatu >= notBefore else {
+               let notBeforeStr = revStore.lookup(key: "sub:\(sub)") {
+                // (what a store gives that is no time counts, too)
+                guard let notBefore = Int64(notBeforeStr), let iatu = claims["iatu"]?.int64Value, iatu >= notBefore else {
                     throw RpcError("User tokens have been revoked", status: 401)
                 }
             }

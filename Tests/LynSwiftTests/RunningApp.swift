@@ -24,7 +24,8 @@ final class RunningApp: @unchecked Sendable {
         return run + "/App"
     }
 
-    init(_ dir: String, _ arguments: [String] = [], _ environment: [String: String] = [:]) throws {
+    /// `log` is a file for what the app prints.
+    init(_ dir: String, _ arguments: [String] = [], _ environment: [String: String] = [:], log: String? = nil) throws {
         let exe = try Self.build(dir)
         // A free port: bound once here, then the app's
         let probe = HttpServer(host: "127.0.0.1", port: 0, publicDir: nil) { _ in Response.noContent() }
@@ -34,6 +35,12 @@ final class RunningApp: @unchecked Sendable {
         process.arguments = ["--dir", dir, "--port", "\(probe.boundPort)"] + arguments
         probe.stop()
         process.standardOutput = FileHandle.nullDevice
+        if let log {
+            _ = FileManager.default.createFile(atPath: log, contents: nil)
+            let file = try FileHandle(forWritingTo: URL(fileURLWithPath: log))
+            _ = fcntl(file.fileDescriptor, F_SETFL, O_APPEND)
+            process.standardOutput = file; process.standardError = file
+        }
         process.environment = ProcessInfo.processInfo.environment.merging(["LYN_ENV": "development"]) { $1 }.merging(environment) { $1 }
         try process.run()
         for _ in 0..<200 {
@@ -46,7 +53,7 @@ final class RunningApp: @unchecked Sendable {
 
     /// One of the apps in examples/, as a new checkout has it, in a folder of its own.
     static func example(_ name: String, _ arguments: [String] = [], _ environment: [String: String] = [:]) throws -> RunningApp {
-        let dir = NSTemporaryDirectory() + "lyn-\(name)-\(UUID().uuidString)"
+        let dir = TestFolders.all + "lyn-\(name)-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         for item in try FileManager.default.contentsOfDirectory(atPath: "\(repo)/examples/\(name)") where !["storage", "dist", "data", ".lyn-cache", ".env"].contains(item) {
             try FileManager.default.copyItem(atPath: "\(repo)/examples/\(name)/\(item)", toPath: "\(dir)/\(item)")

@@ -1,12 +1,13 @@
 # Documentation
 
-The guides for Lyn Swift 0.5.3. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and [Pages](pages.md), and keep [Limits](limits.md) at hand: this is a preview.
+The guides for Lyn Swift 0.6.0. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and [Pages](pages.md), and keep [Limits](limits.md) at hand: this is a preview.
 
 ## Start
 
 | Guide | About |
 | --- | --- |
 | [Getting Started](getting-started.md) | Install, a first page, project layout, `lyn.json`, `.env` |
+| [Project Structure](project-structure.md) | The layout and `lyn.json`, the same in every Lyn port; upgrading |
 | [Snippets](snippets.md) | Short recipes to copy |
 | [Command Line](cli.md) | Every `lyns` command, and checks for CI |
 

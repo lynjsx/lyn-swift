@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// examples/site, compiled and served.
-final class SiteAppTests: XCTestCase {
+final class SiteAppTests: LynTestCase {
     func testTheTeaShop() throws {
         let app = try RunningApp.example("site")
         defer { app.stop() }

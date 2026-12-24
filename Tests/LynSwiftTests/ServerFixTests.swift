@@ -3,15 +3,19 @@ import Foundation
 @testable import LynSwift
 
 /// Mistakes that the guides' examples found in the server's parts, one test each.
-class ServerTestCase: XCTestCase {
+class ServerTestCase: LynTestCase {
     override func setUp() {
         super.setUp()
+        _ = Self.start
         Env.reset(); Auth.reset(); Session.reset(); ServerRegistry.reset(); ComponentRegistry.reset(); Permissions.reset(); Db.reset()
         RateLimiter.reset(); Admin.reset(); Attributes.resetMiddlewares(); Mailer.reset(); Queue.reset(); Schedule.reset(); Live.reset()
         Mesh.reset(); Context.resetAll(); Request.resetTrustedProxies(); Outbound.mock(nil)
+        ActivityStore.keepIn(nil); ActivityStore.clock.current = nil; ActivityStore.machine.current = nil; RunNow.app.current = nil; RunNow.seconds.current = 30
         Env.set("LYN_ENV", "development")
     }
-    override func tearDown() { Outbound.mock(nil); Request.resetTrustedProxies(); Env.reset(); super.tearDown() }
+    /// Where the tests began: a command works in its project's folder, which is gone afterwards.
+    private static let start = FileManager.default.currentDirectoryPath
+    override func tearDown() { FileManager.default.changeCurrentDirectoryPath(Self.start); Outbound.mock(nil); Request.resetTrustedProxies(); Env.reset(); super.tearDown() }
 
     /// A folder that is gone after the test.
     func folder(_ files: [String: String] = [:]) throws -> String {
@@ -33,6 +37,63 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertEqual(Env.get("LYN_TEST_BOTH"), "started with")
         XCTAssertEqual(Env.get("LYN_TEST_FILE"), "file")
         XCTAssertEqual(Env.masked().first { $0.key == "LYN_TEST_BOTH" }?.value, "started with")
+    }
+
+    /// `LYN_ENV=${LYN_ENV}` in a compose file gives the program an empty one: that isn't "development".
+    func testAnEmptyLynEnvSaysNothing() throws {
+        Env.set("LYN_ENV", nil); Env.reset()
+        setenv("LYN_ENV", " ", 1); setenv("APP_ENV", " Production ", 1)
+        defer { unsetenv("LYN_ENV"); unsetenv("APP_ENV") }
+        XCTAssertTrue(Env.isProduction())
+        unsetenv("APP_ENV")
+        XCTAssertFalse(Env.isProduction())
+        Env.load(try folder([".env": "APP_ENV=prod\n"]) + "/.env")
+        XCTAssertTrue(Env.isProduction(), "the file's")
+        Env.set("LYN_ENV", ""); Env.set("APP_ENV", "development")
+        XCTAssertFalse(Env.isProduction(), "what the program sets itself")
+        Env.set("APP_ENV", nil)
+        XCTAssertFalse(Env.isProduction(), "taken away")
+    }
+
+    /// `staging`, or a name with a mistake in it, isn't development: nothing opens there.
+    func testAnEnvironmentWithAnUnknownNameIsProduction() throws {
+        for name in ["development", "dev", "local", "test", "testing", "Development", " LOCAL\t", "TeSt"] {
+            Env.set("LYN_ENV", name)
+            XCTAssertFalse(Env.isProduction(), name); XCTAssertNil(Env.unknownStage, name)
+        }
+        for name in ["production", "prod", "PROD ", "Production"] {
+            Env.set("LYN_ENV", name)
+            XCTAssertTrue(Env.isProduction(), name); XCTAssertNil(Env.unknownStage, name)
+        }
+        let app = LynApp(project: LynProject(rootDir: try folder(["lyn.json": "{}"])))
+        let said = try onStandardError {
+            for name in ["staging", "prodution", "develop", "0", "false", "loc\u{301}al", "stag\u{1B}[2J"] {
+                Env.set("LYN_ENV", name)
+                XCTAssertTrue(Env.isProduction(), name); XCTAssertTrue(Env.isProduction(), name)
+            }
+            Env.set("LYN_ENV", ""); Env.set("APP_ENV", "staging")
+            XCTAssertTrue(Env.isProduction())
+            for start in [{ _ = try app.enableStudio() }, { _ = try app.hot() }, { _ = try app.enableAdmin() }] as [() throws -> Void] {
+                XCTAssertThrowsError(try start()) { XCTAssertTrue($0.localizedDescription.hasSuffix(". APP_ENV=staging counts as production. Where you develop, write local, development or test"), $0.localizedDescription) }
+            }
+            Env.set("LYN_ENV", "development")
+            XCTAssertFalse(Env.isProduction(), "LYN_ENV goes first")
+        }
+        let lines = said.split(separator: "\n").filter { $0.contains("counts as production") }.map(String.init)
+        XCTAssertEqual(lines.first, "[lyn] LYN_ENV=staging counts as production. Where you develop, write local, development or test")
+        XCTAssertEqual(lines.count, 8, "one for each name, however often it is asked: \(said)")
+        XCTAssertTrue(lines.contains { $0.hasPrefix("[lyn] LYN_ENV=stag?[2J ") } && !said.contains("\u{1B}"))
+    }
+
+    /// What is written on standard error meanwhile.
+    private func onStandardError(_ work: () throws -> Void) throws -> String {
+        let file = try folder() + "/stderr", before = dup(2)
+        let to = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+        fflush(nil); dup2(to, 2); close(to)
+        defer { fflush(nil); dup2(before, 2); close(before) }
+        try work()
+        fflush(nil)
+        return try String(contentsOfFile: file, encoding: .utf8)
     }
 
     func testStudioHidesTheMiddleOfSecretsAndRevealsThemOnlyToItsOwnPage() throws {
@@ -102,14 +163,10 @@ final class ServerFixTests: ServerTestCase {
         try app.enableAdmin()
         let t = AppTester(app)
         let h = [AdminPanel.headerName: "1"]
-        _ = t.postJson("/_lyn/admin/api/dev-login", [:], headers: h)
-        let page = try t.get("/_lyn/admin").assertOk().body
-        XCTAssertTrue(page.contains("adminApi('invoke'"))
-        XCTAssertFalse(page.contains("X-Lyn-Rpc"), "the page calls /_lyn/rpc")
+        let item = try t.get("/_lyn/admin/api/schema", headers: h).json()["items"]?[0]
+        XCTAssertEqual(item?["kind"], "admin_rpc", "the page asks the console, not /_lyn/rpc")
         // The form reads a number as one, by its type
-        XCTAssertTrue(page.contains("p.phpType === 'int'"))
-        let params = try t.get("/_lyn/admin/api/schema", headers: h).json()["items"]?[0]?["params"]
-        XCTAssertEqual(params?.arrayValue?.map { $0["phpType"] }, ["int", "float"])
+        XCTAssertEqual(item?["params"]?.arrayValue?.map { $0["valueType"] }, ["int", "float"])
         try t.postJson("/_lyn/admin/api/invoke", ["id": "add", "args": ["n": 2, "x": 1.5]], headers: h).assertJsonPath("result", "2 1.5")
     }
 
@@ -198,8 +255,19 @@ final class ServerFixTests: ServerTestCase {
         let results = Schedule.runDue()
         XCTAssertEqual(ran.current, 0)
         XCTAssertEqual(results.map(\.status), Array(repeating: "failed", count: 4))
-        XCTAssertThrowsError(try LynApp().serve(port: 0, blocking: false)) { XCTAssertTrue($0.localizedDescription.contains("'typo': Invalid cron"), $0.localizedDescription) }
-        for text in ["* * * *", "/ * * * *", "*/0 * * * *", "5-1 * * * *", "60 * * * *", ""] { XCTAssertThrowsError(try Schedule.call("x") {}.cron(text), text) }
+        // The app says so, and starts: nobody is without a site because of one task's time
+        let said = Locked<[String]>([])
+        ErrorLog.use { error, place in said.withLock { $0.append("\(place): \(error.localizedDescription)") } }
+        defer { ErrorLog.use(nil) }
+        let app = LynApp(), server = try app.serve(port: 0, blocking: false)
+        XCTAssertEqual(AppTester(origin: "http://127.0.0.1:\(server.boundPort)").get("/none").status, 404); withExtendedLifetime(app) { server.stop() }
+        XCTAssertEqual(said.current.count, 4); XCTAssertTrue(said.current.first?.hasPrefix("schedule: Scheduled task 'typo' never runs: Invalid cron") ?? false, "\(said.current)")
+        XCTAssertThrowsError(try Schedule.check()) { XCTAssertTrue($0.localizedDescription.contains("'typo': Invalid cron"), $0.localizedDescription) }
+        for text in ["* * * *", "/ * * * *", "*/0 * * * *", "5-1 * * * *", "60 * * * *", ""] { XCTAssertNotNil(Schedule.call("x") {}.cron(text).problem, text) }
+        // The newest time counts, and a zone that there isn't stays wrong whatever the time
+        XCTAssertNil(Schedule.call("x", expression: "bad") {}.daily().problem); XCTAssertNil(Schedule.call("x") {}.timezone("Mars").timezone("UTC").problem)
+        XCTAssertTrue(Schedule.call("x") {}.timezone("Mars").cron("0 8 * * *").problem?.contains("time zone 'Mars'") ?? false)
+        XCTAssertNoThrow(try { Schedule.reset(); try Schedule.check() }())
     }
 
     func testTheMercureHubGetsTheEventAsItIs() throws {
@@ -296,12 +364,11 @@ final class ServerFixTests: ServerTestCase {
         let entry = try api("profiler")["entries"]?.arrayValue?.first { $0["uri"] == "/people" }
         XCTAssertEqual(entry?["queryCount"], 1)
         XCTAssertNotNil(entry?["totalSqlMs"]?.doubleValue)
-        XCTAssertEqual(entry?["route"]?["handler"], "/people")
+        XCTAssertEqual(entry?["route"]?["handler"], "people")
         XCTAssertEqual(entry?["queries"]?[0]?["rows"], 1)
         XCTAssertNotNil(entry?["response"]?["size"]?.intValue)
         XCTAssertNotNil(entry?["time"]?.stringValue)
-        // Nothing compiled here, so no time of it
-        XCTAssertEqual(try api("overview")["lastCompile"], LynValue.null)
+        XCTAssertEqual(try api("overview")["lastCompile"]?["totalFiles"], 1)
     }
 
     func testBuildErrorsInBothFormsOfSwiftsTools() {
@@ -354,7 +421,7 @@ final class ServerFixTests: ServerTestCase {
         let dir = try folder()
         let files = FileManager.default
         XCTAssertEqual(try lyns("make:model", "Post", dir, "-m").status, 0)
-        XCTAssertTrue(files.fileExists(atPath: dir + "/app/Models/Post.swift"))
+        XCTAssertTrue(files.fileExists(atPath: dir + "/app/models/Post.swift"))
         XCTAssertEqual(try files.contentsOfDirectory(atPath: dir + "/database/migrations").count, 1)
         XCTAssertEqual(try lyns("make:migration", "more", dir).status, 0)
         XCTAssertEqual(try files.contentsOfDirectory(atPath: dir + "/database/migrations").count, 2)
@@ -400,7 +467,8 @@ final class ServerFixTests: ServerTestCase {
         let ann = c.as(["id": 7, "role": "support"]), max = c.as(["id": 8, "role": "manager"]), root = c.as(["id": 1, "role": "boss"]), admin = c.as(["id": 9, "role": "admin", "permissions": ["support.console"]])
         // In the console, and no more
         XCTAssertEqual(c.call(ann, "GET", "schema", nil).status, 200)
-        XCTAssertEqual(try c.call(ann, "GET", "schema", nil).json()["rbac"], false)
+        XCTAssertEqual(try c.call(ann, "GET", "schema", nil).json()["features"]?.arrayValue?.contains("rbac"), false, "the page hides what is refused")
+        XCTAssertEqual(try c.call(max, "GET", "schema", nil).json()["features"]?.arrayValue?.contains("rbac.inspect"), true)
         for (method, path, body) in [
             ("GET", "rbac", nil), ("GET", "rbac/inspect?userId=1", nil), ("POST", "rbac/roles", ["name": "Mine", "permissions": ["*"]]), ("POST", "rbac/roles", ["id": .int(Int64(support.id)), "name": "Support", "permissions": ["*"]]),
             ("POST", "rbac/roles", ["name": "Empty", "permissions": []]), ("POST", "rbac/groups", ["name": "G", "roleIds": [.int(Int64(boss.id))], "memberIds": ["7"]]), ("DELETE", "rbac/roles", ["id": .int(Int64(boss.id))]), ("POST", "rbac/permissions", ["key": "x.y"])
@@ -428,9 +496,11 @@ final class ServerFixTests: ServerTestCase {
 
     func testTheInspectorShowsWhoSomebodyIsAndNoMore() throws {
         try Db.connect("sqlite::memory:")
-        try Db.connection().executeScript("CREATE TABLE users (id INTEGER, name TEXT, email TEXT, password TEXT, role TEXT, api_token TEXT); INSERT INTO users VALUES (5, 'Ann', 'ann@example.com', 'hash', 'member', 'S3CRET');")
+        try Db.connection().executeScript("CREATE TABLE users (id INTEGER, name TEXT, email TEXT, password TEXT, role TEXT, api_token TEXT); INSERT INTO users VALUES (5, 'Ann', 'ann@example.com', 'hash', 'member', 'S3CRET'), (1, 'Root', 'root@example.com', 'hash', 'admin', '');")
         let c = try console()
-        let r = c.call(c.as(["id": 1, "role": "admin"]), "GET", "rbac/inspect?userId=5", nil)
+        let root = c.as(["id": 1, "role": "admin"])
+        XCTAssertEqual(c.call(root, "POST", "dev-login", ["id": 1]).status, 200)
+        let r = c.call(root, "GET", "rbac/inspect?userId=5", nil)
         XCTAssertEqual(try r.json()["user"]?["email"], "ann@example.com")
         XCTAssertFalse(r.body.contains("S3CRET"))
     }
@@ -510,6 +580,122 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertNotEqual(try Queue.dispatch("crash", uniqueKey: "u"), again, "its key is free")
     }
 
+    /// Accounts in memory, in the users table, and in a table of the app's own: who stands behind a thousand others is found too.
+    func testAnAccountBehindAThousandOthersIsFound() throws {
+        let zoe: [String: LynValue] = ["id": 5000, "mail": "Zoe@example.com", "role": "Admin"]
+        let all = (1...1100).map { ["id": .int(Int64($0)), "mail": .string("c\($0)@example.com"), "role": "customer"] as [String: LynValue] } + [zoe]
+        func check(_ what: String) {
+            for email in ["Zoe@example.com", "zoe@EXAMPLE.com"] { XCTAssertEqual(Auth.account(email: email)?["id"], 5000, "\(what) \(email)") }
+            XCTAssertEqual(Auth.account(id: "5000")?["mail"], "Zoe@example.com", what); XCTAssertNil(Auth.account(email: "zoe"), what); XCTAssertNil(Auth.account(id: "77777"), what)
+            XCTAssertEqual(Auth.accounts(roles: ["admin", "owner"], limit: 50).map { $0["id"] }, [5000], what); XCTAssertEqual(Auth.accounts(roles: ["customer"], limit: 50).count, 50, what)
+        }
+        Auth.configure(identifierColumn: "mail", accountsLoader: { Array(all.prefix($0)) })
+        check("in memory")
+        for (table, loader) in [("users", false), ("staff", false), ("staff", true)] {
+            Auth.reset(); Db.reset(); try Db.connect("sqlite::memory:")
+            try Db.execute("CREATE TABLE \(table) (id INTEGER PRIMARY KEY, mail TEXT, role TEXT)")
+            try Db.transaction { for one in all { try Db.table(table).insert(one) } }
+            Auth.configure(table: table, identifierColumn: "mail")
+            if loader { Auth.configure(userLoader: { _ in nil }) }
+            check("\(table) \(loader)")
+        }
+        // (a table without roles has no administrators that could be told)
+        Auth.reset(); Db.reset(); try Db.connect("sqlite::memory:"); try Db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)"); try Db.table("users").insert(["email": "a@b.example"])
+        XCTAssertEqual(Auth.accounts(roles: ["admin", ""], limit: 50).count, 0)
+    }
+
+    /// The end of a job that can't be stored is stored later: the job doesn't run again.
+    func testAFinishedJobDoesNotRunAgainWhenItsEndCouldNotBeStored() throws {
+        let said = Locked<[String]>([])
+        ErrorLog.use { _, place in said.withLock { $0.append(place) } }
+        defer { ErrorLog.use(nil) }
+        try Db.connect("sqlite::memory:")
+        let ran = Locked<[String]>([])
+        Queue.register("pay") { _, _ in
+            ran.withLock { $0.append("pay") }
+            try Db.execute("CREATE TRIGGER away BEFORE DELETE ON _lyn_jobs BEGIN SELECT RAISE(ABORT, 'away'); END")
+        }
+        Queue.register("next") { _, _ in ran.withLock { $0.append("next") } }
+        let id = try Queue.dispatch("pay", uniqueKey: "u"); try Queue.dispatch("next")
+        XCTAssertThrowsError(try Queue.work(), "no other job is taken before"); XCTAssertEqual(ran.current, ["pay"])
+        XCTAssertEqual(said.current, ["job pay (#\(id)) is done, and that can't be stored yet"])
+        try Db.execute("UPDATE _lyn_jobs SET reserved_at = 5 WHERE id = ?", [.int(id)]) // (long ago: another try is due)
+        try Db.execute("DROP TRIGGER away")
+        XCTAssertEqual(try Queue.work(), 1); XCTAssertEqual(ran.current, ["pay", "next"])
+        XCTAssertEqual(jobProgress(id)?["status"], "completed"); XCTAssertEqual(Queue.failed().count, 0)
+        XCTAssertNotEqual(try Queue.dispatch("pay", uniqueKey: "u"), id, "its key is free")
+    }
+
+    /// A worker waits for a database that is started again, and gives up when that takes too long.
+    func testAWorkerWaitsForItsDatabase() throws {
+        let said = Locked<[String]>([]), ran = Locked(0)
+        ErrorLog.use { _, place in said.withLock { $0.append(place) } }
+        defer { ErrorLog.use(nil); AppCommands.patience.current = 30 }
+        let file = try folder() + "/app.sqlite"
+        try Db.connect("sqlite:" + file)
+        Queue.register("tea") { _, _ in ran.withLock { $0 += 1 } }
+        try Queue.dispatch("tea")
+        try Db.execute("CREATE TRIGGER away BEFORE UPDATE ON _lyn_jobs BEGIN SELECT RAISE(ABORT, 'away'); END")
+        AppCommands.patience.current = 0.2
+        XCTAssertThrowsError(try AppCommands.run("queue:work", ["--stop-when-empty"])) { XCTAssertTrue($0.localizedDescription.contains("away"), $0.localizedDescription) }
+        AppCommands.patience.current = 20
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { _ = try? Db.execute("DROP TRIGGER away") }
+        XCTAssertEqual(try AppCommands.run("queue:work", ["--stop-when-empty"]), 0); XCTAssertEqual(ran.current, 1)
+        XCTAssertEqual(said.current, ["queue:work, which tries again for 0 seconds", "queue:work, which tries again for 20 seconds"], "said once for each time it is away")
+    }
+
+    /// A job without what it was given can only do harm. Its text is kept, for who looks at the failed jobs.
+    func testAJobWhosePayloadCantBeReadDoesNotRun() throws {
+        ErrorLog.use { _, _ in }
+        defer { ErrorLog.use(nil) }
+        try Db.connect("sqlite::memory:")
+        let ran = Locked<[LynValue]>([])
+        Queue.register("send") { p, _ in ran.withLock { $0.append(p["to"] ?? "nobody") } }
+        let broken = ["{\"to\":\"ann\",", "[1]", ""]
+        for text in broken { try Db.execute("UPDATE _lyn_jobs SET payload = ? WHERE id = ?", [.string(text), .int(try Queue.dispatch("send", payload: ["to": "x"], maxAttempts: 2))]) }
+        try Queue.dispatch("send", payload: ["to": "ben"])
+        XCTAssertEqual(try Queue.work(), 4); XCTAssertEqual(ran.current, ["ben"], "it doesn't keep the next one from running")
+        XCTAssertEqual(Queue.failed().count, 0, "a try, as any other")
+        try Db.execute("UPDATE _lyn_jobs SET available_at = 0")
+        XCTAssertEqual(try Queue.work(), 3); XCTAssertEqual(ran.current, ["ben"])
+        XCTAssertEqual(Queue.failed().compactMap { $0["payload"]?.stringValue }, broken.reversed()); XCTAssertEqual(Queue.failed().first?["error_message"], "The payload of this job isn't a JSON object, so it can't run")
+        // One that can't go back doesn't keep the others among the failed ones, and stays there itself
+        try Db.execute("UPDATE _lyn_failed_jobs SET payload = '{\"to\":\"cat\"}' WHERE id = 3")
+        XCTAssertThrowsError(try Queue.retryFailed()) { XCTAssertTrue($0.localizedDescription.contains("failed job 1 isn't a JSON object"), $0.localizedDescription) }
+        try Queue.work(); XCTAssertEqual(ran.current, ["ben", "cat"]); XCTAssertEqual(Queue.failed().count, 2)
+    }
+
+    /// In development too: a page that shows a reason there would show another one when it is live.
+    func testAPageReadsNoReasonOfAJobInDevelopment() throws {
+        ErrorLog.use { _, _ in }
+        defer { ErrorLog.use(nil) }
+        for stage in ["development", "production"] {
+            Env.set("LYN_ENV", stage); ServerRegistry.configure(debug: stage == "development")
+            try Db.connect("sqlite::memory:")
+            Queue.register("sql") { _, _ in _ = try Db.table("secret_table").get() }
+            let id = try Queue.dispatch("sql", maxAttempts: 1)
+            Live.channel("job:{id}") { _, _ in true }
+            try Queue.work()
+            XCTAssertEqual(jobProgress(id)?["error"], "The job failed", stage)
+            XCTAssertFalse("\(jobProgress(id) ?? [:])".contains("secret_table"), stage)
+            let live = Live.handle(Request(uri: "/_lyn/live?channels=job:\(id)")).bodyString
+            XCTAssertTrue(live.contains("\"failed\"") && !live.contains("secret_table"), live)
+        }
+    }
+
+    /// A browser whose connection broke asks for the address it began with, and says in a header what it has seen since.
+    func testAStreamGoesOnBehindTheLastEventSeen() {
+        Live.channel("news") { _, _ in true }
+        for n in 1...4 { Live.publish(channel: "news", event: "n\(n)", payload: .null) }
+        let ids = Live.transport.since(channels: ["news"], after: 0, limit: 9).events.map(\.id)
+        func said(_ since: Int64, _ last: String?) -> [Bool] {
+            let text = Live.handle(Request(uri: "/_lyn/live?channels=news&stream=1&since=\(since)", headers: last.map { ["last-event-id": $0] } ?? [:])).bodyString
+            return (1...4).map { text.contains("n\($0)") }
+        }
+        XCTAssertEqual(said(ids[0], nil), [false, true, true, true]); XCTAssertEqual(said(ids[0], "\(ids[2])"), [false, false, false, true])
+        XCTAssertEqual(said(ids[2], "\(ids[0])"), [false, false, false, true]); XCTAssertEqual(said(ids[0], "x"), [false, true, true, true])
+    }
+
     func testAJobsProgressTellsNoSecrets() throws {
         let logged = Locked<[String]>([])
         ErrorLog.use { e, place in logged.withLock { $0.append("\(place) \(e.localizedDescription)") } }
@@ -558,11 +744,12 @@ final class ServerFixTests: ServerTestCase {
         XCTAssertNil(try problem("{}"))
         XCTAssertNil(try problem("{\n \"$schema\": \"x\", \"pages\": \"ui/pages\", \"sources\": { \"ui\": \"App\" }, \"navigation\": \"mpa\"\n}\n"))
         XCTAssertEqual(try problem("{\n  \"pages\": \"ui/pages\",\n  \"navigation\": \"spa\",\n}")?.hasPrefix("lyn.json:4:1: Invalid JSON"), true)
-        XCTAssertEqual(try problem("{\n  \"bootstap\": \"app/bootstrap.swift\"\n}"), "lyn.json:2:3: lyn.json has no \"bootstap\". There is sources, pages, cache, public, navigation and bootstrap")
-        XCTAssertEqual(try problem("{\n\n \"navigation\": \"pjax\" }"), "lyn.json:3:2: navigation is \"spa\" or \"mpa\", not \"pjax\"")
-        XCTAssertEqual(try problem("{ \"pages\": true }"), "lyn.json:1:3: pages is a folder, or false: \"pages\": \"ui/pages\"")
-        XCTAssertEqual(try problem("{ \"sources\": [\"ui\"] }")?.hasPrefix("lyn.json:1:3: sources is an object"), true)
-        XCTAssertEqual(try problem("{ \"public\": 4 }"), "lyn.json:1:3: public is a text: \"public\": \"…\"")
+        XCTAssertNil(try problem("{ \"bootstap\": \"app/bootstrap.swift\", \"theme\": 5 }"), "a key of another port's, or of a tool's")
+        XCTAssertEqual(try problem("{\n\n \"navigation\": \"pjax\" }"), "lyn.json:3:2: \"navigation\" must be \"spa\" or \"mpa\", not \"pjax\"")
+        XCTAssertEqual(try problem("{ \"pages\": true }"), "lyn.json:1:3: \"pages\" must be a folder, or false for none: \"pages\": \"ui/pages\"")
+        XCTAssertNil(try problem("{ \"sources\": [\"ui\"] }"))
+        XCTAssertEqual(try problem("{ \"sources\": 5 }")?.hasPrefix("lyn.json:1:3: \"sources\" must be the source folders"), true)
+        XCTAssertEqual(try problem("{ \"public\": 4 }"), "lyn.json:1:3: \"public\" must be a folder, as a text: \"public\": \"…\"")
         XCTAssertEqual(try problem("{ \"bootstrap\": \"app/boot.swift\" }"), "lyn.json:1:3: There is no app/boot.swift")
         XCTAssertEqual(try problem("[]"), "lyn.json:1:1: lyn.json is an object: { … }")
     }

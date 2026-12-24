@@ -84,9 +84,17 @@ public struct Response: Sendable {
         value.unicodeScalars.contains { $0.value == 0x0D || $0.value == 0x0A || $0.value == 0x00 }
     }
 
-    /// Strips CR, LF, and NUL at the Unicode scalar level to prevent HTTP response splitting (H-08).
+    /// Strips control characters (a tab stays) at the Unicode scalar level to prevent HTTP response splitting (H-08).
     public static func sanitizeHeaderValue(_ value: String) -> String {
-        String(value.unicodeScalars.filter { $0.value != 0x0D && $0.value != 0x0A && $0.value != 0x00 })
+        String(String.UnicodeScalarView(value.unicodeScalars.filter { $0.value == 0x09 || $0.value >= 0x20 && !(0x7F...0x9F).contains($0.value) }))
+    }
+
+    /// A header's value as it is written. The address in a Location has each byte that isn't printable ASCII percent-encoded:
+    /// a character that were left out could turn a path of this site into another site's address.
+    static func headerValue(_ name: String, _ value: String) -> String {
+        guard name.lowercased() == "location" else { return sanitizeHeaderValue(value) }
+        if value.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) { return value }
+        return value.utf8.map { (0x21...0x7E).contains($0) ? String(UnicodeScalar($0)) : "%" + String(format: "%02X", $0) }.joined()
     }
 
     /// Validates header names strictly against RFC 9110 tchar tokens (H-08).
@@ -132,7 +140,7 @@ public struct Response: Sendable {
         guard Self.isValidHeaderName(name) else { return }
         // H-04: never emit X-Powered-By
         if name.lowercased() == "x-powered-by" { return }
-        let safeVal = Self.sanitizeHeaderValue(value)
+        let safeVal = Self.headerValue(name, value)
         let lower = name.lowercased()
         if lower == "set-cookie" {
             headers.append((name, safeVal))
@@ -145,7 +153,7 @@ public struct Response: Sendable {
     public mutating func addHeader(_ name: String, _ value: String) {
         guard Self.isValidHeaderName(name) else { return }
         if name.lowercased() == "x-powered-by" { return }
-        headers.append((name, Self.sanitizeHeaderValue(value)))
+        headers.append((name, Self.headerValue(name, value)))
     }
 
     public mutating func removeHeader(_ name: String) {
@@ -205,9 +213,21 @@ public struct Response: Sendable {
         Response(status: 204)
     }
 
-    public static func redirect(_ location: String, status: Int = 302) -> Response {
+    /// Sends the visitor to another address of this site. An address of another site (also `//evil.example`, `/\evil.example`
+    /// and one with a space in front, which browsers leave out) is an error, as in `Page.redirect`: the answer is a 500, and
+    /// the log says why. `external: true` allows other sites: never with an address that a visitor sent. A control character
+    /// is an error in every case.
+    public static func redirect(_ location: String, status: Int = 302, external: Bool = false) -> Response {
+        redirect(location, status: status, external: external, host: RequestScope.request?.host)
+    }
+
+    static func redirect(_ location: String, status: Int, external: Bool, host: String?) -> Response {
+        do { try PageRedirectSignal(url: location, status: status, external: external).validateSameOrigin(currentHost: host) } catch {
+            ErrorLog.report(error, at: "Response.redirect")
+            return Response.text("Internal Server Error", status: 500, headers: [("Cache-Control", "no-store")])
+        }
         var res = Response(status: status)
-        res.setHeader("Location", sanitizeHeaderValue(location))
+        res.setHeader("Location", location)
         return res
     }
 
@@ -241,6 +261,8 @@ public struct Response: Sendable {
         case 500: return "Internal Server Error"
         case 502: return "Bad Gateway"
         case 503: return "Service Unavailable"
+        case 431: return "Request Header Fields Too Large"
+        case 501: return "Not Implemented"
         case 508: return "Loop Detected"
         default: return "HTTP \(code)"
         }

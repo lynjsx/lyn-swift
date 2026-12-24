@@ -16,6 +16,32 @@ public struct SqlQueryLog: Sendable {
     public let bindings: [LynValue]
     public let durationMs: Double
     public let rowCount: Int
+    /// The connection's name
+    public let connection: String
+    /// When it began, in seconds since 1970
+    public let time: Double
+
+    public init(sql: String, bindings: [LynValue], durationMs: Double, rowCount: Int, connection: String = "default", time: Double = Date().timeIntervalSince1970) {
+        self.sql = sql
+        self.bindings = bindings
+        self.durationMs = durationMs
+        self.rowCount = rowCount
+        self.connection = connection
+        self.time = time
+    }
+}
+
+/// A file, whatever its name is by now.
+private struct FileIdentity: Equatable {
+    let device: Int64, number: UInt64, isEmpty: Bool
+    init?(_ path: String) {
+        var s = stat()
+        guard stat(path, &s) == 0 else { return nil }
+        device = Int64(s.st_dev)
+        number = UInt64(s.st_ino)
+        isEmpty = s.st_size == 0
+    }
+    static func == (a: Self, b: Self) -> Bool { a.device == b.device && a.number == b.number }
 }
 
 /// Thread-safe SQLite3 database connection with WAL mode, prepared statements,
@@ -30,6 +56,10 @@ public final class DbConnection: @unchecked Sendable {
     private var txDepth: Int = 0
     private var savepointCounter: Int = 0
     private var afterCommitHooks: [@Sendable () -> Void] = []
+    /// What waits for the end of a transaction, however it ends
+    private var endHooks: [@Sendable () -> Void] = []
+    /// The file that is open, by its device and number: another one can take its name
+    private var file: FileIdentity?
 
     public init(name: String = "default", path: String, dialect: SqlDialect = .sqlite, wal: Bool = true) throws {
         self.name = name
@@ -41,6 +71,13 @@ public final class DbConnection: @unchecked Sendable {
                 try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             }
         }
+        self.wal = wal
+        try open()
+    }
+
+    private let wal: Bool
+
+    private func open() throws {
         var db: OpaquePointer?
         let rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
         guard rc == SQLITE_OK, let opened = db else {
@@ -49,6 +86,7 @@ public final class DbConnection: @unchecked Sendable {
             throw LynFrameworkError("Failed to open SQLite database '\(path)': \(err)")
         }
         self.handle = opened
+        file = path == ":memory:" ? nil : FileIdentity(path)
         try executeRaw("PRAGMA foreign_keys = ON;")
         try executeRaw("PRAGMA busy_timeout = 5000;")
         if wal && path != ":memory:" {
@@ -68,6 +106,64 @@ public final class DbConnection: @unchecked Sendable {
         }
     }
 
+    /// Runs statements on the connection. Inside a transaction that SQLite itself has rolled back (`INSERT OR ROLLBACK`, a
+    /// full disk) nothing more runs: it would be written at once, outside of any.
+    private func statements<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+        defer { runEndHooks() }
+        lock.lock(); defer { lock.unlock() }
+        try openIfReplaced()
+        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        if txDepth > 0 && sqlite3_get_autocommit(h) != 0 { throw Self.hasEnded }
+        return try body(h)
+    }
+
+    private static let hasEnded = LynFrameworkError("SQLite has ended this transaction because of an earlier error: nothing more is written in it")
+
+    /// Opens the database's file anew when it was replaced (a backup put back). SQLite doesn't always say so: on Linux it goes
+    /// on in the file that was removed, where what is written is lost. (An empty one is still being copied.)
+    private func openIfReplaced() throws {
+        guard let file, let old = handle, txDepth == 0, sqlite3_get_autocommit(old) != 0, let now = FileIdentity(path), now != file, !now.isEmpty else { return }
+        do { try open() } catch {
+            if let handle, handle != old { sqlite3_close_v2(handle) }
+            handle = old; self.file = file // the next statement tries again
+            throw error
+        }
+        sqlite3_close_v2(old)
+    }
+
+    private static func failure(_ what: String, _ h: OpaquePointer, _ sql: String? = nil) -> LynFrameworkError {
+        LynFrameworkError("\(what.isEmpty ? "" : what + ": ")\(String(cString: sqlite3_errmsg(h)))\(sql.map { " [SQL: \($0)]" } ?? "")", sqlite: sqlite3_extended_errcode(h))
+    }
+
+    private static let isOver: @convention(c) (UnsafeMutableRawPointer?) -> Int32 = { ContinuousClock.now > $0!.assumingMemoryBound(to: ContinuousClock.Instant.self).pointee ? 1 : 0 }
+
+    /// Stops what `body` runs on this connection when it takes longer: a query without an end would keep every request waiting.
+    func within<T>(seconds: Double, _ body: () throws -> T) throws -> T {
+        lock.lock(); defer { lock.unlock() }
+        try openIfReplaced()
+        guard let h = handle else { return try body() }
+        var end = ContinuousClock.now + .seconds(seconds)
+        return try withUnsafeMutablePointer(to: &end) { end in
+            sqlite3_progress_handler(h, 10_000, Self.isOver, end)
+            defer { if let handle { sqlite3_progress_handler(handle, 0, nil, nil) } }
+            do { return try body() } catch let e as LynFrameworkError where e.sqliteCode.map({ $0 & 0xff }) == SQLITE_INTERRUPT {
+                throw LynFrameworkError("Stopped: it took longer than \(seconds.formatted()) seconds")
+            }
+        }
+    }
+
+    /// Runs SQL that somebody typed, and says how many rows it changed. It is stopped when it takes longer, and a transaction
+    /// that it leaves open is rolled back: what the app writes next would be part of it, and never be stored.
+    func executeTyped(_ sql: String, seconds: Double) throws -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let wasOpen = isInOwnTransaction // (somebody else's, who ends it)
+        func leftOpen() -> Bool { !wasOpen && rollBackWhatIsOpen() }
+        let affected: Int
+        do { affected = try within(seconds: seconds) { try execute(sql) } } catch { _ = leftOpen(); throw error }
+        if leftOpen() { throw RpcError("This began a transaction and didn't end it, so what it did since then was rolled back", status: 422) }
+        return affected
+    }
+
     private func executeRaw(_ sql: String) throws {
         lock.lock(); defer { lock.unlock() }
         guard let h = handle else { throw LynFrameworkError("Database connection closed") }
@@ -76,18 +172,20 @@ public final class DbConnection: @unchecked Sendable {
         if rc != SQLITE_OK {
             let msg = errMsg.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(h))
             if let errMsg { sqlite3_free(errMsg) }
-            throw LynFrameworkError("SQLite error: \(msg)")
+            throw LynFrameworkError("SQLite error: \(msg)", sqlite: sqlite3_extended_errcode(h))
         }
     }
 
     public func query(_ sql: String, _ bindings: [LynValue] = []) throws -> [[String: LynValue]] {
         try Db.checkBindings(bindings)
-        lock.lock(); defer { lock.unlock() }
-        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        return try statements { try query(sql, bindings, $0) }
+    }
+
+    private func query(_ sql: String, _ bindings: [LynValue], _ h: OpaquePointer) throws -> [[String: LynValue]] {
         let start = Date()
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(h, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
-            throw LynFrameworkError("SQL prepare failed: \(String(cString: sqlite3_errmsg(h))) [SQL: \(sql)]")
+            throw Self.failure("SQL prepare failed", h, sql)
         }
         defer { sqlite3_finalize(prepared) }
         try bindAll(stmt: prepared, bindings: bindings)
@@ -109,41 +207,86 @@ public final class DbConnection: @unchecked Sendable {
             } else if step == SQLITE_DONE {
                 break
             } else {
-                throw LynFrameworkError("SQL step failed: \(String(cString: sqlite3_errmsg(h)))")
+                throw Self.failure("SQL step failed", h)
             }
         }
         let ms = Date().timeIntervalSince(start) * 1000.0
-        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: rows.count))
+        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: rows.count, connection: name, time: start.timeIntervalSince1970))
         return rows
+    }
+
+    /// Runs `body` while no other thread uses this connection.
+    func exclusively<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock(); defer { lock.unlock() }
+        return try body()
+    }
+
+    /// The rows of a query with their columns in order, for tools that show them: the first `keep`, and how many there are.
+    /// Binary values are a text that says so, and whole numbers past 2^53 are texts.
+    func list(_ sql: String, _ bindings: [LynValue] = [], keep: Int) throws -> Listing {
+        try Db.checkBindings(bindings)
+        return try statements { try list(sql, bindings, keep: keep, $0) }
+    }
+
+    private func list(_ sql: String, _ bindings: [LynValue], keep: Int, _ h: OpaquePointer) throws -> Listing {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(h, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else { throw Self.failure("", h) }
+        defer { sqlite3_finalize(prepared) }
+        try bindAll(stmt: prepared, bindings: bindings)
+        let names: [String] = (0..<sqlite3_column_count(prepared)).map { sqlite3_column_name(prepared, $0).map { String(cString: $0) } ?? "" }
+        var rows: [LynValue] = [], count = 0
+        while true {
+            let step = sqlite3_step(prepared)
+            if step == SQLITE_DONE { return Listing(columns: names, rows: rows, count: count) }
+            guard step == SQLITE_ROW else { throw Self.failure("", h) }
+            count += 1
+            if count > keep { continue }
+            var row = OrderedMap()
+            for (i, name) in names.enumerated() { row[name] = shown(prepared, Int32(i)) }
+            rows.append(.object(row))
+        }
+    }
+
+    private func shown(_ stmt: OpaquePointer, _ index: Int32) -> LynValue {
+        let type = sqlite3_column_type(stmt, index)
+        guard type == SQLITE_TEXT || type == SQLITE_BLOB else { return readColumn(stmt: stmt, index: index).pageSafe }
+        let bytes = sqlite3_column_blob(stmt, index).map { UnsafeRawBufferPointer(start: $0, count: Int(sqlite3_column_bytes(stmt, index))) }.map { Data($0) } ?? Data()
+        if type == SQLITE_TEXT, let text = String(data: bytes, encoding: .utf8) { return .string(text) }
+        let size = String(String(bytes.count).reversed().enumerated().flatMap { $0.offset > 0 && $0.offset % 3 == 0 ? [",", $0.element] : [$0.element] }.reversed())
+        return .string("binary, \(size) bytes: 0x\(LynCrypto.hexEncode(bytes.prefix(32)))\(bytes.count > 32 ? "..." : "")")
     }
 
     @discardableResult
     public func execute(_ sql: String, _ bindings: [LynValue] = []) throws -> Int {
         try Db.checkBindings(bindings)
-        lock.lock(); defer { lock.unlock() }
-        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        return try statements { try execute(sql, bindings, $0) }
+    }
+
+    private func execute(_ sql: String, _ bindings: [LynValue], _ h: OpaquePointer) throws -> Int {
         let start = Date()
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(h, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
-            throw LynFrameworkError("SQL prepare failed: \(String(cString: sqlite3_errmsg(h))) [SQL: \(sql)]")
+            throw Self.failure("SQL prepare failed", h, sql)
         }
         defer { sqlite3_finalize(prepared) }
         try bindAll(stmt: prepared, bindings: bindings)
 
         let step = sqlite3_step(prepared)
         if step != SQLITE_DONE && step != SQLITE_ROW {
-            throw LynFrameworkError("SQL execute failed: \(String(cString: sqlite3_errmsg(h)))")
+            throw Self.failure("SQL execute failed", h)
         }
         let changes = Int(sqlite3_changes(h))
         let ms = Date().timeIntervalSince(start) * 1000.0
-        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: changes))
+        Db.recordQueryLog(SqlQueryLog(sql: sql, bindings: bindings, durationMs: ms, rowCount: changes, connection: name, time: start.timeIntervalSince1970))
         return changes
     }
 
     /// Runs all statements of a script. SQLite finds where each ends: a `;` can be in a text, a comment or a trigger.
     public func executeScript(_ sql: String) throws {
-        lock.lock(); defer { lock.unlock() }
-        guard let h = handle else { throw LynFrameworkError("Database connection closed") }
+        try statements { try executeScript(sql, $0) }
+    }
+
+    private func executeScript(_ sql: String, _ h: OpaquePointer) throws {
         try sql.withCString { start in
             var rest: UnsafePointer<CChar>? = start
             while let at = rest, at.pointee != 0 {
@@ -151,7 +294,7 @@ public final class DbConnection: @unchecked Sendable {
                 var tail: UnsafePointer<CChar>?
                 let rc = sqlite3_prepare_v2(h, at, -1, &stmt, &tail)
                 let text = tail.map { String(decoding: UnsafeRawBufferPointer(start: at, count: $0 - at), as: UTF8.self) } ?? String(cString: at)
-                func failed() -> LynFrameworkError { LynFrameworkError("SQL failed: \(String(cString: sqlite3_errmsg(h))) [SQL: \(String(cString: at).trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))]") }
+                func failed() -> LynFrameworkError { Self.failure("SQL failed", h, String(String(cString: at).trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))) }
                 guard rc == SQLITE_OK else { throw failed() }
                 rest = tail
                 guard let prepared = stmt else { continue } // (only comments, or nothing)
@@ -160,15 +303,16 @@ public final class DbConnection: @unchecked Sendable {
                 var step = sqlite3_step(prepared)
                 while step == SQLITE_ROW { step = sqlite3_step(prepared) }
                 guard step == SQLITE_DONE else { throw failed() }
-                Db.recordQueryLog(SqlQueryLog(sql: text, bindings: [], durationMs: Date().timeIntervalSince(begun) * 1000, rowCount: 0))
+                if txDepth > 0 && sqlite3_get_autocommit(h) != 0 { throw LynFrameworkError("This script ends the transaction that it runs in: leave out its COMMIT or ROLLBACK [SQL: \(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))]") }
+                Db.recordQueryLog(SqlQueryLog(sql: text, bindings: [], durationMs: Date().timeIntervalSince(begun) * 1000, rowCount: 0, connection: name, time: begun.timeIntervalSince1970))
             }
         }
     }
 
+    /// The new row's id, or 0 when the table took none (`INSERT OR IGNORE`, a trigger with `RAISE(IGNORE)`).
     public func insertGetId(_ sql: String, _ bindings: [LynValue] = []) throws -> Int {
         lock.lock(); defer { lock.unlock() }
-        _ = try execute(sql, bindings)
-        guard let h = handle else { return 0 }
+        guard try execute(sql, bindings) > 0, let h = handle else { return 0 }
         return Int(sqlite3_last_insert_rowid(h))
     }
 
@@ -185,18 +329,37 @@ public final class DbConnection: @unchecked Sendable {
         if !inTx { callback() }
     }
 
+    /// Calls it when no transaction is open on this connection: now, or at the end of the one that is, however it ends.
+    func whenFree(_ callback: @escaping @Sendable () -> Void) {
+        lock.lock()
+        let isFree = txDepth == 0 && handle.map { sqlite3_get_autocommit($0) != 0 } ?? true
+        if !isFree { endHooks.append(callback) }
+        lock.unlock()
+        if isFree { callback() }
+    }
+
+    private func runEndHooks() {
+        lock.lock()
+        var hooks: [@Sendable () -> Void] = []
+        if !endHooks.isEmpty, txDepth == 0, handle.map({ sqlite3_get_autocommit($0) != 0 }) ?? true { swap(&hooks, &endHooks) }
+        lock.unlock()
+        for hook in hooks { hook() }
+    }
+
     /// Transaction with `BEGIN IMMEDIATE`, nested `SAVEPOINT lyn_sp_N`, retry on SQLITE_BUSY/LOCKED, and `afterCommit` promotion.
     /// The connection is this thread's until it ends: what another request writes waits, and is never part of it.
     public func transaction<T>(immediate: Bool = true, attempts: Int = 3, _ body: () throws -> T) throws -> T {
         let maxAttempts = max(1, attempts)
+        defer { runEndHooks() }
         for attempt in 1...maxAttempts {
             do {
                 let (result, hooks) = try runTransactionOnce(immediate: immediate, body)
                 for hook in hooks { hook() }
                 return result
             } catch {
-                let msg = error.localizedDescription.lowercased()
-                let retryable = msg.contains("busy") || msg.contains("locked") || msg.contains("deadlock")
+                // (what SQLite says, not a text: the app's own "This account is locked" isn't one to try again)
+                let code = ((error as? LynFrameworkError)?.sqliteCode ?? 0) & 0xff
+                let retryable = code == SQLITE_BUSY || code == SQLITE_LOCKED
                 if !retryable || attempt == maxAttempts || inTransaction() { throw error }
                 Thread.sleep(forTimeInterval: Double(attempt) * 0.02)
             }
@@ -210,8 +373,11 @@ public final class DbConnection: @unchecked Sendable {
         let savepoint: String?
         if txDepth == 0 {
             savepoint = nil
-            try executeRaw(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
+            let begin = immediate ? "BEGIN IMMEDIATE" : "BEGIN"
+            try openIfReplaced()
+            try executeRaw(begin)
         } else {
+            if let handle, sqlite3_get_autocommit(handle) != 0 { throw Self.hasEnded } // (a savepoint would begin a transaction of its own)
             savepointCounter += 1
             savepoint = "lyn_sp_\(savepointCounter)"
             try executeRaw("SAVEPOINT \(savepoint!)")
@@ -257,7 +423,7 @@ public final class DbConnection: @unchecked Sendable {
             case .double(let d):
                 sqlite3_bind_double(stmt, param, d)
             case .string(let s):
-                sqlite3_bind_text(stmt, param, s, -1, transient)
+                sqlite3_bind_text(stmt, param, s, Int32(s.utf8.count), transient) // (a text can hold a NUL)
             case .array, .object:
                 throw LynFrameworkError("SQL bindings cannot contain raw array/object values (encode JSON explicitly)")
             }
@@ -273,10 +439,8 @@ public final class DbConnection: @unchecked Sendable {
         case SQLITE_FLOAT:
             return .double(sqlite3_column_double(stmt, index))
         case SQLITE_TEXT:
-            if let cStr = sqlite3_column_text(stmt, index) {
-                return .string(String(cString: cStr))
-            }
-            return .string("")
+            guard let text = sqlite3_column_text(stmt, index) else { return .string("") }
+            return .string(String(decoding: UnsafeBufferPointer(start: text, count: Int(sqlite3_column_bytes(stmt, index))), as: UTF8.self))
         case SQLITE_BLOB:
             let len = Int(sqlite3_column_bytes(stmt, index))
             if let ptr = sqlite3_column_blob(stmt, index), len > 0 {
@@ -292,9 +456,29 @@ public final class DbConnection: @unchecked Sendable {
         Db.isValidIdentSegment(s)
     }
 
-    public func tables() -> [String] {
-        let rows = (try? query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")) ?? []
-        return rows.compactMap { $0["name"]?.stringValue }
+    /// The names of the tables; none when the database can't be read (`tableNames()` throws then).
+    public func tables() -> [String] { (try? tableNames()) ?? [] }
+
+    func tableNames() throws -> [String] {
+        try query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name").compactMap { $0["name"]?.stringValue }
+    }
+
+    func hasTable(_ name: String) throws -> Bool { try !query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [.string(name)]).isEmpty }
+
+    /// Whether somebody began a transaction with BEGIN, not with `transaction(_:)`.
+    var isInOwnTransaction: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return handle.map { txDepth == 0 && sqlite3_get_autocommit($0) == 0 } ?? false
+    }
+
+    /// Rolls back what somebody began with BEGIN and left open: what comes next must not be part of it. False when there is
+    /// nothing.
+    @discardableResult
+    func rollBackWhatIsOpen() -> Bool {
+        defer { runEndHooks() }
+        lock.lock(); defer { lock.unlock() }
+        guard isInOwnTransaction else { return false }
+        return (try? executeRaw("ROLLBACK")) != nil
     }
 
     public func columns(of table: String) throws -> [[String: LynValue]] {
@@ -309,41 +493,65 @@ public enum Db {
     private struct Store {
         var connections: [String: DbConnection] = [:]
         var lazyFactories: [String: @Sendable () throws -> DbConnection] = [:]
+        /// In the order the app registered them
+        var names: [String] = []
+        /// What kind of database each is, from its address
+        var drivers: [String: String] = [:]
+        mutating func note(_ name: String, _ dsn: String) {
+            if !names.contains(name) { names.append(name) }
+            drivers[name] = dsn.firstMatch(of: /^([A-Za-z][A-Za-z0-9+]+):/).map { $0.1.lowercased() } ?? "sqlite"
+        }
     }
 
     private static let store = Locked(Store())
+    /// Held while a registered database is opened, so that two first queries at once open it once
+    private static let opening = NSRecursiveLock()
     private static let queryListener = PerRequest<(@Sendable (SqlQueryLog) -> Void)?>(nil)
 
     public static func reset() {
         store.withLock { st in
             for c in st.connections.values { c.close() }
-            st.connections.removeAll()
-            st.lazyFactories.removeAll()
+            st = Store()
         }
         queryListener.clear()
     }
 
     @discardableResult
     public static func connect(_ dsn: String, name: String = "default", wal: Bool = true) throws -> DbConnection {
-        let path: String
-        if dsn.hasPrefix("sqlite:") {
-            path = String(dsn.dropFirst(7))
-        } else {
-            path = dsn
-        }
-        let conn = try DbConnection(name: name, path: path, dialect: .sqlite, wal: wal)
+        let conn = try DbConnection(name: name, path: sqlitePath(dsn), dialect: .sqlite, wal: wal)
         store.withLock { st in
             st.connections[name]?.close()
             st.connections[name] = conn
+            st.note(name, dsn)
         }
         return conn
     }
 
     public static func register(name: String = "default", dsn: String, wal: Bool = true) {
         store.withLock { st in
-            st.lazyFactories[name] = { try DbConnection(name: name, path: dsn.hasPrefix("sqlite:") ? String(dsn.dropFirst(7)) : dsn, wal: wal) }
+            st.lazyFactories[name] = { try DbConnection(name: name, path: sqlitePath(dsn), wal: wal) }
+            st.note(name, dsn)
         }
     }
+
+    /// `sqlite:app.sqlite` and `app.sqlite` are files. Another database's address isn't: SQLite would make a file of that name.
+    private static func sqlitePath(_ dsn: String) throws -> String {
+        if dsn.hasPrefix("sqlite:") { return String(dsn.dropFirst(7)) }
+        if let kind = dsn.firstMatch(of: /^([A-Za-z][A-Za-z0-9+]+):/) { throw LynFrameworkError("Lyn Swift works with SQLite, and this database is \(kind.1): use sqlite:database/app.sqlite") }
+        return dsn
+    }
+
+    /// The names of the connections: the default one first, then as the app registered them. Nothing is opened for it.
+    static func connectionNames() -> [String] {
+        let all = store.withLock { $0.names }
+        return all.filter { $0 == "default" } + all.filter { $0 != "default" }
+    }
+
+    /// The kind of database of a connection, from the settings.
+    static func driver(of name: String) -> String? { store.withLock { $0.drivers[name] } }
+
+    /// The connections that are open now.
+    static func opened() -> [DbConnection] { store.withLock { Array($0.connections.values) } }
 
     public static func isConnected(_ name: String = "default") -> Bool {
         store.withLock { $0.connections[name] != nil || $0.lazyFactories[name] != nil }
@@ -353,6 +561,8 @@ public enum Db {
         if let existing = store.withLock({ $0.connections[name] }) {
             return existing
         }
+        opening.lock(); defer { opening.unlock() }
+        if let existing = store.withLock({ $0.connections[name] }) { return existing }
         if let factory = store.withLock({ $0.lazyFactories[name] }) {
             let conn = try factory()
             store.withLock { $0.connections[name] = conn }
@@ -438,10 +648,9 @@ public enum Db {
     }
 
     public static func isValidIdentSegment(_ s: String) -> Bool {
-        guard let first = s.first,
-              (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") || first == "_"
-        else { return false }
-        return s.allSatisfy { ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z") || ($0 >= "0" && $0 <= "9") || $0 == "_" }
+        func isLetter(_ c: UInt8) -> Bool { (0x61...0x7A).contains(c) || (0x41...0x5A).contains(c) || c == 0x5F }
+        guard let first = s.utf8.first, isLetter(first) else { return false }
+        return s.utf8.allSatisfy { isLetter($0) || (0x30...0x39).contains($0) }
     }
 
     public static func checkBindings(_ bindings: [LynValue]) throws {
@@ -560,6 +769,13 @@ public final class QueryBuilder: @unchecked Sendable {
             let rowHint = (column == "id" && upperOp == "=") ? value.coercedString : nil
             wheres.append((conj, "\(qCol) \(upperOp) ?", [value], rowHint))
         }
+        return self
+    }
+
+    /// The column's text, in small letters and without spaces around it, is one of these.
+    func whereSmall(_ column: String, in values: [String]) -> QueryBuilder {
+        guard let name = try? Db.quoteIdentifier(column) else { return fail("'\(column)' isn't a column's name") }
+        wheres.append(("AND", "LOWER(TRIM(\(name))) IN (\(values.map { _ in "?" }.joined(separator: ", ")))", values.map { .string($0) }, nil))
         return self
     }
 
@@ -913,7 +1129,7 @@ public final class TableBuilder {
     }
     @discardableResult public func string(_ name: String, length: Int = 255, nullable: Bool = false, default defaultVal: String? = nil, unique: Bool = false) -> TableBuilder {
         var col = "\"\(name)\" VARCHAR(\(length))\(nullable ? "" : " NOT NULL")"
-        if let d = defaultVal { col += " DEFAULT '\(d.replacingOccurrences(of: "'", with: "''"))'" }
+        if let d = defaultVal { col += " DEFAULT '\(d.replacingOccurrences(of: "'", with: "''", options: .literal))'" }
         if unique { col += " UNIQUE" }
         definitions.append(col)
         return self
@@ -1009,9 +1225,9 @@ public enum Migrator {
     }
 
     public static func status(directory: String, connection name: String = "default") throws -> [MigrationStatus] {
-        try ensureTable(connection: name)
         let files = listMigrationFiles(in: directory)
-        let rows = try Db.query("SELECT migration, batch, ran_at FROM _lyn_migrations ORDER BY id", connection: name)
+        // (a look makes no table: without one, none has run)
+        let rows = try Db.connection(name).hasTable("_lyn_migrations") ? Db.query("SELECT migration, batch, ran_at FROM _lyn_migrations ORDER BY id", connection: name) : []
         var ranMap: [String: Int] = [:]
         var at: [String: String] = [:]
         for r in rows {
@@ -1034,13 +1250,15 @@ public enum Migrator {
 
         for file in files where !ranSet.contains(file) {
             let full = (directory as NSString).appendingPathComponent(file)
-            let sql = try String(contentsOfFile: full, encoding: .utf8)
-            let (upSql, _) = splitUpDown(sql)
-            try Db.transaction(connection: name) {
-                try Db.connection(name).executeScript(upSql)
+            let (upSql, _) = try splitUpDown(naming(file) { try String(contentsOfFile: full, encoding: .utf8) })
+            // Looked at again inside the transaction: another process may have run it since
+            let isMine = try Db.transaction(connection: name) {
+                if try isRecorded(file, connection: name) { return false }
+                try naming(file) { try Db.connection(name).executeScript(upSql) }
                 try Db.execute("INSERT INTO _lyn_migrations (migration, batch, ran_at) VALUES (?, ?, ?)", [.string(file), .int(Int64(nextBatch)), .string(now)], connection: name)
+                return true
             }
-            executed.append(file)
+            if isMine { executed.append(file) }
         }
         return executed
     }
@@ -1051,7 +1269,7 @@ public enum Migrator {
         let rows = try Db.query("SELECT migration, batch FROM _lyn_migrations ORDER BY batch DESC, id DESC", connection: name)
         let batches = Array(Set(rows.compactMap { $0["batch"]?.intValue })).sorted(by: >).prefix(max(1, steps))
         let targetBatches = Set(batches)
-        var rolledBack: [String] = []
+        var rolledBack: [String] = [], there = stat()
 
         for row in rows {
             guard let file = row["migration"]?.stringValue,
@@ -1059,18 +1277,27 @@ public enum Migrator {
                   targetBatches.contains(batch)
             else { continue }
             let full = (directory as NSString).appendingPathComponent(file)
-            if let sql = try? String(contentsOfFile: full, encoding: .utf8) {
-                let (_, downSql) = splitUpDown(sql)
-                try Db.transaction(connection: name) {
-                    try Db.connection(name).executeScript(downSql)
-                    try Db.execute("DELETE FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name)
-                }
-            } else {
+            // (one whose file is gone has nothing to undo; one that can't be read isn't rolled back)
+            let isGone = lstat(full, &there) != 0 && errno == ENOENT
+            let downSql = try isGone ? "" : splitUpDown(naming(file) { try String(contentsOfFile: full, encoding: .utf8) }).down
+            let isMine = try Db.transaction(connection: name) {
+                if try !isRecorded(file, connection: name) { return false }
+                try naming(file) { try Db.connection(name).executeScript(downSql) }
                 try Db.execute("DELETE FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name)
+                return true
             }
-            rolledBack.append(file)
+            if isMine { rolledBack.append(file) }
         }
         return rolledBack
+    }
+
+    /// Says which migration an error is about.
+    private static func naming<T>(_ file: String, _ body: () throws -> T) throws -> T {
+        do { return try body() } catch let e as LynFrameworkError { throw e.said(in: file) } catch { throw LynFrameworkError("\(file): \(error.localizedDescription)") }
+    }
+
+    private static func isRecorded(_ file: String, connection name: String) throws -> Bool {
+        try !Db.query("SELECT id FROM _lyn_migrations WHERE migration = ?", [.string(file)], connection: name).isEmpty
     }
 
     private static func listMigrationFiles(in directory: String) -> [String] {

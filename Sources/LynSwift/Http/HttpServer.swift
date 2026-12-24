@@ -33,7 +33,7 @@ public final class HttpServer: @unchecked Sendable {
     }
 
     public func start(blocking: Bool = true) throws {
-        let fd = socket(AF_INET, Sockets.stream, 0)
+        let fd = Sockets.make(AF_INET, Sockets.stream, 0)
         guard fd >= 0 else {
             throw LynFrameworkError("Failed to create listening socket (errno \(errno))")
         }
@@ -59,8 +59,10 @@ public final class HttpServer: @unchecked Sendable {
             }
         }
         guard bindRes == 0 else {
+            let code = errno
             _ = close(fd)
-            throw LynFrameworkError("Failed to bind \(bindHost):\(requestedPort) (errno \(errno))")
+            if code == EADDRINUSE { throw LynFrameworkError("Port \(requestedPort) is in use: another program listens there. Stop it, or take another port with --port") }
+            throw LynFrameworkError("Can't listen on \(bindHost):\(requestedPort): \(String(cString: strerror(code)))")
         }
 
         // Read actual bound port (supports port 0 ephemeral binding in tests!)
@@ -89,7 +91,7 @@ public final class HttpServer: @unchecked Sendable {
                 var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
                 let clientFd = withUnsafeMutablePointer(to: &clientAddr) { ptr in
                     ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        accept(fd, sockPtr, &clientLen)
+                        Sockets.accept(fd, sockPtr, &clientLen)
                     }
                 }
                 if clientFd < 0 {
@@ -126,6 +128,34 @@ public final class HttpServer: @unchecked Sendable {
         }
     }
 
+    /// The headers by their name in small letters, and each as it was sent. Nil when a line isn't a header: what a proxy in
+    /// front made of it isn't known, so nothing is guessed (a line that goes on with the one before it, a bare line break).
+    static func headers(_ lines: some Sequence<String>) -> ([String: String], [(name: String, value: String)])? {
+        var byName: [String: String] = [:]
+        var sent: [(name: String, value: String)] = []
+        for line in lines {
+            guard let colon = line.firstPlace(of: ":"), colon != line.startIndex, !line.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else { return nil }
+            let name = String(line[..<colon])
+            guard name.utf8.allSatisfy(isToken) else { return nil }
+            let value = line.rest(after: colon).trimmingCharacters(in: .whitespaces)
+            sent.append((name: name, value: value))
+            let key = name.lowercased()
+            if let before = byName[key] {
+                if key == "host" || key == "content-length" { return nil }
+                byName[key] = before + (key == "cookie" ? "; " : ", ") + value
+            } else {
+                byName[key] = value
+            }
+        }
+        return (byName, sent)
+    }
+
+    /// What a header's name consists of (RFC 9110). Swift makes a "k" of the Kelvin sign in lowercased(): `Coo\u{212A}ie` isn't Cookie
+    private static func isToken(_ c: UInt8) -> Bool {
+        (0x61...0x7A).contains(c) || (0x41...0x5A).contains(c) || (0x30...0x39).contains(c) || tokenSigns.contains(c)
+    }
+    private static let tokenSigns = Set("!#$%&'*+-.^_`|~".utf8)
+
     private func handleClient(fd: Int32, peerIp: String) {
         var streams = false
         defer { if !streams { _ = close(fd) } }
@@ -134,80 +164,28 @@ public final class HttpServer: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-        // Read headers (cap at 64 KiB)
-        var raw = Data()
-        var buf = [UInt8](repeating: 0, count: 8192)
-        let headerSep = Data("\r\n\r\n".utf8)
-        var sepRange: Range<Data.Index>?
-
-        while sepRange == nil {
-            let n = recv(fd, &buf, buf.count, 0)
-            if n <= 0 { return }
-            raw.append(contentsOf: buf[0..<n])
-            sepRange = raw.range(of: headerSep)
-            if raw.count > 65_536 && sepRange == nil {
-                sendResponse(fd: fd, response: Response.text("Request Header Fields Too Large", status: 431))
-                return
-            }
-        }
-
-        guard let sep = sepRange else { return }
-        let headerStr = String(decoding: raw[raw.startIndex..<sep.lowerBound], as: UTF8.self)
-        let lines = headerStr.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return }
-        let parts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 2 else {
-            sendResponse(fd: fd, response: Response.text("Bad Request", status: 400))
-            return
-        }
-        let method = String(parts[0]).uppercased()
-        let rawUri = String(parts[1])
-
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            if let colon = line.firstIndex(of: ":") {
-                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                headers[k] = v
-            }
-        }
-
-        // H-06: Enforce body limit BEFORE buffering the entire body
-        let isMultipart = (headers["content-type"] ?? "").lowercased().contains("multipart/form-data")
-        let effectiveMax = isMultipart ? maxBodyBytes : min(maxBodyBytes, Request.defaultMaxBodyBytes)
-        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
-        if contentLength < 0 || contentLength > effectiveMax {
-            sendResponse(fd: fd, response: Response.json(["ok": .bool(false), "error": .string("Payload Too Large")], status: 413))
-            return
-        }
-
-        var body = Data(raw[sep.upperBound..<raw.endIndex])
-        while body.count < contentLength {
-            let remaining = contentLength - body.count
-            let toRead = min(buf.count, remaining)
-            let n = recv(fd, &buf, toRead, 0)
-            if n <= 0 { break }
-            body.append(contentsOf: buf[0..<n])
-            if body.count > effectiveMax {
-                sendResponse(fd: fd, response: Response.json(["ok": .bool(false), "error": .string("Payload Too Large")], status: 413))
-                return
-            }
-        }
-        if body.count > contentLength && contentLength > 0 {
-            body = body.prefix(contentLength)
-        }
-
-        let req = Request(method: method, uri: rawUri, headers: headers, body: body, remoteAddr: peerIp, scheme: "http")
+        var reader = RequestReader(fd: fd)
+        let req: Request
+        do {
+            let head = try reader.head()
+            // H-06: the limit counts before the body is read, not after
+            let isMultipart = (head.headers["content-type"] ?? "").lowercased().contains("multipart/form-data")
+            let body = try reader.body(head.headers, limit: isMultipart ? maxBodyBytes : min(maxBodyBytes, Request.defaultMaxBodyBytes))
+            req = Request(method: head.method, uri: head.uri, headers: head.headers, body: body, remoteAddr: peerIp, scheme: "http", sentHeaders: head.sent)
+        } catch RequestReader.Failure.refused(let status, let message) {
+            let response = status == 413 ? Response.json(["ok": .bool(false), "error": .string(message)], status: 413) : Response.text(message, status: status)
+            return refuse(fd: fd, response)
+        } catch { return }
 
         // Serve static files from publicDir if present (H-10 safe)
-        if (method == "GET" || method == "HEAD"), let pub = publicDir,
-           let staticRes = Self.serveStaticFile(path: req.path, publicDir: pub, headOnly: method == "HEAD") {
+        if (req.method == "GET" || req.method == "HEAD"), let pub = publicDir,
+           let staticRes = Self.serveStaticFile(path: req.path, publicDir: pub, headOnly: req.method == "HEAD") {
             sendResponse(fd: fd, response: staticRes)
             return
         }
 
         var res = handler(req)
-        if method == "HEAD" { res.body = Data(); res.stream = nil }
+        if req.method == "HEAD" { res.body = Data(); res.stream = nil }
         guard let stream = res.stream else { return sendResponse(fd: fd, response: res) }
         streams = true
         let head = Self.head(res, length: nil)
@@ -229,7 +207,7 @@ public final class HttpServer: @unchecked Sendable {
             if lower == "content-length" { if length == nil { continue }; hasLength = true }
             if lower == "connection" { hasConnection = true }
             if lower == "x-powered-by" { continue }
-            head += "\(k): \(Response.sanitizeHeaderValue(v))\r\n"
+            head += "\(k): \(Response.headerValue(k, v))\r\n"
         }
         if !hasLength, let length { head += "Content-Length: \(length)\r\n" }
         if !hasConnection { head += "Connection: close\r\n" }
@@ -238,6 +216,23 @@ public final class HttpServer: @unchecked Sendable {
 
     private func sendResponse(fd: Int32, response: Response) {
         try? Sockets.write(fd, Self.head(response, length: response.body.count) + response.body)
+    }
+
+    /// An answer given before the whole request was read. A connection that is closed with something unread is reset, and
+    /// then the visitor's program may never see the answer: say that this was all, and read on for a while.
+    private func refuse(fd: Int32, _ response: Response) {
+        sendResponse(fd: fd, response: response)
+        _ = shutdown(fd, Int32(SHUT_WR))
+        var tv = timeval(tv_sec: 1, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var buf = [UInt8](repeating: 0, count: 65_536)
+        let end = Date(timeIntervalSinceNow: 5)
+        var left = 64 << 20
+        while left > 0, Date() < end {
+            let n = recv(fd, &buf, buf.count, 0)
+            if n <= 0 { return }
+            left -= n
+        }
     }
 
     /// Hardened static file server (H-10):
@@ -251,7 +246,7 @@ public final class HttpServer: @unchecked Sendable {
         let decoded = once.removingPercentEncoding ?? once
         let plain = Html.signs(decoded)
         if plain.contains("\0") || plain.contains("\\") { return nil }
-        let segments = decoded.split(separator: "/", omittingEmptySubsequences: true)
+        let segments = decoded.parts(at: "/")
         guard !segments.isEmpty else { return nil }
         for (idx, seg) in plain.split(separator: "/").enumerated() {
             if seg == "." || seg == ".." { return nil }
@@ -265,13 +260,13 @@ public final class HttpServer: @unchecked Sendable {
 
         let fm = FileManager.default
         let rootReal = URL(fileURLWithPath: publicDir).standardizedFileURL.resolvingSymlinksInPath().path
-        let candidate = (rootReal as NSString).appendingPathComponent(segments.joined(separator: "/"))
+        let candidate = rootReal + "/" + segments.joined(separator: "/")
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: candidate, isDirectory: &isDir), !isDir.boolValue else {
             return nil
         }
         let fileReal = URL(fileURLWithPath: candidate).standardizedFileURL.resolvingSymlinksInPath().path
-        guard fileReal.hasPrefix(rootReal + "/") else {
+        guard fileReal.startsExactly(with: rootReal + "/") else {
             return nil
         }
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: fileReal)) else {

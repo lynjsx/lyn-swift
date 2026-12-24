@@ -1,236 +1,62 @@
 import Foundation
 
-// MARK: - Request & SQL Profiler (80-entry ring buffer, 0600 file, sensitive redaction)
+// MARK: - Errors while developing (H-02)
 
-public struct ProfiledRequest: Sendable {
-    public let id: String
-    public let timestamp: Int64
-    public let method: String
-    public let path: String
-    public let status: Int
-    public let durationMs: Double
-    public let responseBytes: Int
-    public let clientIp: String
-    public let routeKind: String
-    public let handler: String
-    public let user: [String: LynValue]?
-    public let impersonating: Bool
-    public let contextSnapshot: [String: LynValue]
-    public let requestHeaders: [String: String]
-    public let responseHeaders: [String: String]
-    public let payloadPreview: String
-    public let queries: [ProfiledQuery]
-    public let error: String?
+/// Who reads what an error tells: its message, its kind, code, paths, SQL and headers. That is the developer, at the computer
+/// where the development server runs (the rule of Lyn Studio, `LocalVisitor`). `lyns serve --host=0.0.0.0` and tunnels let
+/// others in too: they get what production gives, and the terminal has the rest.
+enum ErrorDetails {
+    static func isAllowed(_ request: Request? = RequestScope.request) -> Bool {
+        // (a call from the app to one of its services comes from this computer for a visitor anywhere)
+        !Env.isProduction() && !Mesh.isIsolatedService() && request.map(LocalVisitor.isLocal) == true
+    }
 
-    public func toLynValue() -> LynValue {
-        .object([
-            ("id", .string(id)),
-            ("timestamp", .int(timestamp)),
-            ("method", .string(method)),
-            ("path", .string(path)),
-            ("uri", .string(path)),
-            ("time", .string(Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(date: .omitted, time: .standard))),
-            ("ip", .string(clientIp)),
-            ("route", ["kind": .string(routeKind), "handler": .string(handler), "pattern": .string(path)]),
-            ("queryCount", .int(Int64(queries.count))),
-            ("totalSqlMs", .double((queries.reduce(0) { $0 + $1.durationMs } * 100).rounded() / 100)),
-            ("params", payloadPreview.isEmpty ? [:] : ["body": .string(payloadPreview)]),
-            ("headers", .object(requestHeaders.mapValues { .string($0) })),
-            ("response", ["size": .int(Int64(responseBytes)), "headers": .object(responseHeaders.mapValues { .string($0) })]),
-            ("status", .int(Int64(status))),
-            ("durationMs", .double((durationMs * 100).rounded() / 100)),
-            ("responseBytes", .int(Int64(responseBytes))),
-            ("clientIp", .string(clientIp)),
-            ("routeKind", .string(routeKind)),
-            ("handler", .string(handler)),
-            ("user", user.map { .object($0) } ?? .null),
-            ("impersonating", .bool(impersonating)),
-            ("context", ["user": user.map { .object($0) } ?? .null, "values": .object(contextSnapshot), "isImpersonating": .bool(impersonating)]),
-            ("requestHeaders", .object(requestHeaders.mapValues { .string($0) })),
-            ("responseHeaders", .object(responseHeaders.mapValues { .string($0) })),
-            ("payloadPreview", .string(payloadPreview)),
-            ("queries", .array(queries.map { $0.toLynValue() })),
-            ("sqlCount", .int(Int64(queries.count))),
-            ("sqlMs", .double((queries.reduce(0) { $0 + $1.durationMs } * 100).rounded() / 100)),
-            ("error", error.map { .string($0) } ?? .null)
-        ])
+    /// An error's message for the developer (secrets masked), or nil for everybody else.
+    static func message(_ error: any Error, _ request: Request? = RequestScope.request) -> String? {
+        ServerRegistry.isDebug() && isAllowed(request) ? Mask.message(error) : nil
+    }
+
+    /// What everybody else gets for an error of a page. While developing it says where the developer finds more.
+    static func plain(_ request: Request) -> Response {
+        if request.expectsJson { return Response.json(["error": .string("Internal Server Error")], status: 500, headers: [("Cache-Control", "no-store")]) }
+        if Env.isProduction() { return Response.html("<!doctype html><html><body><h1>500 Internal Server Error</h1></body></html>", status: 500, headers: [("Cache-Control", "no-store")]) }
+        // (the title and the line breaks: a page that is open shows this text over itself, see errorText() in hmr.js)
+        return Response.html("""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head><meta charset="utf-8"><title>Lyn error</title></head>
+        <body>
+        <h1>Something went wrong</h1>
+        <p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>
+        </body>
+        </html>
+
+        """, status: 500, headers: [("Cache-Control", "no-store")])
     }
 }
 
-public struct ProfiledQuery: Sendable {
-    public let sql: String
-    public let bindings: [LynValue]
-    public let durationMs: Double
-    public let rowCount: Int
-
-    public func toLynValue() -> LynValue {
-        .object([
-            ("sql", .string(sql)),
-            ("bindings", .array(bindings)),
-            ("durationMs", .double((durationMs * 100).rounded() / 100)),
-            ("rows", .int(Int64(rowCount))),
-            ("rowCount", .int(Int64(rowCount)))
-        ])
-    }
-}
-
-public final class Profiler: @unchecked Sendable {
-    public static let maxEntries = 80
-    public static let maxQueriesPerRequest = 50
-    public static let maxBodyChars = 4096
-    public static let mask = "••••••••"
-
-    private static let redactedHeaders: Set<String> = [
-        "cookie", "set-cookie", "authorization", "x-csrf-token", "x-api-key", "proxy-authorization"
-    ]
-    private static let sensitiveKeys = [
-        "password", "password_confirmation", "passwd", "pwd", "passphrase",
-        "secret", "token", "access_token", "refresh_token", "api_key", "apikey",
-        "private_key", "credit_card", "cvv", "ssn"
-    ]
-
-    public let storagePath: String?
-    private let entries = Locked<[ProfiledRequest]>([])
-
-    public init(cacheDir: String? = nil) {
-        self.storagePath = cacheDir.map { ($0 as NSString).appendingPathComponent("studio-profiler.json") }
-    }
-
-    public func record(
-        request: Request,
-        response: Response,
-        durationMs: Double,
-        routeKind: String,
-        handler: String,
-        queries: [SqlQueryLog],
-        error: String? = nil
-    ) {
-        var reqHeaders: [String: String] = [:]
-        for (k, v) in request.headers {
-            reqHeaders[k] = Self.redactedHeaders.contains(k.lowercased()) ? Self.mask : v
-        }
-        var resHeaders: [String: String] = [:]
-        for (k, v) in response.headers {
-            resHeaders[k.lowercased()] = Self.redactedHeaders.contains(k.lowercased()) ? Self.mask : v
-        }
-        let redactedPayload = Self.redactPayload(request.bodyString)
-        let redactedQueries = queries.prefix(Self.maxQueriesPerRequest).map { q in
-            ProfiledQuery(
-                sql: q.sql,
-                bindings: Self.redactSqlBindings(sql: q.sql, bindings: q.bindings),
-                durationMs: q.durationMs,
-                rowCount: q.rowCount
-            )
-        }
-
-        let entry = ProfiledRequest(
-            id: LynCrypto.randomHex(6),
-            timestamp: Int64(Date().timeIntervalSince1970),
-            method: request.method,
-            path: request.path,
-            status: response.status,
-            durationMs: durationMs,
-            responseBytes: response.body.count,
-            clientIp: request.clientIp(),
-            routeKind: routeKind,
-            handler: handler,
-            user: Auth.user(),
-            impersonating: Auth.isImpersonating(),
-            contextSnapshot: Context.snapshot(),
-            requestHeaders: reqHeaders,
-            responseHeaders: resHeaders,
-            payloadPreview: String(redactedPayload.prefix(Self.maxBodyChars)),
-            queries: redactedQueries,
-            error: error
-        )
-
-        entries.withLock { list in
-            list.insert(entry, at: 0)
-            if list.count > Self.maxEntries { list.removeLast(list.count - Self.maxEntries) }
-        }
-        persist()
-    }
-
-    public func all() -> [ProfiledRequest] { entries.current }
-
-    public func clear() {
-        entries.withLock { $0.removeAll() }
-        persist()
-    }
-
-    private func persist() {
-        guard let path = storagePath else { return }
-        let json = LynValue.array(all().map { $0.toLynValue() }).toJSONData()
-        try? FilePermissions.writePrivateFile(json, to: path)
-    }
-
-    public static func redactPayload(_ raw: String) -> String {
-        guard !raw.isEmpty else { return "" }
-        if let parsed = try? LynValue.parseJSON(raw) {
-            return redactValue(parsed, depth: 0).toJSONString()
-        }
-        return String(raw.prefix(maxBodyChars))
-    }
-
-    private static func redactValue(_ v: LynValue, depth: Int) -> LynValue {
-        if depth > 6 { return .string("…") }
-        switch v {
-        case .object(let map):
-            var out = OrderedMap()
-            for (k, val) in map {
-                let lower = k.lowercased()
-                if sensitiveKeys.contains(where: { lower.contains($0) }) {
-                    out[k] = .string(mask)
-                } else {
-                    out[k] = redactValue(val, depth: depth + 1)
-                }
-            }
-            return .object(out)
-        case .array(let arr):
-            return .array(arr.prefix(100).map { redactValue($0, depth: depth + 1) })
-        default:
-            return v
-        }
-    }
-
-    public static func redactSqlBindings(sql: String, bindings: [LynValue]) -> [LynValue] {
-        let lowerSql = sql.lowercased()
-        let sqlMentionsSecret = sensitiveKeys.contains { lowerSql.contains($0) }
-        return bindings.map { b in
-            if case .string(let s) = b {
-                if s.hasPrefix("pbkdf2_sha256$") || s.hasPrefix("$2") || s.hasPrefix("$argon2") || sqlMentionsSecret {
-                    return .string(mask)
-                }
-            }
-            return b
-        }
-    }
-}
-
-// MARK: - Dev Error Page (Ignition-style .lyns source-mapped 500 overlay, dev only H-02)
-
+/// The page for an error while developing: the source with its line, the SQL and the request's headers.
 public enum ErrorPage {
+    /// - source: the `.lyns` file of the page or endpoint, for an error that doesn't say where it is from
     public static func render(
         error: Error,
         project: LynProject?,
         request: Request,
         queries: [SqlQueryLog] = [],
-        studioPath: String = Studio.prefix
+        studioPath: String = Studio.prefix,
+        source: String? = nil
     ) -> Response {
-        if Env.isProduction() {
-            if request.expectsJson {
-                return Response.json(["error": .string("Internal Server Error")], status: 500, headers: [("Cache-Control", "no-store")])
-            }
-            return Response.html("<!doctype html><html><body><h1>500 Internal Server Error</h1></body></html>", status: 500, headers: [("Cache-Control", "no-store")])
-        }
+        guard ErrorDetails.isAllowed(request) else { return ErrorDetails.plain(request) }
 
         let errType = String(describing: type(of: error))
-        let message = error.localizedDescription
-        var file = ""
+        let message = Mask.message(error)
+        var file = source ?? ""
         var line = 0
         if let ce = error as? CompileError {
             file = ce.file
             line = ce.line
+        } else if let at = LynPlace.current {
+            (file, line) = at
         }
 
         if request.expectsJson {
@@ -246,22 +72,23 @@ public enum ErrorPage {
         if !file.isEmpty, let content = try? String(contentsOfFile: file, encoding: .utf8) {
             let lines = content.components(separatedBy: "\n")
             let lo = max(1, line - 8)
-            let hi = min(lines.count, line + 8)
+            let hi = min(lines.count, max(1, line) + 8)
             if lo <= hi {
                 var rows = ""
                 for l in lo...hi {
                     let cls = l == line ? " style=\"background:#3b1d24;color:#fecaca;\"" : ""
                     rows += "<div\(cls)><span style=\"color:#64748b;display:inline-block;width:44px;text-align:right;margin-right:12px;\">\(l)</span>\(Html.escape(lines[l - 1]))</div>"
                 }
-                snippetHtml = "<section class=\"card\"><h3>Source: \(Html.escape(file)):\(line)</h3><pre>\(rows)</pre></section>"
+                snippetHtml = "<section class=\"card\"><h3>Source: \(Html.escape(file))\(line > 0 ? ":\(line)" : "")</h3><pre>\(rows)</pre></section>"
             }
         }
 
         let sqlRows = queries.map { q in
-            "<tr><td><code>\(Html.escape(q.sql))</code></td><td>\(String(format: "%.2f ms", q.durationMs))</td><td>\(q.rowCount)</td></tr>"
+            "<tr><td><code>\(Html.escape(Mask.message(q.sql)))</code></td><td>\(String(format: "%.2f ms", q.durationMs))</td><td>\(q.rowCount)</td></tr>"
         }.joined()
+        let redactor = Redactor()
         let headerRows = request.headers.keys.sorted().map { k in
-            let v = ["cookie", "authorization", "x-csrf-token"].contains(k) ? "••••••••" : (request.headers[k] ?? "")
+            let v = redactor.header(k, request.headers[k] ?? "")
             return "<tr><td><code>\(Html.escape(k))</code></td><td><code>\(Html.escape(v))</code></td></tr>"
         }.joined()
 
@@ -345,7 +172,7 @@ public final class Hmr: @unchecked Sendable {
         if let buildStatus {
             codeAcc = (try? String(contentsOfFile: buildStatus, encoding: .utf8)) ?? ""
         } else { for folder in project.config.sources.keys.sorted() {
-            scan((project.rootDir as NSString).appendingPathComponent(folder), extensions: ["lyns", "swift"], into: &codeAcc)
+            scan((project.rootDir as NSString).appendingPathComponent(folder), extensions: Set(SourceFile.extensions + ["swift"]), into: &codeAcc)
         } }
         scan(project.publicDir, extensions: ["css"], into: &cssAcc)
 

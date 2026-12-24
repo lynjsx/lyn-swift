@@ -194,7 +194,13 @@
       return typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, k) ? o[k] ?? null : null;
     },
     swSet(o, k, v) {
-      const r = raw(o);
+      if (v === null && (o === null || o === undefined)) return o;
+      const r = raw(o) ?? {};
+      // A LynValue: a text key for what is no object sets nothing and says so, as on the server
+      if (typeof r !== 'object' || (typeof k === 'string' && Array.isArray(r))) {
+        console.error('LynValue: this isn\'t an object, so "' + k + '" isn\'t set');
+        return o;
+      }
       if (Array.isArray(r)) {
         if (k < 0 || k >= r.length) throw new RangeError('Index out of range: ' + k + ' of ' + r.length);
         const list = r.slice();

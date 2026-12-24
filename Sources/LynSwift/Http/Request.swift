@@ -19,6 +19,8 @@ public struct Request: Sendable {
     public let queryString: String
     public let query: [String: String]
     public let headers: [String: String]      // lowercased header names
+    /// The headers as they were sent: every one, also those that came more than once
+    public let sentHeaders: [(name: String, value: String)]
     public let cookies: [String: String]
     public let body: Data
     public let remoteAddr: String
@@ -39,15 +41,8 @@ public struct Request: Sendable {
         meshClientBox.current = ip
     }
 
-    public static func hostOnly(_ hostHeader: String) -> String? {
-        let trimmed = hostHeader.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("[") {
-            guard let end = trimmed.firstIndex(of: "]") else { return nil }
-            return String(trimmed[trimmed.index(after: trimmed.startIndex)..<end])
-        }
-        return trimmed.split(separator: ":").first.map(String.init)
-    }
+    /// The name in a Host header, without its port or IPv6 brackets; nil when it isn't a name with maybe a port.
+    public static func hostOnly(_ hostHeader: String) -> String? { LocalVisitor.hostName(hostHeader) }
 
     public static func trustProxies(_ proxies: [String]) {
         proxyConfig.withLock { $0.trustedProxies = proxies }
@@ -75,7 +70,8 @@ public struct Request: Sendable {
         scheme: String = "http",
         files: [String: UploadedFile] = [:],
         formFields: [String: String] = [:],
-        routeParams: [String: String] = [:]
+        routeParams: [String: String] = [:],
+        sentHeaders: [(name: String, value: String)]? = nil
     ) {
         self.method = method.uppercased()
         self.rawTarget = uri
@@ -85,6 +81,7 @@ public struct Request: Sendable {
             normalizedHeaders[k.lowercased()] = v
         }
         self.headers = normalizedHeaders
+        self.sentHeaders = sentHeaders ?? headers.sorted { $0.key < $1.key }.map { (name: $0.key, value: $0.value) }
         self.body = body
         self.remoteAddr = remoteAddr
         self.scheme = scheme.lowercased()
@@ -125,13 +122,13 @@ public struct Request: Sendable {
     public static func splitTarget(_ uri: String) -> (path: String, query: String) {
         var target = uri
         // Strip explicit scheme://host only (RFC 9112 absolute-form)
-        if let schemeRange = target.range(of: "://") {
+        if let schemeRange = target.range(of: "://", options: .literal) {
             let schemePart = target[..<schemeRange.lowerBound]
             if !schemePart.isEmpty && schemePart.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == "." }) {
                 let afterScheme = target[schemeRange.upperBound...]
-                if let slashIdx = afterScheme.firstIndex(of: "/") {
+                if let slashIdx = afterScheme.firstPlace(of: "/") {
                     target = String(afterScheme[slashIdx...])
-                } else if let qIdx = afterScheme.firstIndex(of: "?") {
+                } else if let qIdx = afterScheme.firstPlace(of: "?") {
                     target = "/" + String(afterScheme[qIdx...])
                 } else {
                     target = "/"
@@ -139,12 +136,12 @@ public struct Request: Sendable {
             }
         }
         // Strip fragment
-        if let hashIdx = target.firstIndex(of: "#") {
+        if let hashIdx = target.firstPlace(of: "#") {
             target = String(target[..<hashIdx])
         }
-        if let qIdx = target.firstIndex(of: "?") {
+        if let qIdx = target.firstPlace(of: "?") {
             let p = String(target[..<qIdx])
-            let q = String(target[target.index(after: qIdx)...])
+            let q = target.rest(after: qIdx)
             return (p.isEmpty ? "/" : p, q)
         }
         return (target.isEmpty ? "/" : target, "")
@@ -153,10 +150,10 @@ public struct Request: Sendable {
     public static func parseQueryString(_ qs: String) -> [String: String] {
         guard !qs.isEmpty else { return [:] }
         var out: [String: String] = [:]
-        for pair in qs.split(separator: "&", omittingEmptySubsequences: true) {
-            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            let rawKey = String(parts[0]).replacingOccurrences(of: "+", with: " ")
-            let rawVal = parts.count > 1 ? String(parts[1]).replacingOccurrences(of: "+", with: " ") : ""
+        for pair in qs.parts(at: "&") {
+            let parts = pair.parts(at: "=", maxSplits: 1, omittingEmpty: false)
+            let rawKey = parts[0].replacingOccurrences(of: "+", with: " ", options: .literal)
+            let rawVal = parts.count > 1 ? parts[1].replacingOccurrences(of: "+", with: " ", options: .literal) : ""
             let k = rawKey.removingPercentEncoding ?? rawKey
             let v = rawVal.removingPercentEncoding ?? rawVal
             out[k] = v
@@ -167,11 +164,11 @@ public struct Request: Sendable {
     public static func parseCookies(_ header: String) -> [String: String] {
         guard !header.isEmpty else { return [:] }
         var out: [String: String] = [:]
-        for part in header.split(separator: ";") {
+        for part in header.parts(at: ";") {
             let trimmed = part.trimmingCharacters(in: .whitespaces)
-            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            guard let eq = trimmed.firstPlace(of: "=") else { continue }
             let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
-            let val = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            let val = trimmed.rest(after: eq).trimmingCharacters(in: .whitespaces)
             if !name.isEmpty {
                 out[name] = val.removingPercentEncoding ?? val
             }
@@ -191,17 +188,9 @@ public struct Request: Sendable {
         header("host") ?? "localhost"
     }
 
-    /// Whether a proxy passed it on: then the peer is the proxy, even on this machine, and not the visitor.
-    public var isProxied: Bool {
-        ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip", "forwarded", "via", "cf-connecting-ip", "true-client-ip"]
-            .contains { header($0) != nil }
-    }
-
-    /// Whether it comes from a browser on this machine: what the tools of development trust.
-    public var isLocal: Bool {
-        guard Self.isLoopbackIp(remoteAddr), !isProxied, let name = Self.hostOnly(host) else { return false }
-        return name == "localhost" || name.hasSuffix(".localhost") || Self.bareIp(name).map(Self.isLoopbackIp) ?? false
-    }
+    /// Whether it comes from a browser on this machine, at a name of this machine: what the tools of development trust.
+    /// (Lyn Studio and the Admin Console also answer the developer at a name they allow: `LocalVisitor.isLocal`.)
+    public var isLocal: Bool { LocalVisitor.isLocal(self) && LocalVisitor.asksForThisComputer(self) }
 
     public var contentType: String {
         header("content-type") ?? ""
@@ -267,27 +256,17 @@ public struct Request: Sendable {
         guard let url = URL(string: origin),
               let scheme = url.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
-              let host = url.host?.lowercased(), !host.isEmpty
+              let host = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")), !host.isEmpty // (Linux keeps IPv6 brackets)
         else { return nil }
         let port = url.port ?? (scheme == "https" ? 443 : 80)
         return "\(host):\(port)"
     }
 
     public static func normalizedHostHeader(_ hostHeader: String, defaultPort: Int) -> String? {
-        let trimmed = hostHeader.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("[") {
-            guard let close = trimmed.firstIndex(of: "]") else { return nil }
-            let h = String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
-            let rest = trimmed[trimmed.index(after: close)...]
-            if rest.isEmpty { return "\(h):\(defaultPort)" }
-            if rest.hasPrefix(":"), let p = Int(rest.dropFirst()) { return "\(h):\(p)" }
-            return nil
-        }
-        let parts = trimmed.split(separator: ":")
-        if parts.count == 1 { return "\(parts[0]):\(defaultPort)" }
-        if parts.count == 2, let p = Int(parts[1]) { return "\(parts[0]):\(p)" }
-        return nil
+        guard let name = LocalVisitor.hostName(hostHeader) else { return nil }
+        let text = hostHeader.trimmingCharacters(in: .whitespaces)
+        let port = LocalVisitor.isAddress(text) ? nil : text.split(separator: ":").last.flatMap { Int($0) }
+        return "\(name):\(port ?? defaultPort)"
     }
 
     /// Trusted client IP resolution (H-12):
@@ -333,30 +312,14 @@ public struct Request: Sendable {
         return false
     }
 
-    /// Checks whether a raw peer address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`, `localhost`).
-    public static func isLoopbackIp(_ ip: String) -> Bool {
-        let clean = (bareIp(ip) ?? ip).lowercased()
-        return clean == "127.0.0.1" || clean == "::1" || clean == "::ffff:127.0.0.1" || clean == "localhost"
-    }
+    /// Whether an address is this computer's: 127.0.0.0/8, `::1`, `::ffff:127.0.0.1` or `localhost`.
+    public static func isLoopbackIp(_ ip: String) -> Bool { LocalVisitor.isLoopback(ip) }
 
     /// Strips whitespace, IPv6 brackets, and port suffix; validates IPv4/IPv6 syntax.
     public static func bareIp(_ raw: String) -> String? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return nil }
-        if s.hasPrefix("[") {
-            if let end = s.firstIndex(of: "]") {
-                s = String(s[s.index(after: s.startIndex)..<end])
-            }
-        } else if s.filter({ $0 == ":" }).count == 1 {
-            // IPv4:port
-            s = String(s.prefix { $0 != ":" })
-        }
-        var addr4 = in_addr()
-        if inet_pton(AF_INET, s, &addr4) == 1 { return s }
-        var addr6 = in6_addr()
-        if inet_pton(AF_INET6, s, &addr6) == 1 { return s.lowercased() }
-        if s.lowercased() == "localhost" { return "localhost" }
-        return nil
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let name = LocalVisitor.hostName(text), name == "localhost" || LocalVisitor.isAddress(name) else { return nil }
+        return name
     }
 
     public static func ipMatchesAny(_ ip: String, rules: [String]) -> Bool {
@@ -401,7 +364,7 @@ public struct Request: Sendable {
     // MARK: - Bounded Multipart Parser (H-06: MAX_MULTIPART_PARTS = 1000)
 
     public static func extractBoundary(from contentType: String) -> String? {
-        for part in contentType.split(separator: ";").dropFirst() {
+        for part in contentType.parts(at: ";").dropFirst() {
             let trimmed = part.trimmingCharacters(in: .whitespaces)
             if trimmed.lowercased().hasPrefix("boundary=") {
                 var b = String(trimmed.dropFirst(9)).trimmingCharacters(in: .whitespaces)
@@ -474,10 +437,10 @@ public struct Request: Sendable {
 
             var disp = ""
             var partMime = "application/octet-stream"
-            for line in rawHeaders.split(whereSeparator: { $0 == "\r" || $0 == "\n" }) {
-                if let colon = line.firstIndex(of: ":") {
+            for line in rawHeaders.parts(at: "\n").flatMap({ $0.parts(at: "\r") }) {
+                if let colon = line.firstPlace(of: ":") {
                     let hk = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                    let hv = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    let hv = line.rest(after: colon).trimmingCharacters(in: .whitespaces)
                     if hk == "content-disposition" { disp = hv }
                     if hk == "content-type" { partMime = hv }
                 }
@@ -495,9 +458,9 @@ public struct Request: Sendable {
 
     private static func extractHeaderParam(_ param: String, from header: String) -> String? {
         let needle = "\(param)=\""
-        guard let r = header.range(of: needle, options: .caseInsensitive) else { return nil }
+        guard let r = header.range(of: needle, options: [.caseInsensitive, .literal]) else { return nil }
         let rest = header[r.upperBound...]
-        guard let endQuote = rest.firstIndex(of: "\"") else { return nil }
+        guard let endQuote = rest.firstPlace(of: "\"") else { return nil }
         return String(rest[..<endQuote])
     }
 }

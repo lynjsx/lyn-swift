@@ -8,7 +8,7 @@
  * file is saved (Server-Sent Events). A server without it answers the same URL with plain JSON, which
  * ends the stream at once; the browser then polls that URL twice a second instead.
  */
-__lyn.extend('hmr', ({ global, php, lyn, hydrateAll, whenReady, modules }) => {
+__lyn.extend('hmr', ({ global, php, lyn, hydrateAll, whenReady, modules, inHtml }) => {
   const { nav, emit, fetchPage, mergeHead, setMeta, runScript, markActiveLinks } = modules.nav;
 
   const hmr = { url: null, last: null, busy: false, pending: null, overlay: null, timer: null, source: null, mode: null };
@@ -172,7 +172,6 @@ __lyn.extend('hmr', ({ global, php, lyn, hydrateAll, whenReady, modules }) => {
 
     // Each island's current state, by component and position on the page. Island markers inside html={...}
     // content aren't islands (lyn.js doesn't hydrate them), so they don't count on either side.
-    const inHtml = (el) => !!el.parentElement && el.parentElement.closest('[data-pe-html]') !== null;
     const saved = Object.create(null);
     for (const el of Array.from(document.querySelectorAll('[data-pe-id]')).filter((el) => !inHtml(el))) {
       const comp = el.getAttribute('data-pe-comp');

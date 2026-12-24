@@ -5,6 +5,14 @@ public enum RouteSegment: Sendable, Equatable {
     case literal(String)
     case param(name: String, type: RpcParamType)
     case catchAll(name: String)
+
+    /// The parameter's name, of one that has any.
+    var name: String? {
+        switch self {
+        case .literal: return nil
+        case .param(let name, _), .catchAll(let name): return name
+        }
+    }
 }
 
 public struct PageRoute: Sendable {
@@ -133,17 +141,10 @@ public final class RouteTable: @unchecked Sendable {
         rootLayoutComponent = nil
     }
 
-    /// Canonicalizes paths for H-09 (collapses `//`, strips trailing `/` except root, encodes `\` as `%5C`).
+    /// Canonicalizes paths for H-09 (collapses `//`, strips trailing `/` except root, encodes `\` as `%5C`). Control
+    /// characters are encoded too: browsers leave out tabs and line breaks, so `/<tab>/evil.example` would be another site.
     public static func canonicalPath(_ path: String) -> String {
-        var p = path.replacingOccurrences(of: "\\", with: "%5C")
-        while p.contains("//") {
-            p = p.replacingOccurrences(of: "//", with: "/")
-        }
-        if !p.hasPrefix("/") { p = "/" + p }
-        if p.count > 1 && p.hasSuffix("/") {
-            p.removeLast()
-        }
-        return p
+        "/" + path.parts(at: "/").joined(separator: "/").unicodeScalars.map { $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F ? String(format: "%%%02X", $0.value) : String($0) }.joined()
     }
 
     public static func normalizePattern(_ pattern: String) -> String {
@@ -178,8 +179,7 @@ public final class RouteTable: @unchecked Sendable {
 
     /// Converts file path under `pagesDir` (e.g. `Products/Show.lyns` or `products/[slug].lyns`) to URL pattern.
     public static func filePathToRoutePattern(_ relativePath: String, requiredParams: [String] = []) -> String {
-        var noExt = relativePath
-        if noExt.hasSuffix(".lyns") { noExt = String(noExt.dropLast(5)) }
+        let noExt = SourceFile.withoutExtension(relativePath)
         var segs = noExt.split(separator: "/").map(String.init)
         if let last = segs.last, last.lowercased() == "index" {
             segs.removeLast()
@@ -212,11 +212,7 @@ public final class RouteTable: @unchecked Sendable {
     }
 
     public static func match(segments: [RouteSegment], path: String) -> [String: LynValue]? {
-        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let pathSegs: [String] = trimmed.isEmpty ? [] : trimmed.split(separator: "/").map {
-            let s = String($0)
-            return s.removingPercentEncoding ?? s
-        }
+        let pathSegs: [String] = path.parts(at: "/").map { $0.removingPercentEncoding ?? $0 }
         var params: [String: LynValue] = [:]
         var pi = 0
         for (si, seg) in segments.enumerated() {
@@ -272,7 +268,8 @@ public final class RouteTable: @unchecked Sendable {
                 continue
             }
 
-            if Admin.refuses(ep.name, ep.attributes) {
+            Profiler.route.current = Profiler.Route(kind: "endpoint", pattern: ep.path, handler: ep.name, params: pathParams)
+            if Admin.refuses(ep.name, ep.attributes, request) {
                 return Response.json(["error": .string("This is for the admin console. To open its URL to others, give it a guard of its own (@Auth, @Permission)")], status: 403)
             }
 
@@ -297,10 +294,12 @@ public final class RouteTable: @unchecked Sendable {
             for (k, v) in request.query where mergedArgs[k] == nil {
                 mergedArgs[k] = .string(v)
             }
+            var sent: [String: LynValue] = [:]
             if ["POST", "PUT", "PATCH"].contains(request.method) && !request.body.isEmpty && request.isJsonContentType {
                 do {
                     let bodyJson = try request.json(maxDepth: LynValue.maxJsonDepth)
                     if case .object(let map) = bodyJson {
+                        sent = map.dictionary
                         for (k, v) in map where mergedArgs[k] == nil { mergedArgs[k] = v }
                     }
                 } catch let err as RpcError {
@@ -320,7 +319,8 @@ public final class RouteTable: @unchecked Sendable {
                     scope: ep.name,
                     attributes: ep.attributes,
                     request: finalReq,
-                    isPage: false
+                    isPage: false,
+                    sent: sent
                 ) { _ in
                     try ep.handler(finalReq, finalArgs)
                 }
@@ -331,7 +331,7 @@ public final class RouteTable: @unchecked Sendable {
                 if let d = err.data { body["data"] = .object(d) }
                 return Response.json(body, status: err.status)
             } catch {
-                let msg = ErrorLog.text(error, at: "\(request.method) \(request.path)")
+                let msg = ErrorLog.text(error, at: "\(request.method) \(request.path)", source: ep.sourceFile)
                 return Response.json(["error": .string(msg)], status: 500)
             }
         }
@@ -347,7 +347,7 @@ public final class RouteTable: @unchecked Sendable {
     public func handlePage(_ request: Request, hmrPath: String? = nil, rpcPath: String = ServerRegistry.defaultPath, runtimePath: String = BrowserRuntime.defaultPath) -> Response {
         let canonical = Self.canonicalPath(request.path)
         // H-09 canonical redirect (never produces //host or /\host)
-        if request.path != canonical && !request.path.isEmpty {
+        if !request.path.isExactly(canonical) && !request.path.isEmpty {
             let location = request.queryString.isEmpty ? canonical : "\(canonical)?\(request.queryString)"
             return Response.redirect(location, status: 308)
         }
@@ -358,6 +358,7 @@ public final class RouteTable: @unchecked Sendable {
             if request.method != "GET" && request.method != "HEAD" {
                 return Response.text("Method Not Allowed", status: 405, headers: [("Allow", "GET, HEAD")])
             }
+            Profiler.route.current = Profiler.Route(kind: "page", pattern: page.path, handler: page.componentName, params: pathParams)
             var reqWithParams = request
             for (k, v) in pathParams { reqWithParams.routeParams[k] = v.coercedString }
 
@@ -483,11 +484,13 @@ public final class RouteTable: @unchecked Sendable {
                 ))
                 let status = defaultStatus == 404 ? 404 : pageState.status
                 var res = Response.html(doc, status: status).addingVary("X-Lyn-Navigate")
+                // A page with source in it is this visitor's only: no cache may give it to another
+                if assets.hasSource { res.setHeader("Cache-Control", "no-store") }
                 if request.method == "HEAD" { res.body = Data() }
                 return res
             }
         } catch let redirect as PageRedirectSignal {
-            return Response.redirect(redirect.url, status: redirect.status)
+            return Response.redirect(redirect.url, status: redirect.status, external: redirect.external, host: request.host)
         } catch is PageNotFoundSignal {
             if defaultStatus != 404, let nf = lock.withLock({ notFoundComponent }), nf != componentName {
                 let rootLayouts = lock.withLock { rootLayoutComponent }.map { [$0] } ?? []
@@ -507,10 +510,9 @@ public final class RouteTable: @unchecked Sendable {
         } catch let err as RpcError {
             return Response.text(err.message, status: err.status)
         } catch {
-            ErrorLog.report(error, at: "page \(request.path)")
-            if hmrPath != nil {
-                return ErrorPage.render(error: error, project: nil, request: request)
-            }
+            let source = ComponentRegistry.get(componentName)?.sourceFile ?? pagesSnapshot.first { $0.componentName == componentName }?.sourceFile
+            ErrorLog.report(error, at: "page \(request.path)", source: source)
+            if hmrPath != nil { return ErrorPage.render(error: error, project: nil, request: request, source: source) }
             return Response.text("Internal Server Error", status: 500)
         }
     }

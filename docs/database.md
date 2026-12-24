@@ -156,7 +156,9 @@ Db.afterCommit { print("Moved") }
 ```
 
 An error rolls everything back and is thrown on. A transaction inside another one is a savepoint. The write lock is taken at the start, and a
-busy database is tried three times (`attempts: 3`).
+busy database is tried three times (`attempts: 3`): only when SQLite itself says that it is busy or locked.
+
+When SQLite ends a transaction by itself, as with a full disk, what follows in it is an error and nothing of it is written. A `COMMIT` in the SQL of a transaction is an error too.
 
 All requests share one connection, and a transaction has it to itself until it ends: other requests wait for it. So keep slow work, such as HTTP
 requests and mail, out of it. `Db.afterCommit` runs code when the transaction has been written, or at once outside one.
@@ -179,7 +181,7 @@ lyns migrate:rollback
 They run in the order of their names, each in a transaction. Applied ones are kept in the table `_lyn_migrations`. `migrate:rollback` undoes the last
 batch, `--steps=2` the last two.
 
-A file that fails leaves nothing behind, and the ones after it don't run. A line `-- down` by itself separates the two parts; other comments are comments.
+A file that fails leaves nothing behind, and the ones after it don't run. The message begins with its name. A line `-- down` by itself separates the two parts; other comments are comments.
 
 They work on the app in the current folder, or in the folder after the command: `lyns migrate ../shop`. `--path=database/reports` takes the SQL files from another folder of it.
 
@@ -278,7 +280,7 @@ A record is read with `post["title"]`; there are no typed properties. Return `po
 
 A relation names the other model, in braces (and write the type, `: ModelRepo`, when two models name each other), and its rows are that model's: without its `hidden` columns and deleted rows. They are joined by `id`, unless you say `localKey:`, `ownerKey:` or `relatedKey:`.
 
-`lyns make:model Post -m` writes a first version to `app/Models/Post.swift`, and a migration.
+`lyns make:model Post -m` writes a first version to `app/models/Post.swift`, and a migration.
 
 ## See what runs
 

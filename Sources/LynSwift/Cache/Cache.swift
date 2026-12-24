@@ -8,15 +8,37 @@ public protocol CacheStoreProtocol: Sendable {
     func flush()
 }
 
+/// What a cache keeps under a key, without the value.
+public struct CacheEntry: Sendable, Equatable {
+    public let key: String
+    public let bytes: Int
+    /// Seconds since 1970, or nil for one that stays
+    public let expiresAt: Int64?
+
+    public init(key: String, bytes: Int, expiresAt: Int64?) { self.key = key; self.bytes = bytes; self.expiresAt = expiresAt }
+}
+
+/// A store that can say what it keeps: Lyn Studio lists the keys.
+public protocol CacheListing {
+    /// Some of what the store keeps, at most `limit`.
+    func entries(limit: Int) throws -> [CacheEntry]
+}
+
+/// A store that can fail to forget: Lyn Studio says so. (`forget` and `flush` hide it from the app.)
+protocol CacheDropping {
+    func drop(_ key: String) throws
+    func dropAll() throws
+}
+
 /// Thread-safe in-memory cache with TTL expiry and tag flushing.
-public final class MemoryCache: CacheStoreProtocol, @unchecked Sendable {
+public final class MemoryCache: CacheStoreProtocol, CacheListing, @unchecked Sendable {
     private struct Entry {
         let value: LynValue
         let expiresAt: TimeInterval?
     }
     private struct State {
-        var entries: [String: Entry] = [:]
-        var tags: [String: Set<String>] = [:]
+        var entries: [ExactText: Entry] = [:]
+        var tags: [ExactText: Set<ExactText>] = [:]
     }
     private let state = Locked(State())
 
@@ -25,9 +47,9 @@ public final class MemoryCache: CacheStoreProtocol, @unchecked Sendable {
     public func get(_ key: String) -> LynValue? {
         let now = Date().timeIntervalSince1970
         return state.withLock { st in
-            guard let entry = st.entries[key] else { return nil }
+            guard let entry = st.entries[ExactText(key)] else { return nil }
             if let exp = entry.expiresAt, exp <= now {
-                st.entries.removeValue(forKey: key)
+                st.entries.removeValue(forKey: ExactText(key))
                 return nil
             }
             return entry.value
@@ -36,26 +58,35 @@ public final class MemoryCache: CacheStoreProtocol, @unchecked Sendable {
 
     public func put(_ key: String, _ value: LynValue, ttlSeconds: Int? = nil) {
         let exp = ttlSeconds.map { Date().timeIntervalSince1970 + Double(max(1, $0)) }
-        state.withLock { $0.entries[key] = Entry(value: value, expiresAt: exp) }
+        state.withLock { $0.entries[ExactText(key)] = Entry(value: value, expiresAt: exp) }
     }
 
     public func putTagged(_ key: String, _ value: LynValue, tags: [String], ttlSeconds: Int? = nil) {
         let exp = ttlSeconds.map { Date().timeIntervalSince1970 + Double(max(1, $0)) }
         state.withLock { st in
-            st.entries[key] = Entry(value: value, expiresAt: exp)
-            for t in tags { st.tags[t, default: []].insert(key) }
+            st.entries[ExactText(key)] = Entry(value: value, expiresAt: exp)
+            for t in tags { st.tags[ExactText(t), default: []].insert(ExactText(key)) }
         }
     }
 
     public func flushTag(_ tag: String) {
         state.withLock { st in
-            guard let keys = st.tags.removeValue(forKey: tag) else { return }
+            guard let keys = st.tags.removeValue(forKey: ExactText(tag)) else { return }
             for k in keys { st.entries.removeValue(forKey: k) }
         }
     }
 
     public func forget(_ key: String) {
-        _ = state.withLock { $0.entries.removeValue(forKey: key) }
+        _ = state.withLock { $0.entries.removeValue(forKey: ExactText(key)) }
+    }
+
+    public func entries(limit: Int) -> [CacheEntry] {
+        let now = Date().timeIntervalSince1970
+        return state.withLock { st in
+            st.entries.filter { ($0.value.expiresAt ?? .infinity) > now }.keys.sorted { $0.text < $1.text }.prefix(limit).map { key in
+                CacheEntry(key: key.text, bytes: st.entries[key]!.value.toJSONData().count, expiresAt: st.entries[key]!.expiresAt.map { Int64($0) })
+            }
+        }
     }
 
     public func flush() {
@@ -67,7 +98,7 @@ public final class MemoryCache: CacheStoreProtocol, @unchecked Sendable {
 }
 
 /// File-backed cache using `0700` dir and `0600` atomic files (H-30).
-public final class FileCache: CacheStoreProtocol, @unchecked Sendable {
+public final class FileCache: CacheStoreProtocol, CacheListing, CacheDropping, @unchecked Sendable {
     public let directory: String
     private let lock = NSRecursiveLock()
 
@@ -96,24 +127,47 @@ public final class FileCache: CacheStoreProtocol, @unchecked Sendable {
 
     public func put(_ key: String, _ value: LynValue, ttlSeconds: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
-        var map = OrderedMap([("val", value)])
+        var map = OrderedMap([("val", value), ("key", .string(key))])
         if let ttl = ttlSeconds {
             map["exp"] = .double(Date().timeIntervalSince1970 + Double(max(1, ttl)))
         }
         try? FilePermissions.writePrivateFile(LynValue.object(map).toJSONData(), to: filePath(for: key))
     }
 
-    public func forget(_ key: String) {
+    public func forget(_ key: String) { try? drop(key) }
+
+    func drop(_ key: String) throws {
         lock.lock(); defer { lock.unlock() }
-        try? FileManager.default.removeItem(atPath: filePath(for: key))
+        try remove(filePath(for: key))
+    }
+    private func remove(_ path: String) throws {
+        if unlink(path) != 0 && errno != ENOENT { throw LynFrameworkError("The cache's file wasn't deleted: \(String(cString: strerror(errno)))") }
     }
 
-    public func flush() {
+    public func entries(limit: Int) throws -> [CacheEntry] {
         lock.lock(); defer { lock.unlock() }
-        guard let items = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return }
-        for item in items where item.hasPrefix("cache_") && item.hasSuffix(".json") {
-            try? FileManager.default.removeItem(atPath: (directory as NSString).appendingPathComponent(item))
+        var out: [CacheEntry] = []
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory).sorted() where name.hasPrefix("cache_") && name.hasSuffix(".json") {
+            if out.count == limit { break }
+            guard let data = FileManager.default.contents(atPath: (directory as NSString).appendingPathComponent(name)), let entry = try? LynValue.parseJSON(data) else { continue }
+            let expires = entry["exp"]?.doubleValue
+            if let expires, expires <= Date().timeIntervalSince1970 { continue }
+            // (files that an older version wrote don't say their key)
+            out.append(CacheEntry(key: entry["key"]?.stringValue ?? name, bytes: data.count, expiresAt: expires.map { Int64($0) }))
         }
+        return out.sorted { $0.key < $1.key }
+    }
+
+    public func flush() { try? dropAll() }
+
+    func dropAll() throws {
+        lock.lock(); defer { lock.unlock() }
+        guard FileManager.default.fileExists(atPath: directory) else { return }
+        var failed: (any Error)?
+        for item in try FileManager.default.contentsOfDirectory(atPath: directory) where item.hasPrefix("cache_") && item.hasSuffix(".json") {
+            do { try remove((directory as NSString).appendingPathComponent(item)) } catch { failed = error } // (the others go)
+        }
+        if let failed { throw failed }
     }
 }
 
@@ -226,7 +280,7 @@ public final class RedisResp2Client: @unchecked Sendable {
 
 /// Keeps values in Redis (or Valkey), for an app on several servers. Every key starts with `prefix`, and `flush()`
 /// deletes only those. When Redis can't be reached there is nothing in the cache: pages get slower, and the log says why.
-public final class RedisCache: CacheStoreProtocol, @unchecked Sendable {
+public final class RedisCache: CacheStoreProtocol, CacheListing, CacheDropping, @unchecked Sendable {
     private let redis: RedisResp2Client
     private let prefix: String
 
@@ -257,14 +311,32 @@ public final class RedisCache: CacheStoreProtocol, @unchecked Sendable {
     }
 
     public func forget(_ key: String) { _ = ask(["DEL", prefix + key]) }
+    func drop(_ key: String) throws { _ = try redis.command(["DEL", prefix + key]) }
 
-    public func flush() {
-        let pattern = prefix.map { "*?[]\\".contains($0) ? "\\\($0)" : String($0) }.joined() + "*"
+    private var pattern: String { prefix.unicodeScalars.map { "*?[]\\".unicodeScalars.contains($0) ? "\\\($0)" : String($0) }.joined() + "*" }
+
+    public func entries(limit: Int) throws -> [CacheEntry] {
+        var out: [CacheEntry] = [], seen: Set<ExactText> = [], cursor = "0"
+        repeat {
+            guard let part = try redis.command(["SCAN", cursor, "MATCH", pattern, "COUNT", "200"]).arrayValue, part.count == 2, let next = part[0].stringValue else { break }
+            for key in (part[1].arrayValue ?? []).compactMap(\.stringValue) where key.startsExactly(with: prefix) && out.count < limit && seen.insert(ExactText(key)).inserted {
+                let left = try redis.command(["TTL", key]).int64Value ?? -2
+                if left == -2 { continue } // (gone meanwhile)
+                out.append(CacheEntry(key: String(decoding: key.utf8.dropFirst(prefix.utf8.count), as: UTF8.self), bytes: try redis.command(["STRLEN", key]).intValue ?? 0, expiresAt: left < 0 ? nil : Int64(Date().timeIntervalSince1970) + left))
+            }
+            cursor = next
+        } while cursor != "0" && out.count < limit
+        return out.sorted { $0.key < $1.key }
+    }
+
+    public func flush() { do { try dropAll() } catch { ErrorLog.report(error, at: "the cache") } }
+
+    func dropAll() throws {
         var cursor = "0"
         repeat {
-            guard let part = ask(["SCAN", cursor, "MATCH", pattern, "COUNT", "500"])?.arrayValue, part.count == 2, let next = part[0].stringValue else { return }
-            let keys = (part[1].arrayValue ?? []).compactMap(\.stringValue).filter { $0.hasPrefix(prefix) }
-            if !keys.isEmpty { _ = ask(["DEL"] + keys) }
+            guard let part = try redis.command(["SCAN", cursor, "MATCH", pattern, "COUNT", "500"]).arrayValue, part.count == 2, let next = part[0].stringValue else { return }
+            let keys = (part[1].arrayValue ?? []).compactMap(\.stringValue).filter { $0.startsExactly(with: prefix) }
+            if !keys.isEmpty { _ = try redis.command(["DEL"] + keys) }
             cursor = next
         } while cursor != "0"
     }
@@ -277,6 +349,8 @@ public enum Cache {
     public static func use(_ store: any CacheStoreProtocol) {
         storeBox.current = store
     }
+
+    static var store: any CacheStoreProtocol { storeBox.current }
 
     public static func reset() {
         storeBox.current = MemoryCache()

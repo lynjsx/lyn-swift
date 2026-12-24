@@ -115,7 +115,7 @@ public struct HandlerAttributes: Sendable {
             list.append(authAbility.map { "@Auth(\"\($0)\")" } ?? "@Auth")
         }
         for p in permissions { list.append("@Permission(\"\(p.key)\")") }
-        for r in rateLimits { list.append("@RateLimit(max: \(r.max), decay: \(r.decaySeconds)s)") }
+        for r in rateLimits { list.append("@RateLimit(max: \(r.max), decaySeconds: \(r.decaySeconds)\(r.by == "ip" || r.by.isEmpty ? "" : ", by: \"\(r.by)\""))") }
         for m in middlewareNames { list.append("@Middleware(\"\(m)\")") }
         for m in middlewares { list.append("@Middleware(\"\(m.middlewareName)\")") }
         if let s = service { list.append("@Service(\"\(s)\")") }
@@ -147,32 +147,32 @@ public enum Attributes {
         return resolved
     }
 
-    private static func rateLimitKey(scope: String, spec: RateLimitSpec, request: Request, namedArgs: [String: LynValue] = [:]) -> String {
-        if spec.by == "ip" || spec.by.isEmpty {
-            return "\(scope):\(spec.decaySeconds)s:\(request.clientIp())"
+    /// Uses up one call of a limit and says whether there was one. It counts by the visitor's address, or with `by` by the
+    /// argument of that name. A call may give several values for it, in the URL and in the body, and only the function
+    /// knows which it reads: each of them counts.
+    private static func attempt(_ spec: RateLimitSpec, scope: String, request: Request, given: [LynValue?]) -> RateLimiter.Result {
+        var counters = ["\(scope):\(spec.decaySeconds)s:\(RateLimiter.addressKey(request.clientIp()))"]
+        if spec.by != "ip" && !spec.by.isEmpty {
+            let values = given.compactMap { $0 == .null ? nil : $0?.coercedString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.uniqueExactly
+            if !values.isEmpty { counters = values.map { "\(scope):\(spec.decaySeconds)s:\(spec.by)=\(LynCrypto.sha256Hex($0))" } }
         }
-        if let argVal = namedArgs[spec.by] {
-            let normalized = argVal.coercedString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return "\(scope):\(spec.decaySeconds)s:\(spec.by)=\(LynCrypto.sha256Hex(normalized))"
-        }
-        if let qVal = request.query[spec.by] {
-            return "\(scope):\(spec.decaySeconds)s:\(spec.by)=\(LynCrypto.sha256Hex(qVal.lowercased()))"
-        }
-        return "\(scope):\(spec.decaySeconds)s:\(request.clientIp())"
+        let results = counters.map { RateLimiter.attempt(key: $0, maxAttempts: spec.max, decaySeconds: spec.decaySeconds) }
+        return results.first { !$0.allowed } ?? results[0]
     }
 
-    /// Enforces attributes for HTTP pages, layouts, and endpoints (H-13).
+    /// Enforces attributes for HTTP pages, layouts, and endpoints (H-13). `sent` is what the body has as JSON.
     public static func wrapHttp(
         scope: String,
         attributes: HandlerAttributes,
         request: Request,
         isPage: Bool,
+        sent: [String: LynValue] = [:],
         handler: @escaping @Sendable (Request) throws -> Response
     ) throws -> Response {
         // 1. RateLimit
         for rl in attributes.rateLimits {
-            let key = rateLimitKey(scope: scope, spec: rl, request: request)
-            let res = RateLimiter.attempt(key: key, maxAttempts: rl.max, decaySeconds: rl.decaySeconds)
+            let texts = [request.routeParams, request.query, request.formFields].map { $0[rl.by].map(LynValue.string) }
+            let res = attempt(rl, scope: scope, request: request, given: texts + [sent[rl.by]])
             if !res.allowed {
                 let headers: [(String, String)] = [
                     ("Retry-After", String(res.retryAfter)),
@@ -190,7 +190,7 @@ public enum Attributes {
         if attributes.authRequired {
             guard let user = Auth.user(from: request) else {
                 if isPage && !request.expectsJson {
-                    return Response.redirect(Auth.loginRedirectPath, status: 302)
+                    return Response.redirect(Auth.loginRedirectPath, status: 302, external: true)
                 }
                 return Response.json(["error": .string("Unauthenticated")], status: 401)
             }
@@ -206,7 +206,7 @@ public enum Attributes {
         for perm in attributes.permissions where perm.enforce {
             guard let user = Auth.user(from: request) else {
                 if isPage && !request.expectsJson {
-                    return Response.redirect(Auth.loginRedirectPath, status: 302)
+                    return Response.redirect(Auth.loginRedirectPath, status: 302, external: true)
                 }
                 return Response.json(["error": .string("Unauthenticated")], status: 401)
             }
@@ -236,8 +236,7 @@ public enum Attributes {
     ) throws -> LynValue {
         // 1. RateLimit
         for rl in attributes.rateLimits {
-            let key = rateLimitKey(scope: "rpc:\(name)", spec: rl, request: request, namedArgs: namedArgs)
-            let res = RateLimiter.attempt(key: key, maxAttempts: rl.max, decaySeconds: rl.decaySeconds)
+            let res = attempt(rl, scope: "rpc:\(name)", request: request, given: [namedArgs[rl.by]])
             if !res.allowed {
                 throw RpcError("Too many requests", status: 429, data: ["retryAfter": .int(Int64(res.retryAfter))])
             }
@@ -275,7 +274,8 @@ public enum Attributes {
             return Response.noContent()
         }
         if response.status >= 400 {
-            throw RpcError(response.bodyString.isEmpty ? "Blocked by middleware" : response.bodyString, status: response.status)
+            let said = (try? LynValue.parseJSON(response.body))?["error"]?.stringValue ?? response.bodyString
+            throw RpcError(said.isEmpty ? "Blocked by middleware" : said, status: response.status)
         }
         return resultBox.current
     }

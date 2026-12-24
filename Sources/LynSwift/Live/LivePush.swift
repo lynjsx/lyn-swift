@@ -12,9 +12,14 @@ final class LivePush: @unchecked Sendable {
     /// A connection ends after this time; the page opens the next one, which asks for the session and the rules again
     static let lasts: TimeInterval = 60
 
+    /// How many events are read at a time
+    static let atOnce = 100
+
     private let lock = NSCondition()
     private var max = 0
     private var open = 0
+    /// How many of them follow each channel
+    private var following: [String: Int] = [:]
     private var version = 0
     private var looking = false
     private var published = false
@@ -25,6 +30,9 @@ final class LivePush: @unchecked Sendable {
     var isOn: Bool { lock.withLock { max > 0 } }
     var count: Int { lock.withLock { open } }
 
+    /// How many pages follow each channel now.
+    var followers: [String: Int] { lock.withLock { following } }
+
     /// Something was published here.
     func wake() {
         lock.withLock {
@@ -34,11 +42,12 @@ final class LivePush: @unchecked Sendable {
     }
 
     /// One more listener, or false when there are too many.
-    private func enter() -> Bool {
+    private func enter(_ channels: [String]) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard open < max else { return false }
         open += 1
+        for c in channels { following[c, default: 0] += 1 }
         if !looking {
             looking = true
             Thread.detachNewThread { self.look() }
@@ -46,7 +55,13 @@ final class LivePush: @unchecked Sendable {
         return true
     }
 
-    private func leave() { lock.withLock { open -= 1; lock.broadcast() } }
+    private func leave(_ channels: [String]) {
+        lock.withLock {
+            open -= 1
+            for c in channels { following[c] = following[c].flatMap { $0 > 1 ? $0 - 1 : nil } }
+            lock.broadcast()
+        }
+    }
 
     /// Asks the store for its newest event until nobody listens.
     private func look() {
@@ -74,17 +89,19 @@ final class LivePush: @unchecked Sendable {
 
     /// Sends `first`, and then the events of the channels as they come, until the browser goes, the time is up or
     /// `mayGoOn` says no. events: those after an id.
-    func serve(after: Int64, _ first: String, write: (String) -> Bool, mayGoOn: () -> Bool, events: (Int64) -> [LiveEvent]) {
-        guard enter() else { return }
-        defer { leave() }
+    func serve(_ channels: [String], after: Int64, _ first: String, write: (String) -> Bool, mayGoOn: () -> Bool, events: (Int64) -> [LiveEvent]) {
+        guard enter(channels) else { return }
+        defer { leave(channels) }
         guard write(first) else { return }
         let end = Date().addingTimeInterval(Self.lasts)
         var cursor = after, seen = -1 // (so that the first look is at once: something may have come since the answer began)
+        var isMore = false
         while Date() < end {
-            seen = waitForNews(after: seen, until: min(end, Date().addingTimeInterval(Self.beatEvery)))
+            if !isMore { seen = waitForNews(after: seen, until: min(end, Date().addingTimeInterval(Self.beatEvery))) }
             guard mayGoOn() else { return }
             let news = events(cursor)
             cursor = news.last?.id ?? cursor
+            isMore = news.count >= Self.atOnce
             guard write(news.isEmpty ? ": still here\n\n" : news.map(Self.line).joined()) else { return }
         }
     }

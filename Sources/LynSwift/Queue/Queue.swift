@@ -29,12 +29,14 @@ public enum Queue {
     private struct State {
         var handlers: [String: JobHandler] = [:]
         var workerId: String = "lyn-worker-\(ProcessInfo.processInfo.processIdentifier)-\(LynCrypto.randomHex(4))"
+        /// Jobs that are done, though the database couldn't be told: they must not run again
+        var done: [ClaimedJob] = []
     }
 
     private static let state = Locked(State())
 
     public static func reset() {
-        state.withLock { $0.handlers.removeAll() }
+        state.withLock { $0.handlers.removeAll(); $0.done.removeAll() }
     }
 
     public static func register(_ name: String, handler: @escaping JobHandler) {
@@ -187,12 +189,14 @@ public enum Queue {
 
     private struct ClaimedJob {
         let context: JobContext
-        let payload: [String: LynValue]
+        /// As it stands in the table: a failed job keeps it, whatever it is
+        let payload: String
         let maxAttempts: Int
         let uniqueKey: String?
     }
 
     private static func reserveNext(queue: String, leaseSeconds: Int) throws -> ClaimedJob? {
+        try storeDone()
         let now = Int64(Date().timeIntervalSince1970)
         let staleBefore = now - Int64(max(1, leaseSeconds))
         let workerId = state.withLock { $0.workerId }
@@ -216,8 +220,7 @@ public enum Queue {
             let maxAttempts = row["max_attempts"]?.intValue ?? 3
             let owner = row["owner"]?.stringValue
             let uniqueKey = row["unique_key"]?.stringValue
-            let payloadRaw = row["payload"]?.stringValue ?? "{}"
-            let payload = (try? LynValue.parseJSON(payloadRaw).dictionaryValue) ?? [:]
+            let payload = row["payload"]?.coercedString ?? ""
 
             // Its worker stopped in the middle of the last try: the job itself may be what stops them
             if nextAttempts > maxAttempts {
@@ -244,7 +247,10 @@ public enum Queue {
             guard let handler else {
                 throw LynFrameworkError("No handler registered for job '\(claimed.context.name)'")
             }
-            try handler(claimed.payload, claimed.context)
+            guard let payload = try? LynValue.parseJSON(claimed.payload).dictionaryValue else {
+                throw LynFrameworkError("The payload of this job isn't a JSON object, so it can't run")
+            }
+            try handler(payload, claimed.context)
             recordSuccess(claimed)
         } catch {
             recordFailure(claimed, error: error)
@@ -252,8 +258,23 @@ public enum Queue {
     }
 
     private static func recordSuccess(_ claimed: ClaimedJob) {
+        do { try storeSuccess(claimed) } catch {
+            state.withLock { $0.done.append(claimed) }
+            ErrorLog.report(error, at: "job \(claimed.context.name) (#\(claimed.context.id)) is done, and that can't be stored yet")
+        }
+    }
+
+    /// What this worker finished while the database was away, before it takes another job.
+    private static func storeDone() throws {
+        while let one = state.withLock({ $0.done.first }) {
+            try storeSuccess(one)
+            state.withLock { st in st.done.removeAll { $0.context.id == one.context.id && $0.context.attempts == one.context.attempts } }
+        }
+    }
+
+    private static func storeSuccess(_ claimed: ClaimedJob) throws {
         let ctx = claimed.context
-        _ = try? Db.transaction(immediate: true) {
+        try Db.transaction(immediate: true) {
             // Lease fencing: only delete if still owned by this (id, attempts, reserved_by)
             let deleted = try Db.execute(
                 "DELETE FROM _lyn_jobs WHERE id = ? AND attempts = ? AND reserved_by = ?",
@@ -301,7 +322,7 @@ public enum Queue {
         _ = try Db.table("_lyn_failed_jobs").insert([
             "queue": .string(ctx.queue),
             "name": .string(ctx.name),
-            "payload": .string(LynValue.object(claimed.payload).toJSONString()),
+            "payload": .string(claimed.payload),
             "attempts": .int(Int64(ctx.attempts)),
             "exception_class": .string(String(describing: type(of: error))),
             "error_message": .string(error.localizedDescription),
@@ -358,58 +379,87 @@ public enum Queue {
         return LynCrypto.constantTimeEquals(owner, uid)
     }
 
-    public static func stats() -> [String: LynValue] {
-        guard Db.isConnected() else {
-            return ["pending": .int(0), "delayed": .int(0), "reserved": .int(0), "failed": .int(0)]
+    /// How many jobs there are: `pending`, `delayed`, `reserved`, `failed`, and in `queues` those of each queue. All are 0
+    /// without a database, and when it can't be read.
+    public static func stats() -> [String: LynValue] { (try? counts()) ?? noCounts }
+
+    private static let noCounts: [String: LynValue] = ["pending": 0, "delayed": 0, "reserved": 0, "failed": 0, "queues": [:]]
+
+    /// `stats()`, for who has to know that the database can't be read. It makes no tables.
+    static func counts() throws -> [String: LynValue] {
+        guard Db.isConnected() else { return noCounts }
+        let db = try Db.connection()
+        var out = noCounts
+        if try db.hasTable("_lyn_jobs") {
+            let now = LynValue.int(Int64(Date().timeIntervalSince1970))
+            let row = try db.query("""
+                SELECT COUNT(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN 1 END) AS pending,
+                    COUNT(CASE WHEN reserved_at IS NULL AND available_at > ? THEN 1 END) AS delayed, COUNT(reserved_at) AS reserved FROM _lyn_jobs
+                """, [now, now]).first ?? [:]
+            for key in ["pending", "delayed", "reserved"] { out[key] = row[key] ?? 0 }
+            out["queues"] = .object(OrderedMap(try db.query("SELECT queue, COUNT(*) AS c FROM _lyn_jobs GROUP BY queue ORDER BY queue").map { ($0["queue"]?.coercedString ?? "", $0["c"] ?? 0) }))
         }
-        try? ensureTables()
-        let now = Int64(Date().timeIntervalSince1970)
-        let pending = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NULL AND available_at <= ?", bindings: [.int(now)]).first?["c"]?.int64Value) ?? 0
-        let delayed = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NULL AND available_at > ?", bindings: [.int(now)]).first?["c"]?.int64Value) ?? 0
-        let reserved = (try? Db.select("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_at IS NOT NULL").first?["c"]?.int64Value) ?? 0
-        let failedCount = (try? Db.table("_lyn_failed_jobs").count()) ?? 0
-        return ["pending": .int(pending), "delayed": .int(delayed), "reserved": .int(reserved), "failed": .int(Int64(failedCount))]
+        if try db.hasTable("_lyn_failed_jobs") { out["failed"] = try db.query("SELECT COUNT(*) AS c FROM _lyn_failed_jobs").first?["c"] ?? 0 }
+        return out
     }
 
-    public static func failed(limit: Int = 50) -> [[String: LynValue]] {
-        guard Db.isConnected() else { return [] }
-        try? ensureTables()
-        return (try? Db.table("_lyn_failed_jobs").orderBy("id", "DESC").limit(limit).get()) ?? []
+    /// The jobs that were given up, the newest first.
+    public static func failed(limit: Int = 50) -> [[String: LynValue]] { (try? lastFailed(limit)) ?? [] }
+
+    /// `failed()`, for who has to know that the database can't be read. It makes no tables.
+    static func lastFailed(_ limit: Int) throws -> [[String: LynValue]] {
+        guard Db.isConnected(), try Db.connection().hasTable("_lyn_failed_jobs") else { return [] }
+        return try Db.query("SELECT * FROM _lyn_failed_jobs ORDER BY id DESC LIMIT ?", [.int(Int64(max(0, limit)))])
     }
 
+    /// Puts a failed job, or all of them, back into its queue. Returns how many.
     @discardableResult
     public static func retryFailed(id: Int64? = nil) throws -> Int {
         try ensureTables()
-        let rows: [[String: LynValue]]
-        if let id {
-            rows = try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).get()
-        } else {
-            rows = try Db.table("_lyn_failed_jobs").get()
+        let ids = try id.map { [$0] } ?? Db.query("SELECT id FROM _lyn_failed_jobs ORDER BY id").compactMap { $0["id"]?.int64Value }
+        var count = 0, refused: (any Error)?
+        for one in ids {
+            do { if try retry(one) != nil { count += 1 } } catch {
+                // (one that can't go back doesn't keep the others here)
+                refused = refused ?? error
+            }
         }
-        var count = 0
-        for row in rows {
-            guard let fid = row["id"]?.int64Value,
-                  let name = row["name"]?.stringValue,
-                  let queue = row["queue"]?.stringValue
-            else { continue }
-            let payload = (row["payload"]?.stringValue.flatMap { try? LynValue.parseJSON($0).dictionaryValue }) ?? [:]
-            _ = try dispatch(name, payload: payload, queue: queue)
-            _ = try Db.table("_lyn_failed_jobs").where("id", "=", .int(fid)).delete()
-            count += 1
-        }
+        if let refused { throw refused }
         return count
+    }
+
+    /// Puts one failed job back and returns its new id; nil when there is none (any more).
+    static func retry(_ id: Int64) throws -> Int64? {
+        guard try Db.connection().hasTable("_lyn_failed_jobs") else { return nil }
+        return try Db.transaction {
+            guard let row = try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).first(), let name = row["name"]?.stringValue, let queue = row["queue"]?.stringValue,
+                  // (two at once: the one that takes it away puts it back)
+                  try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).delete() > 0 else { return nil }
+            guard let payload = try? LynValue.parseJSON(row["payload"]?.coercedString ?? "").dictionaryValue else { throw LynFrameworkError("The payload of the failed job \(id) isn't a JSON object, so it can't run again") }
+            return try dispatch(name, payload: payload, queue: queue)
+        }
+    }
+
+    /// Runs ready jobs of several queues, one at a time, so that a job in an earlier queue goes first.
+    static func work(queues: [String], maxJobs: Int) throws -> Int {
+        var done = 0
+        while done < maxJobs {
+            guard try queues.contains(where: { try work(queue: $0, maxJobs: 1) > 0 }) else { break }
+            done += 1
+        }
+        return done
     }
 
     /// Returns how many there were.
     @discardableResult
     public static func forgetFailed(id: Int64) throws -> Int {
-        try ensureTables()
+        guard try Db.connection().hasTable("_lyn_failed_jobs") else { return 0 }
         return try Db.table("_lyn_failed_jobs").where("id", "=", .int(id)).delete()
     }
 
     @discardableResult
     public static func forgetAllFailed() throws -> Int {
-        try ensureTables()
+        guard try Db.connection().hasTable("_lyn_failed_jobs") else { return 0 }
         return try Db.table("_lyn_failed_jobs").delete()
     }
 }

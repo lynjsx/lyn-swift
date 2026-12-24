@@ -12,8 +12,7 @@ enum AppCommands {
             names.removeFirst()
         }
         let dir = CliApplication.flagValue("--dir", in: args) ?? names.first ?? FileManager.default.currentDirectoryPath
-        let project = LynProject(rootDir: dir)
-        guard FileManager.default.fileExists(atPath: project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
+        let project = try CliApplication.opened(dir)
         for (i, a) in args.enumerated() where a.hasPrefix("--") && !a.hasPrefix("--dir") {
             rest.append(a)
             if ["--queue", "--max-jobs"].contains(a), i + 1 < args.count { rest.append(args[i + 1]) }
@@ -36,15 +35,15 @@ enum AppCommands {
         Terminal.showLinesAtOnce()
         switch command {
         case "queue:work": return try work(args)
-        case "queue:status": print(LynValue.object(Queue.stats()).toJSONString(pretty: true))
-        case "queue:failed": print(LynValue.array(Queue.failed().map { .object($0) }).toJSONString(pretty: true))
+        case "queue:status": print(LynValue.object(try Queue.counts()).toJSONString(pretty: true))
+        case "queue:failed": print(LynValue.array(try Queue.lastFailed(50).map { .object($0) }).toJSONString(pretty: true))
         case "queue:retry":
             let id = CliApplication.positionals(args).first ?? "all"
             guard id == "all" || Int64(id) != nil else { throw LynFrameworkError("queue:retry takes a job's id, or all") }
             print("Retried \(try Queue.retryFailed(id: Int64(id))) failed job(s).")
         case "schedule:list":
             if Schedule.list().isEmpty { print("No scheduled tasks.") }
-            for t in Schedule.list() { print("  \(t.cron.expression)  \(t.name)\(t.withoutOverlappingFlag ? " [no-overlap]" : "")") }
+            for t in Schedule.list() { print("  \(t.expression)  \(t.name)\(t.withoutOverlappingFlag ? " [no-overlap]" : "")\(t.problem.map { " [never runs: \($0)]" } ?? "")") }
         case "schedule:run": return due()
         case "schedule:work":
             if args.contains("--once") { return due() }
@@ -59,17 +58,31 @@ enum AppCommands {
         return 0
     }
 
+    /// How long a worker waits for a database that doesn't answer, in seconds
+    static let patience = Locked(30.0)
+
     private static func work(_ args: [String]) throws -> Int32 {
         let queues = (CliApplication.flagValue("--queue", in: args) ?? "default").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let maxText = CliApplication.flagValue("--max-jobs", in: args) ?? "0"
         guard let limit = Int(maxText), limit >= 0 else { throw LynFrameworkError("--max-jobs takes a number") }
         let stop = args.contains("--stop-when-empty")
         if !stop { print("Working on \(queues.joined(separator: ", ")). Stop with Ctrl+C.") }
-        var done = 0
+        var done = 0, away: Date?
         while limit == 0 || done < limit {
             // One at a time, so a job in an earlier queue goes first
             var ran = 0
-            for q in queues where ran == 0 { ran = try Queue.work(queue: q, maxJobs: 1) }
+            do {
+                for q in queues where ran == 0 { ran = try Queue.work(queue: q, maxJobs: 1) }
+                away = nil
+            } catch {
+                // The database is started again, or somebody holds it: that ends in a moment, and no worker is there if this one goes
+                if away == nil { ErrorLog.report(error, at: "queue:work, which tries again for \(Int(patience.current)) seconds") }
+                let since = away ?? Date()
+                if Date().timeIntervalSince(since) >= patience.current { throw error }
+                away = since
+                Thread.sleep(forTimeInterval: 0.5)
+                continue
+            }
             done += ran
             if ran == 0 {
                 if stop { break }
@@ -86,13 +99,13 @@ enum AppCommands {
         return results.contains { $0.status == "failed" } ? 1 : 0
     }
 
-    /// The migrations need no code of the app, only its database (DB_DSN).
+    /// The migrations need no code of the app, only its database (lyn.json's, or DB_DSN).
     static func migrate(_ command: String, _ args: [String]) throws -> Int32 {
         let dir = CliApplication.targetDir(from: args)
-        let project = LynProject(rootDir: dir)
+        let project = try CliApplication.opened(dir)
         guard FileManager.default.changeCurrentDirectoryPath(project.rootDir) else { throw LynFrameworkError("No such folder: \(dir)") }
-        if !Db.isConnected() { _ = try Db.connect(Env.get("DB_DSN") ?? "sqlite:database/app.sqlite") }
-        let folder = CliApplication.flagValue("--path", in: args) ?? "database/migrations"
+        if !Db.isConnected() { Db.register(dsn: project.config.dsn) }
+        let folder = CliApplication.flagValue("--path", in: args) ?? project.config.migrationsDir
         switch command {
         case "migrate":
             let ran = try Migrator.migrate(directory: folder)

@@ -16,6 +16,11 @@ public struct LiveEvent: Sendable {
             ("createdAt", .int(createdAt))
         ])
     }
+
+    static var clock: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+    /// The number of the event after `last`: at least the clock's milliseconds, wherever events are kept. A page that is open
+    /// asks for what came after the last number it saw, also when the app was started again, or its store begins empty.
+    static func number(after last: Int64) -> Int64 { max(last + 1, clock) }
 }
 
 public protocol LiveTransportProtocol: Sendable {
@@ -28,16 +33,26 @@ public protocol LiveTransportProtocol: Sendable {
 /// Default SQL/Memory Live transport (`_lyn_live_events` when DB is connected, else in-memory ring).
 public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Sendable {
     private struct MemState {
-        var seq: Int64 = 0
+        /// The last number given
+        var seq = LiveEvent.clock
+        /// Events up to this number aren't here: they are from before this process, or had to go
+        var gone: Int64
         var events: [LiveEvent] = []
+        init() { gone = seq }
     }
     private let mem = Locked(MemState())
+
+    static let table = "_lyn_live_events"
 
     public init() {}
 
     public func ensureTable() {
         guard Db.isConnected() else { return }
-        _ = try? Db.execute("""
+        try? makeTable()
+    }
+
+    private func makeTable() throws {
+        try Db.execute("""
             CREATE TABLE IF NOT EXISTS _lyn_live_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 channel VARCHAR(191) NOT NULL,
@@ -49,39 +64,53 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
     }
 
     public func publish(channel: String, event: String, payload: LynValue) -> LiveEvent {
+        if Db.isConnected(), let kept = try? store(channel, event, payload) { return kept }
+        return remember(channel, event, payload)
+    }
+
+    func store(_ channel: String, _ event: String, _ payload: LynValue) throws -> LiveEvent {
         let now = Int64(Date().timeIntervalSince1970)
-        if Db.isConnected() {
-            ensureTable()
-            if let rawId = try? Db.table("_lyn_live_events").insert([
-                "channel": .string(channel),
-                "event": .string(event),
-                "payload": .string(payload.toJSONString()),
-                "created_at": .int(now)
-            ]) {
-                return LiveEvent(id: Int64(rawId), channel: channel, event: event, payload: payload, createdAt: now)
-            }
-        }
+        try makeTable()
+        // (sqlite_sequence has the last number, also when its row is gone)
+        let id = try Db.insertGetId("""
+            INSERT INTO \(Self.table) (id, channel, event, payload, created_at)
+            VALUES (MAX(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = '\(Self.table)')), ?, ?, ?, ?)
+            """, [.int(LiveEvent.clock), .string(channel), .string(event), .string(payload.toJSONString()), .int(now)])
+        return LiveEvent(id: Int64(id), channel: channel, event: event, payload: payload, createdAt: now)
+    }
+
+    /// The newest events in memory, newest first.
+    func remembered(_ count: Int) -> [LiveEvent] { mem.withLock { $0.events.suffix(count).reversed() } }
+
+    func remember(_ channel: String, _ event: String, _ payload: LynValue) -> LiveEvent {
+        let now = Int64(Date().timeIntervalSince1970)
         return mem.withLock { st in
-            st.seq += 1
+            st.seq = LiveEvent.number(after: st.seq)
             let ev = LiveEvent(id: st.seq, channel: channel, event: event, payload: payload, createdAt: now)
             st.events.append(ev)
-            if st.events.count > 2000 { st.events.removeFirst(st.events.count - 2000) }
+            if st.events.count > 2000 { st.gone = st.events.removeFirst().id }
             return ev
         }
     }
 
     public func since(channels: [String], after: Int64, limit: Int = 100) -> (cursor: Int64, events: [LiveEvent]) {
-        let chSet = Set(channels)
+        let asked = Set(channels.map(ExactText.init))
         if Db.isConnected() {
-            ensureTable()
-            let cur = currentCursor()
-            guard !channels.isEmpty else { return (cur, []) }
-            let rows = (try? Db.table("_lyn_live_events")
-                .whereIn("channel", channels.map { .string($0) })
-                .where("id", ">", .int(after))
-                .orderBy("id", "ASC")
-                .limit(limit)
-                .get()) ?? []
+            let cur: Int64, rows: [[String: LynValue]]
+            do {
+                try makeTable()
+                cur = try newest()
+                guard !channels.isEmpty else { return (cur, []) }
+                rows = try Db.table("_lyn_live_events")
+                    .whereIn("channel", channels.map { .string($0) })
+                    .where("id", ">", .int(after))
+                    .orderBy("id", "ASC")
+                    .limit(limit)
+                    .get()
+            } catch {
+                ErrorLog.reportNowAndThen(error, at: "reading live events")
+                return (after, []) // (nothing was seen: the page asks for the same again)
+            }
             let evs = rows.compactMap { row -> LiveEvent? in
                 guard let id = row["id"]?.int64Value, let ch = row["channel"]?.stringValue, let ev = row["event"]?.stringValue else { return nil }
                 let payload = row["payload"]?.stringValue.flatMap { try? LynValue.parseJSON($0) } ?? .null
@@ -90,21 +119,24 @@ public final class DefaultLiveTransport: LiveTransportProtocol, @unchecked Senda
             return (evs.count == limit ? evs[limit - 1].id : max(cur, evs.last?.id ?? after), evs) // (the rest comes next time)
         }
         return mem.withLock { st in
-            let evs = Array(st.events.filter { $0.id > after && chSet.contains($0.channel) }.prefix(limit))
-            return (evs.count == limit ? evs[limit - 1].id : st.seq, evs)
+            let evs = Array(st.events.filter { $0.id > after && asked.contains(ExactText($0.channel)) }.prefix(limit))
+            let cursor = evs.count == limit ? evs[limit - 1].id : st.seq
+            guard after > 0, after < st.gone else { return (cursor, evs) }
+            // What came in between isn't known: the other channels may have changed too. The page hears that once
+            let known = Set(evs.map { ExactText($0.channel) }), now = Int64(Date().timeIntervalSince1970)
+            return (cursor, evs + channels.filter { !known.contains(ExactText($0)) }.map { LiveEvent(id: cursor, channel: $0, event: "change", payload: .null, createdAt: now) })
         }
     }
 
     public func currentCursor() -> Int64 {
-        if Db.isConnected() {
-            ensureTable()
-            if let rows = try? Db.select("SELECT COALESCE(MAX(id), 0) AS c FROM _lyn_live_events"),
-               let c = rows.first?["c"]?.int64Value {
-                return c
-            }
+        guard Db.isConnected() else { return mem.withLock { $0.seq } }
+        do { try makeTable(); return try newest() } catch {
+            ErrorLog.reportNowAndThen(error, at: "reading live events")
+            return 0 // (a page that starts with it hears of everything that is kept)
         }
-        return mem.withLock { $0.seq }
     }
+
+    private func newest() throws -> Int64 { try Db.query("SELECT COALESCE(MAX(id), 0) AS c FROM _lyn_live_events").first?["c"]?.int64Value ?? 0 }
 
     public func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?) {
         (nil, nil, nil)
@@ -130,37 +162,36 @@ public final class RedisLiveTransport: LiveTransportProtocol, @unchecked Sendabl
     }
 
     public func publish(channel: String, event: String, payload: LynValue) -> LiveEvent {
-        let now = Int64(Date().timeIntervalSince1970)
-        let id = (try? client.command(["INCR", "\(prefix):seq"]).int64Value) ?? now
-        let ev = LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: now)
-        let json = ev.toLynValue().toJSONString()
-        _ = try? client.command(["ZADD", "\(prefix):ch:\(channel)", String(id), json])
-        _ = try? client.command(["ZREMRANGEBYRANK", "\(prefix):ch:\(channel)", "0", "-501"])
-        _ = try? client.command(["EXPIRE", "\(prefix):ch:\(channel)", "3600"])
-        _ = try? client.command(["PUBLISH", "\(prefix):pubsub:\(channel)", json])
-        return ev
+        do { return try add(channel: channel, event: event, payload: payload) } catch {
+            ErrorLog.report(error, at: "an event on \(channel)")
+            let now = Int64(Date().timeIntervalSince1970)
+            return LiveEvent(id: now, channel: channel, event: event, payload: payload, createdAt: now)
+        }
     }
 
     public func since(channels: [String], after: Int64, limit: Int = 100) -> (cursor: Int64, events: [LiveEvent]) {
+        // In one step: read one by one, a channel may get an event after its turn, and the next channel a later one. Then
+        // nobody would ask for the first
+        let keys = ["\(prefix):seq"] + channels.map { "\(prefix):ch:\($0)" }
+        guard let answer = try? client.command(["EVAL", Self.reading, String(keys.count)] + keys + [String(after), String(limit)]).arrayValue else { return (after, []) }
         var collected: [LiveEvent] = []
-        for ch in channels {
-            if let arr = try? client.command(["ZRANGEBYSCORE", "\(prefix):ch:\(ch)", "(\(after)", "+inf", "LIMIT", "0", String(limit)]).arrayValue {
-                for item in arr {
-                    if let s = item.stringValue, let parsed = try? LynValue.parseJSON(s),
-                       let id = parsed["id"]?.int64Value, let evName = parsed["event"]?.stringValue {
-                        collected.append(LiveEvent(id: id, channel: ch, event: evName, payload: parsed["payload"] ?? .null, createdAt: parsed["createdAt"]?.int64Value ?? 0))
-                    }
-                }
+        for (ch, rows) in zip(channels, answer.dropFirst()) {
+            for case .string(let text) in rows.arrayValue ?? [] {
+                guard let parsed = try? LynValue.parseJSON(text), let id = parsed["id"]?.int64Value, let event = parsed["event"]?.stringValue else { continue }
+                collected.append(LiveEvent(id: id, channel: ch, event: event, payload: parsed["payload"] ?? .null, createdAt: parsed["createdAt"]?.int64Value ?? 0))
             }
         }
         collected.sort { $0.id < $1.id }
-        // The number is taken before the event is there: one that isn't there yet must not be counted as seen
+        // (nothing found: the last number isn't "seen", as a process with an older version takes it before its event is there)
         let found = Array(collected.prefix(limit))
-        return (found.last?.id ?? (after > 0 ? after : currentCursor()), found)
+        return (found.last?.id ?? (after > 0 ? after : answer.first?.stringValue.flatMap(Int64.init) ?? 0), found)
     }
 
     public func currentCursor() -> Int64 {
-        (try? client.command(["GET", "\(prefix):seq"]).stringValue).flatMap(Int64.init) ?? 0
+        do { return try client.command(["GET", "\(prefix):seq"]).stringValue.flatMap(Int64.init) ?? 0 } catch {
+            ErrorLog.reportNowAndThen(error, at: "reading live events")
+            return 0
+        }
     }
 
     public func hubConnection(for channels: [String]) -> (hub: String?, token: String?, hubUrl: String?) {
@@ -189,20 +220,31 @@ public final class MercureLiveTransport: LiveTransportProtocol, @unchecked Senda
     }
 
     public func publish(channel: String, event: String, payload: LynValue) -> LiveEvent {
+        do {
+            let (ev, answer) = try hand(channel, event, payload)
+            if !(200...299).contains(answer.status) { ErrorLog.report(LynFrameworkError("The Mercure hub answered \(answer.status)"), at: "an event on \(channel)") }
+            return ev
+        } catch {
+            ErrorLog.report(error, at: "an event on \(channel)")
+            return LiveEvent(id: currentCursor(), channel: channel, event: event, payload: payload, createdAt: Int64(Date().timeIntervalSince1970))
+        }
+    }
+
+    /// Hands an event to the hub.
+    func hand(_ channel: String, _ event: String, _ payload: LynValue) throws -> (event: LiveEvent, answer: Outbound.HTTPResult) {
         let now = Int64(Date().timeIntervalSince1970)
-        let id = cursorSeq.withLock { c -> Int64 in c = max(c + 1, Int64(Date().timeIntervalSince1970 * 1000)); return c }
+        let id = cursorSeq.withLock { c -> Int64 in c = LiveEvent.number(after: c); return c }
         let ev = LiveEvent(id: id, channel: channel, event: event, payload: payload, createdAt: now)
         let topic = topicPrefix + channel
         let jwt = signHs256Jwt(claims: ["mercure": .object(["publish": .array([.string(topic)])]), "exp": .int(now + 60)], secret: publisherKey)
         let body = Outbound.form([("topic", topic), ("data", ev.toLynValue().toJSONString()), ("id", "\(id)-\(LynCrypto.randomHex(4))"), ("private", "on")])
-        _ = try? Outbound.request(
+        return (ev, try Outbound.request(
             method: "POST",
             url: hubUrl,
             headers: ["Authorization": "Bearer \(jwt)", "Content-Type": "application/x-www-form-urlencoded"],
             body: body,
             timeout: 10
-        )
-        return ev
+        ))
     }
 
     public func since(channels: [String], after: Int64, limit: Int) -> (cursor: Int64, events: [LiveEvent]) {
@@ -241,6 +283,7 @@ public enum Live {
         let regex: NSRegularExpression
         let paramNames: [String]
         let guardFn: ChannelGuard
+        func matches(_ channel: String) -> Bool { regex.firstMatch(in: channel, range: NSRange(channel.startIndex..., in: channel)) != nil }
     }
 
     private struct State {
@@ -250,6 +293,17 @@ public enum Live {
     }
 
     private static let state = Locked(State())
+    static var transport: any LiveTransportProtocol { state.withLock { $0.transport } }
+    /// The names and patterns that pages may follow, in the order the app registered them, each once.
+    static var registered: [String] {
+        var seen: Set<String> = []
+        return state.withLock { $0.rules.map(\.pattern) }.filter { seen.insert($0).inserted }
+    }
+    /// Whether the app registered a channel or pattern that this name matches (whoever may follow it).
+    static func isRegistered(_ channel: String) -> Bool { canHave(channel) && state.withLock { $0.rules }.contains { $0.matches(channel) } }
+    static func matches(_ channel: String, pattern: String) -> Bool { state.withLock { $0.rules }.contains { $0.pattern == pattern && $0.matches(channel) } }
+    private static func canHave(_ channel: String) -> Bool { !channel.isEmpty && channel.count <= 191 && !Response.hasControlChars(channel) }
+
     private static let reads = PerRequest<(tracking: Bool, channels: [String])>((false, []))
 
     public static func reset() {
@@ -312,9 +366,7 @@ public enum Live {
 
     /// Denies by default unless a registered channel guard returns strictly `true` (H-19).
     public static func canSubscribe(_ channel: String, user: [String: LynValue]?) -> Bool {
-        guard !channel.isEmpty, channel.count <= 191, !Response.hasControlChars(channel) else {
-            return false
-        }
+        guard canHave(channel) else { return false }
         let rules = state.withLock { $0.rules }
         let ns = channel as NSString
         for rule in rules {
@@ -332,11 +384,23 @@ public enum Live {
     @discardableResult
     public static func publish(channel: String, event: String = "change", payload: LynValue = .object([:])) -> LiveEvent {
         defer { LivePush.shared.wake() }
-        return state.withLock { $0.transport }.publish(channel: channel, event: event, payload: payload)
+        return transport.publish(channel: channel, event: event, payload: payload)
     }
 
     public static func currentCursor() -> Int64 {
-        state.withLock { $0.transport }.currentCursor()
+        transport.currentCursor()
+    }
+
+    /// The number that the live values of this page start with: one for all of them, from before the first component that has
+    /// some ran its code. A list that a component read and hands on to another is older than this number would be later.
+    private static let pageStart = PerRequest<Int64?>(nil)
+    static func clearRequest() { pageStart.clear() }
+    static func pageCursor() -> Int64 {
+        guard RequestScope.isActive else { return currentCursor() }
+        if let taken = pageStart.current { return taken }
+        let now = currentCursor()
+        pageStart.current = now
+        return now
     }
 
     /// Prunes expired realtime events older than `olderThanSeconds` from `_lyn_live_events`.
@@ -384,8 +448,13 @@ public enum Live {
     }
 
     public static func notifyTableWrite(table: String, event: String, rowId: String?, connection: DbConnection) {
+        guard transport is DefaultLiveTransport, let store = try? Db.connection(), store !== connection else {
+            return connection.afterCommit { notifyTableWrite(table: table, event: event, rowId: rowId) }
+        }
+        // The events are kept in the default database, and this write is in another one: what happens to a transaction that is
+        // open in either isn't the other's. (One begun with BEGIN: its event comes at its end, however it ends)
         connection.afterCommit {
-            notifyTableWrite(table: table, event: event, rowId: rowId)
+            connection.whenFree { store.whenFree { notifyTableWrite(table: table, event: event, rowId: rowId) } }
         }
     }
 
@@ -405,15 +474,7 @@ public enum Live {
             return Response.json(["error": .string("Method not allowed")], status: 405, headers: [("Allow", "GET")])
         }
         let rawCh = request.query["channels"] ?? ""
-        var seen = Set<String>()
-        var channels: [String] = []
-        for part in rawCh.split(separator: ",") {
-            let c = String(part).trimmingCharacters(in: .whitespaces)
-            if !c.isEmpty && !seen.contains(c) {
-                seen.insert(c)
-                channels.append(c)
-            }
-        }
+        let channels = rawCh.parts(at: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.uniqueExactly
         guard !channels.isEmpty, channels.count <= maxChannels else {
             return Response.json(["error": .string("Provide 1..\(maxChannels) channels")], status: 400)
         }
@@ -426,13 +487,11 @@ public enum Live {
         }
 
         var since = Int64(request.query["since"] ?? "0") ?? 0
-        if since <= 0, let lastId = request.header("last-event-id"), let parsed = Int64(lastId) {
-            since = parsed
-        }
-        since = max(0, since)
+        // A browser that connects again asks for the same address: what it has seen is in the header by then
+        since = max(0, since, request.header("last-event-id").flatMap { Int64($0) } ?? 0)
 
-        let transport = state.withLock { $0.transport }
-        let (cursor, events) = transport.since(channels: channels, after: since, limit: 100)
+        let transport = transport
+        let (cursor, events) = transport.since(channels: channels, after: since, limit: LivePush.atOnce)
         let hubInfo = transport.hubConnection(for: channels)
         let isSse = request.query["stream"] == "1" || (request.header("accept") ?? "").lowercased().contains("text/event-stream")
 
@@ -447,9 +506,9 @@ public enum Live {
             // Signing out ends it; everything else about the user is asked again with the next connection
             let session = user == nil ? nil : request.cookie(Session.cookieName)
             answer.stream = { [channels] write in
-                LivePush.shared.serve(after: after, first, write: write, mayGoOn: {
+                LivePush.shared.serve(channels, after: after, first, write: write, mayGoOn: {
                     (session.map(Session.sessionExists) ?? true) && channels.allSatisfy { canSubscribe($0, user: user) }
-                }, events: { transport.since(channels: channels, after: $0, limit: 100).events })
+                }, events: { transport.since(channels: channels, after: $0, limit: LivePush.atOnce).events })
             }
             return answer
         }

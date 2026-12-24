@@ -2,7 +2,7 @@ import XCTest
 @testable import LynSwift
 
 /// examples/coop, compiled and served: its pages, endpoints, money, votes, and who may do what.
-final class CoopAppTests: XCTestCase {
+final class CoopAppTests: LynTestCase {
     func testBayaniCoop() throws {
         let app = try RunningApp.example("coop")
         defer { app.stop() }
@@ -71,10 +71,23 @@ final class CoopAppTests: XCTestCase {
             ("submitMemberDecision", [.int(7), .string("approve")]), ("submitRaffleDraw", [.int(1), .int(0)]), ("submitRaffleTickets", [.int(1), .int(3), .int(5), .string("me")]),
             ("employeesSaveLoanConfig", [.int(1), .double(0), .double(1e6), .int(0), .double(1e6), .bool(true)]), ("employeesSaveProduct", [.int(1), .double(1), .int(1)]),
             ("employeesSaveRoles", [.int(3), .bool(true), .string("manager"), .double(1), .bool(true), .string("chair")]), ("savingsPostDividends", [.double(2), .double(4)]),
-            ("savingsDeposit", [.int(1), .string("regular_savings"), .double(5), .string("")]), ("submitReplenish", [.double(5), .string("")]), ("submitResolutionVote", [.int(2), .string("approve")])
+            ("savingsDeposit", [.int(1), .string("regular_savings"), .double(5), .string("")]), ("savingsDeposit", [.int(3), .string("share_capital"), .double(5), .string("")]),
+            ("loansRepay", [.int(1), .string("cash")]), ("submitReplenish", [.double(5), .string("")]), ("submitResolutionVote", [.int(2), .string("approve")])
         ]
         for (fn, args) in refused { XCTAssertEqual(member.rpc(fn, args: args).status, 403, fn) }
         XCTAssertEqual(member.rpc("loansRepay", args: [.int(2), .string("cash")]).status, 404, "somebody else's loan")
+        try member.rpc("loansRepay", args: [.int(1), .string("savings")]).assertOk()
+        try member.get("/savings").assertOk().assertSee(">Withdraw<").assertDontSee(">Deposit<")
+        let loans = try member.browser("/loans").clickText("My Loans").clickText("Pay Installment (Savings)").assertSee("LN-2026-0001").run(repoRoot: RunningApp.repo)
+        XCTAssertEqual(loans.errors, [])
+        XCTAssertThrowsError(try member.browser("/loans").clickText("My Loans").clickText("Pay (Cash)").run(repoRoot: RunningApp.repo), "no such button")
+        // What management reads is empty for a member, not only hidden
+        for (fn, lists) in [("loadApprovals", ["applicants", "staffLoans", "boardLoans", "vouchers"]), ("loadBoard", ["resolutions", "loans"]), ("loadPettyCash", ["vouchers"]), ("loadEmployees", ["audit"])] {
+            let mine = try member.rpc(fn).assertOk().rpcResult(), all = try tester.rpc(fn).assertOk().rpcResult()
+            for list in lists { XCTAssertEqual(mine[list], [], "\(fn) \(list)") }
+            XCTAssertTrue(lists.contains { all[$0]?.arrayValue?.isEmpty == false }, fn)
+            for sum in [mine["cashOnHand"], mine["fund"]?["balance"]] { if let sum { XCTAssertEqual(sum.doubleValue, 0, fn) } }
+        }
         XCTAssertEqual(member.rpc("savingsWithdraw", args: [.string("share_capital"), .double(31500), .string("")]).status, 422, "share capital keeps ₱1,000")
 
         // A loan's way: co-maker, staff, money. Each step once.

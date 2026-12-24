@@ -4,9 +4,9 @@ import Foundation
 
 /// How pages link the runtime scripts and how long browsers may keep them: after an upgrade, a page must never run
 /// with a script kept from the version before.
-final class RuntimeCacheTests: XCTestCase {
+final class RuntimeCacheTests: LynTestCase {
     private func makeApp(runtimePath: String? = nil) throws -> LynApp {
-        let dir = NSTemporaryDirectory() + "lyn-cache-\(UUID().uuidString)"
+        let dir = TestFolders.all + "lyn-cache-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: dir + "/ui", withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(atPath: dir) }
         let project = LynProject(rootDir: dir)
@@ -50,7 +50,8 @@ final class RuntimeCacheTests: XCTestCase {
 
     func testScriptsThatMayBeKeptCarryNoCookie() throws {
         let app = try makeApp()
-        // A visitor without a session: a page starts one, a script that caches may keep doesn't
+        // An app that keeps something about every visitor: its page starts a session, a script that caches may keep brings no cookie
+        app.use(ClosureMiddleware { request, next in Session.put("seen", 1); return try next(request) })
         XCTAssertFalse(app.handle(Request(method: "GET", uri: "/")).allHeaders("Set-Cookie").isEmpty, "a page should start a session")
         for part in ["", "part=nav&", "part=hmr&"] {
             let kept = app.handle(Request(method: "GET", uri: "/_lyn/lyn.js?\(part)v=\(BrowserRuntime.version)"))

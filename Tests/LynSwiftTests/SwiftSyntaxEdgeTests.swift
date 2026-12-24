@@ -3,7 +3,7 @@ import XCTest
 
 /// The Swift reader of handlers and markup with what's rarer: comments in comments, hexadecimal numbers, `{ e in }`
 /// handlers, types with generics, `!`, Swift it doesn't know, and an operator at the end.
-final class SwiftSyntaxEdgeTests: XCTestCase {
+final class SwiftSyntaxEdgeTests: LynTestCase {
     private func src(_ s: String) -> (Src, Range<Int>) {
         let x = Src(s, file: "t.lyns")
         return (x, 0..<x.chars.count)

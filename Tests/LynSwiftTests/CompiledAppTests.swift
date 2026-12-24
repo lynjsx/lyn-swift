@@ -7,11 +7,11 @@ import Foundation
 
 /// An app of our own, as `lyns serve` makes it: its Swift compiled, served over HTTP, and clicked through in Node with
 /// the real browser runtime.
-final class CompiledAppTests: XCTestCase {
+final class CompiledAppTests: LynTestCase {
     static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
 
     struct Seen { let label: String?; let title: String; let html: String }
-    struct Page { let uri: String; let source: String; let seen: [Seen]; let errors: [String] }
+    struct Page { let uri: String; let source: String; let seen: [Seen]; let errors: [String]; let said: [String] }
 
     /// The app, built once for these tests.
     final class Running: @unchecked Sendable {
@@ -24,7 +24,7 @@ final class CompiledAppTests: XCTestCase {
     nonisolated(unsafe) static var app: Result<Running, Error>?
 
     static func write(_ files: [String: String]) throws -> String {
-        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-app-\(UUID().uuidString)")
+        let dir = (TestFolders.all as NSString).appendingPathComponent("lyn-app-\(UUID().uuidString)")
         for (path, text) in files {
             let full = (dir as NSString).appendingPathComponent(path)
             try FileManager.default.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -105,10 +105,49 @@ final class CompiledAppTests: XCTestCase {
             out[uri] = Page(
                 uri: uri, source: v["source"]!.stringValue!,
                 seen: v["seen"]!.arrayValue!.map { Seen(label: $0["label"]?.stringValue, title: $0["title"]!.stringValue!, html: $0["html"]!.stringValue!) },
-                errors: v["errors"]!.arrayValue!.compactMap(\.stringValue)
+                errors: v["errors"]!.arrayValue!.compactMap(\.stringValue), said: v["said"]!.arrayValue!.compactMap(\.stringValue)
             )
         }
         return out
+    }
+
+    func testTextAreasWithAValueKeepIt() throws {
+        let source = try request("/filled").body
+        XCTAssertTrue(source.contains("<textarea class=\"lines\">\n\nsecond\nthird</textarea>"), "a browser leaves out the first line break")
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["node", Self.repo + "/test/textareas.mjs", try app().origin + "/filled"]
+        p.standardOutput = out; p.standardError = out
+        try p.run()
+        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        XCTAssertEqual(said, "fine\n")
+    }
+
+    /// What a visitor typed or chose before the page's scripts ran stays, in the small DOM and in jsdom.
+    func testWhatWasTypedBeforeThePageStarted() throws {
+        var page = try request("/typed").body
+        XCTAssertTrue(page.contains("<input id=\"keep-text\" value=\"saved\""), page)
+        // (its scripts are put into it, instead of their addresses; without those for navigation and hot reload: the small DOM has no address)
+        let address = try NSRegularExpression(pattern: "<script[^>]*\\ssrc=\"([^\"]*)\"[^>]*></script>")
+        while let m = address.firstMatch(in: page, range: NSRange(page.startIndex..., in: page)), let all = Range(m.range, in: page), let src = Range(m.range(at: 1), in: page) {
+            if ["part=nav", "part=hmr"].contains(where: page[src].contains) { page.removeSubrange(all); continue }
+            page.replaceSubrange(all, with: "<script>" + (try request(String(page[src]).replacingOccurrences(of: "&amp;", with: "&")).body).replacingOccurrences(of: "</script", with: "<\\/script") + "</script>")
+        }
+        let file = try app().dir + "/typed.html"
+        try page.write(toFile: file, atomically: true, encoding: .utf8)
+        for dom in ["fake", "jsdom"] {
+            for name in ["inputs", "untouched", "typed", "reported", "chosen", "anotherState", "anotherChoice", "chosenFile", "mixedText"] {
+                let p = Process(), out = Pipe()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                p.arguments = ["node", Self.repo + "/test/typed-before.js", file, name, dom]
+                p.standardOutput = out; p.standardError = out
+                try p.run()
+                let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                p.waitUntilExit()
+                XCTAssertEqual(said, "\(name): ok\n", dom)
+            }
+        }
     }
 
     // MARK: The server runs the app's own code
@@ -217,6 +256,21 @@ final class CompiledAppTests: XCTestCase {
 
     // MARK: The app's own jobs
 
+    func testTheAppsProgramTellsHowItIsUsed() throws {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: try app().process.executableURL!.path)
+        p.arguments = ["--help"]
+        p.standardOutput = out
+        try p.run()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if p.isRunning { p.terminate() } } // (it served)
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+        XCTAssertTrue(text.contains("[--port 8080]") && text.contains("queue:work"), text)
+        XCTAssertTrue(try command(["migrate", "--help"]).out.contains("migrate:status"))
+        XCTAssertTrue(try command(["migrate:status"]).out.contains("[pending] 001_notes"), "asking for help ran it")
+    }
+
     /// Runs the app's program with a command, and gives what it printed.
     private func command(_ args: [String]) throws -> (status: Int32, out: String) {
         let p = Process()
@@ -272,6 +326,16 @@ final class CompiledAppTests: XCTestCase {
             XCTAssertEqual(browser.count, TestPages.expressions.count)
             for (i, e) in TestPages.expressions.enumerated() { XCTAssertEqual(browser[i], first[i], "\(e) for n = \(n)") }
         }
+    }
+
+    /// As `LynValue` does on the server: null becomes an object, and what is no object stays as it was, with a line that says so.
+    func testAKeyForAJSONValueThatIsNoObject() throws {
+        let p = try drive([("/shapes", ["#set", "#drop"])])["/shapes"]!
+        XCTAssertEqual(p.seen.map { $0.label ?? "none" }, [
+            #"["x"] ab 5  {"a":1,"b":2} still null"#, #"["x"] ab 5 {"k":"v"} {"a":1,"b":2,"k":"v"} still null"#, #"["x"] ab 5 {"k":"v"} {"b":2,"k":"v"} still null"#
+        ])
+        XCTAssertEqual(p.errors, [])
+        XCTAssertEqual(p.said, Array(repeating: #"LynValue: this isn't an object, so "k" isn't set"#, count: 6))
     }
 
     func testComponentsListsAndFormsInTheBrowser() throws {

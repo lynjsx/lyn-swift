@@ -6,7 +6,7 @@ are translated to JavaScript, and a handler that calls a server function makes t
 Lyn Swift runs on macOS 14 or newer and on Linux (tested on Ubuntu 24.04, x86-64). It needs Swift 6 or newer, and has no package dependencies. On Linux it uses the system's OpenSSL 3 and SQLite:
 see [Getting Started](docs/getting-started.md#linux). Node.js isn't needed, except for its own tests.
 
-**Version 0.5.3 is a preview.** Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app online.
+**Version 0.6.0 is a preview.** Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app online.
 
 Lyn Swift belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
 
@@ -120,7 +120,7 @@ Four example apps show it at work. They are apps like yours, compiled when you s
 
 | | |
 | --- | --- |
-| Start | [Getting Started](docs/getting-started.md) · [Snippets](docs/snippets.md) · [Command Line](docs/cli.md) |
+| Start | [Getting Started](docs/getting-started.md) · [Project Structure](docs/project-structure.md) · [Snippets](docs/snippets.md) · [Command Line](docs/cli.md) |
 | Pages and components | [Components](docs/components.md) · [Pages, Layouts and Navigation](docs/pages.md) · [Shared Context](docs/context.md) · [Swift in the Browser](docs/browser-stdlib.md) · [UI Components](docs/ui-components.md) |
 | Server | [JSON Endpoints and Validation](docs/endpoints.md) · [Database](docs/database.md) · [Cache](docs/cache.md) · [Uploads and Storage](docs/uploads-and-storage.md) · [Mail](docs/mail.md) |
 | Users | [Auth, Permissions and Middleware](docs/auth-and-middleware.md) · [Admin Console](docs/admin.md) · [Security](docs/security.md) |

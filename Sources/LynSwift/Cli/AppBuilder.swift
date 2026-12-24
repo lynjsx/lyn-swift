@@ -7,12 +7,21 @@ public final class AppBuilder {
     public let release: Bool
     /// Where `swift build` keeps what it made: apps that share one compile the framework once (the tests do)
     private let scratch: String?
+    /// The package's and the program's name. Two in one scratch folder need names of their own
+    private let product: String
+    private let runner: ([String]) throws -> (Int32, String)
     private let fm = FileManager.default
 
-    public init(project: LynProject, release: Bool = false, scratch: String? = nil) {
+    public convenience init(project: LynProject, release: Bool = false, scratch: String? = nil) {
+        self.init(project: project, release: release, scratch: scratch, product: "App", runner: Self.run)
+    }
+
+    init(project: LynProject, release: Bool = false, scratch: String?, product: String, runner: @escaping ([String]) throws -> (Int32, String)) {
         self.project = project
         self.release = release
         self.scratch = scratch
+        self.product = product
+        self.runner = runner
     }
 
     public struct Failure: Error, LocalizedError {
@@ -44,8 +53,14 @@ public final class AppBuilder {
         guard let root = Self.frameworkRoot() else {
             throw LynFrameworkError("The app is compiled with Lyn-Swift, and its package isn't where this `lyns` is. Set LYN_SWIFT_ROOT to a checkout of lyn-swift")
         }
+        // (`lyns serve` and `lyns build` can run at the same time)
+        try project.whileChanging { try write(root) }
+    }
+
+    private func write(_ root: String) throws {
         project.reloadConfig()
-        let errors = project.check()
+        project.announce()
+        let errors = project.codeProblems()
         if !errors.isEmpty { throw Failure(errors: errors, output: "") }
         try project.refresh(force: true)
 
@@ -58,13 +73,13 @@ public final class AppBuilder {
         for f in compiled {
             let marker = "\nfunc \(FileCompiler.registerName(f.filePath))("
             let body = f.swiftCode.range(of: marker).map { String(f.swiftCode[..<$0.lowerBound]) } ?? f.swiftCode
-            files[name(f.filePath, ".lyns")] = body + FileCompiler.registration(f.filePath, f.functions, exposed: exposed) { fn in
-                hot && !fn.minifiedJs.isEmpty ? fn.minifiedJs + SourceMapGenerator.inlineComment(sourceFile: "\(project.relativePath(f.filePath))#\(fn.name)", sourceMapJson: f.sourceMapJson) : fn.minifiedJs
+            files[name(f.filePath)] = body + FileCompiler.registration(f.filePath, f.functions, exposed: exposed) { fn in
+                hot && !fn.minifiedJs.isEmpty ? fn.minifiedJs + SourceMapGenerator.inlineComment(sourceFile: "\(project.relativePath(f.filePath))#\(fn.name)", sourceMapJson: f.sourceMapJson) : nil
             }
         }
         for path in project.swiftFiles() {
             guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { throw LynFrameworkError("Can't read \(path)") }
-            files[name(path, ".swift")] = "#sourceLocation(file: \(swiftLiteral(path)), line: 1)\n" + text
+            files[name(path)] = "#sourceLocation(file: \(swiftLiteral(path)), line: 1)\n" + text
         }
         files["App.swift"] = mainFile(compiled)
         if release { files["Resources.swift"] = resources() }
@@ -77,13 +92,14 @@ public final class AppBuilder {
         import PackageDescription
 
         let package = Package(
-            name: "App",
+            name: "\(product)",
             platforms: [.macOS(.v14)],
             dependencies: [.package(name: "lyn-swift", path: \(swiftLiteral(root)))],
             targets: [
                 .executableTarget(
-                    name: "App",
+                    name: "\(product)",
                     dependencies: [.product(name: "LynSwift", package: "lyn-swift")],
+                    path: "Sources/App",
                     swiftSettings: [.unsafeFlags(["-suppress-warnings"])]
                 )
             ]
@@ -97,9 +113,9 @@ public final class AppBuilder {
         try text.write(toFile: path, atomically: true, encoding: .utf8)
     }
 
-    private func name(_ path: String, _ ext: String) -> String {
-        let rel = project.relativePath(path).dropLast(ext.count)
-        return rel.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "_" }.joined() + "_" + LynCrypto.sha256Hex(path).prefix(6) + (ext == ".lyns" ? "_lyns" : "") + ".swift"
+    private func name(_ path: String) -> String {
+        let isLyn = SourceFile.isSource(path), rel = (project.relativePath(path) as NSString).deletingPathExtension
+        return rel.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "_" }.joined() + "_" + LynCrypto.sha256Hex(path).prefix(6) + (isLyn ? "_lyns" : "") + ".swift"
     }
 
     private func mainFile(_ files: [CompiledFile]) -> String {
@@ -158,11 +174,11 @@ public final class AppBuilder {
             how.append("--static-swift-stdlib") // (macOS has Swift's libraries, a Linux server doesn't)
             #endif
         }
-        let (status, output) = try Self.run(["swift", "build"] + how + ["--product", "App"])
+        let (status, output) = try runner(["swift", "build"] + how + ["--product", product])
         if status != 0 { throw Failure(errors: Self.errors(output), output: "swift build failed:\n" + output.split(separator: "\n").suffix(40).joined(separator: "\n")) }
-        let (_, bin) = try Self.run(["swift", "build"] + how + ["--show-bin-path"])
+        let (_, bin) = try runner(["swift", "build"] + how + ["--show-bin-path"])
         let path = (bin.split(separator: "\n").last.map(String.init) ?? "")
-        return (path as NSString).appendingPathComponent("App")
+        return (path as NSString).appendingPathComponent(product)
     }
 
     /// swiftc's errors, which point at the project's files. (Their columns are those of the generated Swift: left out.)

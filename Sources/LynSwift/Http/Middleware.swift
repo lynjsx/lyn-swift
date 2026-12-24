@@ -89,14 +89,9 @@ public struct SecurityHeaders: MiddlewareProtocol, Sendable {
         for (k, v) in overrides where !knownDefaults.contains(k.lowercased()) && !v.isEmpty {
             if !out.hasHeader(k) { out.setHeader(k, v) }
         }
-        // HSTS ONLY on HTTPS requests (H-05)
-        if request.isSecure(), let maxAge = hstsMaxAge, maxAge > 0, !out.hasHeader("Strict-Transport-Security") {
-            let ov = normalizedOverrides["strict-transport-security"]
-            if ov == nil {
-                out.setHeader("Strict-Transport-Security", "max-age=\(maxAge)")
-            } else if let ov, !ov.isEmpty {
-                out.setHeader("Strict-Transport-Security", ov)
-            }
+        // HSTS ONLY on HTTPS requests (H-05); an app's own value for it is among those above
+        if request.isSecure(), let maxAge = hstsMaxAge, maxAge > 0, normalizedOverrides["strict-transport-security"] == nil, !out.hasHeader("Strict-Transport-Security") {
+            out.setHeader("Strict-Transport-Security", "max-age=\(maxAge)")
         }
         return out
     }
@@ -129,11 +124,12 @@ public struct Cors: MiddlewareProtocol, Sendable {
     }
 
     public func handle(_ request: Request, next: @escaping @Sendable (Request) throws -> Response) throws -> Response {
-        guard let origin = request.header("origin"), !origin.isEmpty else {
-            return try next(request)
-        }
         let isWildcard = allowedOrigins.contains("*")
-        let matched = isWildcard || allowedOrigins.contains { $0.caseInsensitiveCompare(origin) == .orderedSame }
+        guard let origin = request.header("origin"), !origin.isEmpty else {
+            let res = try next(request)
+            return isWildcard ? res : res.addingVary("Origin") // (or a cache gives this answer, without the headers, to the sites allowed)
+        }
+        let matched = isWildcard || allowedOrigins.contains { $0.lowercased().isExactly(origin.lowercased()) }
 
         if request.method == "OPTIONS" {
             var res = Response.noContent()

@@ -31,7 +31,7 @@ git clone https://github.com/lynjsx/lyn-swift
 cd lyn-swift && swift build -c release
 export PATH="$PWD/bin:$PATH"
 lyns version
-# lyn-swift 0.5.3 (.lyns)
+# lyn-swift 0.6.0 (.lyns)
 ```
 
 Keep the folder: `lyns` compiles your app together with the framework's sources in it. If you copy the `lyns` program somewhere else, set
@@ -120,19 +120,14 @@ module: they use each other's types and functions without an import, and two of 
 
 ## Configuration: lyn.json
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `pages` | `"ui/pages"` | Folder whose files are pages. `false` turns file-based pages off |
-| `bootstrap` | none | A Swift file that sets the app up, for example `"app/bootstrap.swift"` |
-| `public` | `"public"` | Folder with static files |
-| `cache` | `".lyn-cache"` | Folder for generated code and builds. Don't commit it |
-| `sources` | `{ "ui": "App" }` | Folders with `.lyns` files. The value isn't used: everything is one module |
-| `navigation` | `"spa"` | `"spa"`: links swap the page in place. `"mpa"`: they load it. See [Navigation](pages.md#navigation) |
+`lyns new` writes every setting with its default: the app's name, the folders for pages, components, static files and migrations, the
+database, the port. All are optional, and so is the file. [Project Structure](project-structure.md) has the table, and what changed for
+apps made before it.
 
-All are optional, and so is the file. A mistake in it is an error with its line, also when a built app starts:
+A setting with a wrong value is named with its line, and its default is used:
 
 ```text
-lyn.json:3:3: lyn.json has no "bootstap". There is sources, pages, cache, public, navigation and bootstrap
+/Users/ann/hello/lyn.json:12:3: "port" must be a number from 1 to 65535. Its default is used
 ```
 
 ## The bootstrap file
@@ -155,7 +150,7 @@ func bootstrap(_ app: LynApp) throws {
 
 Name the file in `lyn.json`: `{ "bootstrap": "app/bootstrap.swift" }`. The function must be called `bootstrap` and take the app.
 
-The default database is open by then. It is `DB_DSN`, or `database/app.sqlite`: see [Database](database.md#connecting). The app's folder is
+The default database is open by then. It is `DB_DSN`, or the file that `lyn.json` names, `database/app.sqlite`: see [Database](database.md#connecting). The app's folder is
 the working directory, so relative paths start there.
 
 ## Environment variables
@@ -176,13 +171,16 @@ let mode = env("APP_ENV", "development")    // a String, with a default
 print(key ?? "none", port, verbose, mode, Env.isProduction())
 ```
 
-Values may be quoted, lines may start with `export`, and `${OTHER}` and `${OTHER:-fallback}` work in values.
+Values may be quoted, and lines may start with `export`. `${OTHER}` in a value is what the program was started with, or else the file's own `OTHER`, also when it stands
+further down; `${OTHER:-fallback}` is for when that is empty. In single quotes it is text.
+
+A `.env` that can't be read, or in which a quote has no end, stops the app with a message, and until then counts as production. A line that isn't UTF-8 is read as Latin-1.
 
 What the program is started with wins over the file: `APP_ENV=production ./dist/app` runs in production, whatever `.env` says.
 
 | Variable | Used for |
 | --- | --- |
-| `LYN_ENV`, else `APP_ENV` | `production` or `prod` turns on [production mode](building-and-deploying.md#production-mode) |
+| `LYN_ENV`, or `APP_ENV` when that is empty | `production`, `prod` and names that Lyn doesn't know turn on [production mode](building-and-deploying.md#production-mode). `development`, `dev`, `local`, `test` and `testing` don't |
 | `APP_KEY` | Signs tokens, OAuth state and storage links. `lyns new` makes one. At least 32 bytes in production |
 | `DB_DSN` | The default database |
 | `SESSION_SECURE_COOKIE` | `true` or `false` overrides when the session cookie is `Secure` |
@@ -240,7 +238,7 @@ Lyn. A server function can't be `async` either. See [Limits](limits.md#swift).
 
 ```bash
 lyns check
-# OK: 3 .lyns file(s) checked with 0 errors.
+# OK: 3 source file(s) checked with 0 errors.
 ```
 
 `lyns check` finds mistakes in markup and in code for the browser, in under a second. Mistakes that only the Swift compiler sees, such as a

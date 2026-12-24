@@ -8,6 +8,7 @@ public enum Env {
     private struct State {
         var loaded: [String: String] = [:]
         var overrides: [String: String?] = [:]
+        var problem: LynFrameworkError?
     }
 
     private static let state = Locked(State())
@@ -16,16 +17,28 @@ public enum Env {
         "SECRET", "KEY", "PASSWORD", "PASS", "TOKEN", "AUTH", "PRIVATE", "CREDENTIAL", "DSN", "WEBHOOK"
     ]
 
+    /// Why a `.env` that is there couldn't be read, or nil. Commands and servers stop with it, and until then the app counts
+    /// as production: the file may say so.
+    public static var problem: Error? { state.withLock { $0.problem } }
+    static func checkFile() throws { if let p = problem { throw p } }
+
     /// Loads a `.env` file into the Env store (supports BOM, `export`, multiline quotes, escapes, `${VAR:-fallback}`).
+    /// A file that isn't there has no values; one that is there and can't be read is a `problem`.
     @discardableResult
     public static func load(_ path: String, overrideExisting: Bool = false) -> [String: String] {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+        guard (try? FileManager.default.attributesOfItem(atPath: path)) != nil else { return [:] }
+        let parsed: [String: String]
+        do {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { throw LynFrameworkError("this program may not read it, or it isn't a file") }
+            guard let raw = text(data) else { throw LynFrameworkError("it isn't text in UTF-8 (UTF-16? Save it as UTF-8)") }
+            var open: Int?
+            parsed = parse(raw, open: &open)
+            if let open { throw LynFrameworkError("the quote that line \(open) opens isn't closed there, so what the lines after it say isn't known") }
+        } catch {
+            let problem = LynFrameworkError("Can't read \(path): \(error.localizedDescription). Nothing starts without it: it may say that this is production")
+            state.withLock { $0.problem = problem }
             return [:]
         }
-        // (a line that isn't UTF-8 is read as Latin-1: one letter of a comment must not lose the whole file)
-        let raw = String(data: data, encoding: .utf8) ?? data.split(separator: 10, omittingEmptySubsequences: false)
-            .map { String(data: $0, encoding: .utf8) ?? String(String.UnicodeScalarView($0.map { UnicodeScalar($0) })) }.joined(separator: "\n")
-        let parsed = parse(raw)
         state.withLock { st in
             for (k, v) in parsed {
                 if overrideExisting || st.loaded[k] == nil {
@@ -36,14 +49,29 @@ public enum Env {
         return parsed
     }
 
-    /// Parses `.env` content into key-value pairs.
+    /// The bytes as text. A line that isn't UTF-8 is read as Latin-1, so that no value is cut or changed. Nil for other text.
+    private static func text(_ data: Data) -> String? {
+        if data.contains(0) { return nil }
+        if let all = String(data: data, encoding: .utf8) { return all }
+        return data.split(separator: 10, omittingEmptySubsequences: false)
+            .map { String(data: $0, encoding: .utf8) ?? String(String.UnicodeScalarView($0.map { UnicodeScalar($0) })) }.joined(separator: "\n")
+    }
+
+    /// Parses `.env` content into key-value pairs. `${NAME}` is what the program was started with, or else the file's value,
+    /// also when it stands further down.
     public static func parse(_ rawContent: String) -> [String: String] {
-        // (Windows line endings: "\r\n" is one Character, which is neither "\r" nor "\n")
+        var open: Int?
+        return parse(rawContent, open: &open)
+    }
+
+    /// - open: the line of a quote that isn't closed, or only by one that belongs to a later line
+    private static func parse(_ rawContent: String, open: inout Int?) -> [String: String] {
         var content = rawContent.replacingOccurrences(of: "\r\n", with: "\n")
         if content.hasPrefix("\u{FEFF}") {
             content.removeFirst()
         }
         var result: [String: String] = [:]
+        var plain: Set<String> = [] // (in single quotes: `${…}` is text)
         let chars = Array(content)
         var i = 0
 
@@ -81,6 +109,17 @@ public enum Env {
 
             skipSpaces()
             var value = ""
+            let isPlain = i < chars.count && chars[i] == "'"
+            let valueStart = i
+            /// Goes to the next line, from behind the value's closing quote (or from the end, when there is none).
+            func endQuoted(_ quote: Character) {
+                let closed = i < chars.count && chars[i] == quote
+                if closed { i += 1 }
+                skipSpaces()
+                let rest = i < chars.count && chars[i] != "\n" && chars[i] != "\r" && chars[i] != "#"
+                if open == nil, !closed || rest && chars[valueStart..<i].contains("\n") { open = chars[..<valueStart].count { $0 == "\n" } + 1 }
+                skipLine()
+            }
             if i < chars.count && chars[i] == "\"" {
                 i += 1
                 while i < chars.count && chars[i] != "\"" {
@@ -101,17 +140,14 @@ public enum Env {
                         i += 1
                     }
                 }
-                if i < chars.count && chars[i] == "\"" { i += 1 }
-                skipLine()
-                value = interpolate(value, in: result, visiting: [])
+                endQuoted("\"")
             } else if i < chars.count && chars[i] == "'" {
                 i += 1
                 while i < chars.count && chars[i] != "'" {
                     value.append(chars[i])
                     i += 1
                 }
-                if i < chars.count && chars[i] == "'" { i += 1 }
-                skipLine()
+                endQuoted("'")
             } else {
                 var valChars: [Character] = []
                 while i < chars.count && chars[i] != "\n" && chars[i] != "\r" {
@@ -124,14 +160,14 @@ public enum Env {
                 }
                 if i < chars.count && (chars[i] == "\n" || chars[i] == "\r") { i += 1 }
                 value = String(valChars).trimmingCharacters(in: .whitespaces)
-                value = interpolate(value, in: result, visiting: [])
             }
             result[key] = value
+            if isPlain { plain.insert(key) } else { plain.remove(key) }
         }
-        return result
+        return Dictionary(uniqueKeysWithValues: result.map { ($0, plain.contains($0) ? $1 : interpolate($1, in: result, plain, visiting: [$0])) })
     }
 
-    private static func interpolate(_ value: String, in map: [String: String], visiting: Set<String>) -> String {
+    private static func interpolate(_ value: String, in map: [String: String], _ plain: Set<String>, visiting: Set<String>) -> String {
         guard value.contains("${") else { return value }
         var out = ""
         let chars = Array(value)
@@ -145,15 +181,9 @@ public enum Env {
                     let parts = expr.components(separatedBy: ":-")
                     let name = parts[0]
                     let fallback = parts.count > 1 ? parts.dropFirst().joined(separator: ":-") : ""
-                    if visiting.contains(name) {
-                        out.append(fallback)
-                    } else if let found = map[name] ?? ProcessInfo.processInfo.environment[name], !found.isEmpty {
-                        var nextVisit = visiting
-                        nextVisit.insert(name)
-                        out.append(interpolate(found, in: map, visiting: nextVisit))
-                    } else {
-                        out.append(fallback)
-                    }
+                    var found = ProcessInfo.processInfo.environment[name]
+                    if found == nil, !visiting.contains(name), let own = map[name] { found = plain.contains(name) ? own : interpolate(own, in: map, plain, visiting: visiting.union([name])) }
+                    out.append(found.flatMap { $0.isEmpty ? nil : $0 } ?? fallback)
                     i = j + 1
                     continue
                 }
@@ -174,6 +204,7 @@ public enum Env {
         state.withLock {
             $0.loaded.removeAll()
             $0.overrides.removeAll()
+            $0.problem = nil
         }
     }
 
@@ -210,20 +241,49 @@ public enum Env {
         return n
     }
 
-    /// Production detection (H-02): checks `LYN_ENV` first, then `APP_ENV`, in what the program was started with and then in `.env`, matching `production` or `prod`.
+    /// Names of an environment in which somebody develops or tests, and those of production, in any case of the letters
+    private static let development = ["development", "dev", "local", "test", "testing"], production = ["production", "prod"]
+
+    /// Production detection (H-02): what the first of `LYN_ENV` and `APP_ENV` says that isn't empty, in what the program was
+    /// started with and then in `.env`. A name that isn't one of development, dev, local, test and testing counts as production
+    /// (`staging`, or a misspelled `prodution`), and a line on standard error says so once. Without a name it is development,
+    /// unless there is a `.env` that can't be read: it may say that this is production.
     public static func isProduction() -> Bool {
-        let started = ProcessInfo.processInfo.environment
-        let found: String? = state.withLock { st in
-            if let set = (st.overrides["LYN_ENV"] ?? nil) ?? (st.overrides["APP_ENV"] ?? nil) { return set }
+        guard let stage = stage() else { return problem != nil }
+        if development.contains(stage.name.lowercased()) { return false }
+        if let note = unknownStage(stage), saidUnknown.withLock({ let isNew = $0 != note; $0 = note; return isNew }), !CommandLine.arguments.contains("--supervised") { // (`lyns serve` said it)
+            Terminal.error("[lyn] \(note)\n")
+        }
+        return true
+    }
+    private static let saidUnknown = Locked<String?>(nil)
+
+    /// What to tell the developer when this counts as production only because the name of the environment isn't known.
+    static var unknownStage: String? { stage().flatMap(unknownStage) }
+    /// The same, to put behind the message of a refusal.
+    static var unknownStageNote: String { unknownStage.map { ". " + $0 } ?? "" }
+
+    private static func unknownStage(_ stage: (key: String, name: String)) -> String? {
+        if (development + production).contains(stage.name.lowercased()) { return nil }
+        // (from outside, perhaps: no control characters, and not a whole file)
+        let name = String(String.UnicodeScalarView(stage.name.unicodeScalars.prefix(60).map { (0x20...0x7E).contains($0.value) ? $0 : "?" }))
+        return "\(stage.key)=\(name) counts as production. Where you develop, write local, development or test"
+    }
+
+    /// The variable that names the environment, and the name.
+    private static func stage() -> (key: String, name: String)? {
+        func said(_ key: String, _ value: String?) -> (key: String, name: String)? {
+            let text = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : (key, text)
+        }
+        let keys = ["LYN_ENV", "APP_ENV"], started = ProcessInfo.processInfo.environment
+        return state.withLock { st in
+            for key in keys { if let v = said(key, st.overrides[key] ?? nil) { return v } }
             for from in [started, st.loaded] {
-                for key in ["LYN_ENV", "APP_ENV"] where st.overrides[key] == nil { if let v = from[key] { return v } }
+                for key in keys where st.overrides[key] == nil { if let v = said(key, from[key]) { return v } }
             }
             return nil
         }
-        let raw = (found ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return raw == "production" || raw == "prod"
     }
 
     /// Enforces minimum 32-byte secret length in production (H-03). Never invents fallback secrets.
@@ -240,7 +300,7 @@ public enum Env {
     /// Returns all loaded `.env` + relevant `LYN_`/`APP_` vars with sensitive keys redacted for Lyn Studio.
     public static func masked() -> [(key: String, value: String, redacted: Bool)] {
         var combined: [String: String] = [:]
-        for (k, v) in ProcessInfo.processInfo.environment where k.hasPrefix("LYN_") || k.hasPrefix("APP_") || k.hasPrefix("DB_") || k.hasPrefix("MAIL_") || k.hasPrefix("S3_") {
+        for (k, v) in ProcessInfo.processInfo.environment where isOurs(k) {
             combined[k] = v
         }
         state.withLock { st in
@@ -284,6 +344,18 @@ public enum Env {
         let known = state.withLock { st in st.loaded[key] != nil || (st.overrides[key] ?? nil) != nil }
         return known ? get(key) : nil
     }
+
+    /// The settings whose values are secret, for `Mask`: all of .env's, and of the program's own environment those that
+    /// `masked()` lists too.
+    static func secrets() -> [(key: String, value: String)] {
+        let started = ProcessInfo.processInfo.environment
+        return state.withLock { st in
+            var all = started.filter { k, _ in isOurs(k) || st.loaded[k] != nil }.map { ($0.key, $0.value) } + st.loaded.map { ($0.key, $0.value) }
+            for (k, v) in st.overrides { if let v { all.append((k, v)) } }
+            return all.filter { isSecretKey($0.0) }
+        }
+    }
+    private static func isOurs(_ key: String) -> Bool { ["LYN_", "APP_", "DB_", "MAIL_", "S3_"].contains(where: key.hasPrefix) }
 
     /// Whether Studio hides the value of this key.
     public static func isSecretKey(_ key: String) -> Bool {

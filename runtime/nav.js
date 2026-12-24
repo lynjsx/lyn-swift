@@ -8,7 +8,7 @@
  * so that layout and its islands keep their state, then updates the URL, title, scroll and focus. Anything
  * that can't be done in place (another site, a non-Lyn response, a new deploy) is a normal page load.
  */
-__lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, pageUrl, whenReady }) => {
+__lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, pageUrl, whenReady, closestOf }) => {
   const nav = {
     controller: null,
     seq: 0,
@@ -350,7 +350,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, pageUrl, whenReady }) =>
     global.history.replaceState(Object.assign({}, global.history.state || {}, { lyn: true }), '');
 
     document.addEventListener('click', (event) => {
-      const a = event.target.closest ? event.target.closest('a[href]') : null; // not on the document itself
+      const a = event.target.nodeType === 1 ? closestOf(event.target, 'a[href]') : null; // not on the document itself
       const url = linkTarget(a, event);
       if (!url) return;
       event.preventDefault();
@@ -359,7 +359,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, pageUrl, whenReady }) =>
 
     let hoverTimer = null;
     const onHover = (event, delay) => {
-      const a = event.target.closest ? event.target.closest('a[href]') : null; // not on the document itself
+      const a = event.target.nodeType === 1 ? closestOf(event.target, 'a[href]') : null; // not on the document itself
       const url = linkTarget(a, null);
       if (!url || a.hasAttribute('data-no-prefetch') || SIGN_OUT.test(url.pathname)) return;
       clearTimeout(hoverTimer);

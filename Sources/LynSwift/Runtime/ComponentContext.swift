@@ -50,13 +50,14 @@ public final class ComponentContext: @unchecked Sendable {
         channel: String,
         initial: LynValue,
         rpc: String? = nil,
-        args: [LynValue] = []
+        args: [LynValue] = [],
+        cursor: Int64? = nil
     ) -> LynValue {
         isInteractive = true
         state[name] = initial
         var entry = OrderedMap()
         entry["channel"] = .string(channel)
-        entry["cursor"] = .int(Live.currentCursor())
+        entry["cursor"] = .int(cursor ?? Live.pageCursor())
         if let rpc {
             entry["rpc"] = .string(rpc)
             entry["args"] = .array(args)
@@ -72,6 +73,7 @@ public final class ComponentContext: @unchecked Sendable {
         loader: () throws -> LynValue
     ) throws -> LynValue {
         isInteractive = true
+        let cursor = Live.pageCursor() // (from before the value is read: what changes meanwhile is still to come)
         let (value, channels) = try Live.trackReads(loader)
         state[name] = value
         var entry = OrderedMap()
@@ -80,7 +82,7 @@ public final class ComponentContext: @unchecked Sendable {
         } else {
             entry["channels"] = .array(channels.map { .string($0) })
         }
-        entry["cursor"] = .int(Live.currentCursor())
+        entry["cursor"] = .int(cursor)
         if let rpc {
             entry["rpc"] = .string(rpc)
             entry["args"] = .array(args)
@@ -194,49 +196,40 @@ public final class ComponentContext: @unchecked Sendable {
     }
 
     private func inject(_ attrs: String, into html: String) -> String {
-        let trimmed = html.trimmingCharacters(in: .whitespacesAndNewlines)
+        // (by bytes: a > with a combining mark behind it, where a text begins with one, isn't Swift's character ">")
+        let trimmed = Array(html.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
         // Inject onto single root element if balanced, else wrap in display:contents div
-        if trimmed.hasPrefix("<"), !trimmed.hasPrefix("<!"), !trimmed.hasPrefix("</"),
+        if trimmed.count > 1, trimmed[0] == UInt8(ascii: "<"), trimmed[1] != UInt8(ascii: "!"), trimmed[1] != UInt8(ascii: "/"),
            let openEnd = findOpeningTagEnd(trimmed),
            isSingleRootElement(trimmed, openEnd: openEnd) {
-            let idx = trimmed.index(trimmed.startIndex, offsetBy: openEnd)
-            let isSelfClosing = openEnd > 0 && trimmed[trimmed.index(before: idx)] == "/"
-            let insertAt = isSelfClosing ? trimmed.index(before: idx) : idx
-            var copy = trimmed
-            copy.insert(contentsOf: attrs, at: insertAt)
-            return copy
+            let at = trimmed[openEnd - 1] == UInt8(ascii: "/") ? openEnd - 1 : openEnd
+            return String(decoding: trimmed[..<at] + Array(attrs.utf8) + trimmed[at...], as: UTF8.self)
         }
         return "<div\(attrs) style=\"display:contents\">\(html)</div>"
     }
 
-    private func findOpeningTagEnd(_ html: String) -> Int? {
-        var inSingle = false
-        var inDouble = false
-        let chars = Array(html)
-        for i in 1..<chars.count {
-            let c = chars[i]
-            if c == "'" && !inDouble { inSingle.toggle() }
-            else if c == "\"" && !inSingle { inDouble.toggle() }
-            else if c == ">" && !inSingle && !inDouble { return i }
+    private func findOpeningTagEnd(_ html: [UInt8]) -> Int? {
+        var quote: UInt8 = 0
+        for i in 1..<html.count {
+            let c = html[i]
+            if quote != 0 { if c == quote { quote = 0 } } else if c == UInt8(ascii: "'") || c == UInt8(ascii: "\"") { quote = c } else if c == UInt8(ascii: ">") { return i }
         }
         return nil
     }
 
-    private func isSingleRootElement(_ html: String, openEnd: Int) -> Bool {
+    private func isSingleRootElement(_ html: [UInt8], openEnd: Int) -> Bool {
         // Extract root tag name
-        let chars = Array(html)
-        var j = 1
-        while j < openEnd && (chars[j].isLetter || chars[j].isNumber || chars[j] == "-" || chars[j] == "_") { j += 1 }
-        guard j > 1 else { return false }
-        let rootTag = String(chars[1..<j]).lowercased()
-        if Html.voidElements.contains(rootTag) || (openEnd > 0 && chars[openEnd - 1] == "/") {
-            return openEnd == chars.count - 1
+        func lower(_ b: UInt8) -> UInt8 { (0x41...0x5A).contains(b) ? b | 0x20 : b }
+        let bytes = html.map(lower)
+        let name = bytes[1..<openEnd].prefix { (0x61...0x7A).contains($0) || (0x30...0x39).contains($0) || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_") || $0 >= 0x80 }
+        guard !name.isEmpty else { return false }
+        let rootTag = String(decoding: name, as: UTF8.self)
+        if Html.voidElements.contains(rootTag) || html[openEnd - 1] == UInt8(ascii: "/") {
+            return openEnd == html.count - 1
         }
-        let lower = html.lowercased()
         let closingTag = "</\(rootTag)>"
-        guard lower.hasSuffix(closingTag) else { return false }
+        guard bytes.suffix(closingTag.utf8.count).elementsEqual(closingTag.utf8) else { return false }
         // Verify tag depth never drops to 0 before the final closing tag
-        let bytes = Array(lower.utf8)
         let openPat = Array("<\(rootTag)".utf8)
         let closePat = Array(closingTag.utf8)
         var depth = 0
@@ -330,6 +323,7 @@ public enum ComponentRegistry {
         var usedComponents: Set<String> = []
         var hadInteractive: Bool = false
         var hadLive: Bool = false
+        var hadSource: Bool = false
     }
 
     private static let store = Locked(Store())
@@ -344,9 +338,14 @@ public enum ComponentRegistry {
         store.withLock { $0.debugFlag = debug }
     }
 
-    /// Debug source maps are ALWAYS disabled in production (H-02).
+    /// Development, for the page's helpers. Never in production (H-02).
     public static func isDebug() -> Bool {
         store.withLock { $0.debugFlag } && !Env.isProduction()
+    }
+
+    /// Source maps hold the components' source, so only the developer at this computer gets them, also in development.
+    private static func showsSource() -> Bool {
+        isDebug() && RequestScope.request?.isLocal == true
     }
 
     public static func beginRenderSession(prefix: String? = nil) {
@@ -357,6 +356,7 @@ public enum ComponentRegistry {
             st.usedComponents.removeAll()
             st.hadInteractive = false
             st.hadLive = false
+            st.hadSource = false
         }
     }
 
@@ -409,13 +409,14 @@ public enum ComponentRegistry {
         let wrapped = try ctx.wrapOutput(rawHtml)
 
         if !plain && (ctx.isInteractive || entry.isInteractive) {
-            let debugMode = isDebug()
+            let debugJs = showsSource() ? entry.debugJs : nil
             session.withLock { st in
                 st.hadInteractive = true
                 if !ctx.liveEntries.isEmpty { st.hadLive = true }
                 if !st.usedComponents.contains(entry.name) {
                     st.usedComponents.insert(entry.name)
-                    let js = (debugMode ? (entry.debugJs ?? entry.minifiedJs) : entry.minifiedJs)
+                    let js = debugJs ?? entry.minifiedJs
+                    if debugJs != nil { st.hadSource = true }
                     if !js.isEmpty { st.usedScripts.append(js) }
                 }
             }
@@ -423,14 +424,14 @@ public enum ComponentRegistry {
         return wrapped
     }
 
-    public static func collectRenderedAssets() -> (script: String, hasInteractive: Bool, hasLive: Bool) {
+    public static func collectRenderedAssets() -> (script: String, hasInteractive: Bool, hasLive: Bool, hasSource: Bool) {
         let debugMode = isDebug()
         return session.withLock { st in
             var fullScript = st.usedScripts.joined(separator: "\n")
             if debugMode && st.hadInteractive {
                 fullScript += "\nwindow.__lyn&&(window.__lyn.islands=()=>Array.from(document.querySelectorAll('[data-pe-id]')).map(el=>({id:el.getAttribute('data-pe-id'),component:el.getAttribute('data-pe-comp'),element:el})));"
             }
-            return (fullScript, st.hadInteractive, st.hadLive)
+            return (fullScript, st.hadInteractive, st.hadLive, st.hadSource)
         }
     }
 }
@@ -569,6 +570,7 @@ public enum ServerRegistry {
         }
 
         // 1. POST only -> 405
+        Profiler.route.current = Profiler.Route(kind: "rpc", handler: "rpc")
         guard request.method == "POST" else {
             return fail("Method not allowed", status: 405, extraHeaders: [("Allow", "POST")])
         }
@@ -639,6 +641,7 @@ public enum ServerRegistry {
             guard case .array(let items) = batchVal, !items.isEmpty, items.count <= maxBatch else {
                 return fail("Batch must contain 1..\(maxBatch) items", status: 400)
             }
+            Profiler.route.current = Profiler.Route(kind: "rpc", handler: "batch")
             var results: [LynValue] = []
             for item in items {
                 guard case .object(let itemObj) = item, let fn = itemObj["fn"]?.stringValue else {
@@ -663,6 +666,7 @@ public enum ServerRegistry {
             return fail("Missing 'fn' in RPC payload", status: 400)
         }
         let rawArgs = envObj["args"] ?? .array([])
+        Profiler.route.current = Profiler.Route(kind: "rpc", handler: String(fn.prefix(100)))
         let outcome = invokeSingle(fn: fn, rawArgs: rawArgs, request: request, fromBrowser: !Mesh.isIsolatedService())
         if outcome.ok {
             return rpcResponse(.object([("ok", .bool(true)), ("result", outcome.result)]), status: 200)
@@ -727,7 +731,7 @@ public enum ServerRegistry {
             } catch let err as RpcError {
                 return InvocationResult(ok: false, status: err.status, result: .null, error: err.message, data: err.data)
             } catch {
-                let msg = isDebug() ? error.localizedDescription : "Remote service call failed"
+                let msg = ErrorDetails.message(error, request) ?? "Remote service call failed"
                 return InvocationResult(ok: false, status: 502, result: .null, error: msg, data: nil)
             }
         }
@@ -756,8 +760,9 @@ public enum ServerRegistry {
             if let mapped = store.withLock({ $0.exceptionMapper?(error) }) {
                 return InvocationResult(ok: false, status: mapped.status, result: .null, error: mapped.message, data: mapped.data)
             }
-            if let report = store.withLock({ $0.errorReporter }) { report(error, entry.name) } else { ErrorLog.report(error, at: "\(entry.name)()") }
-            let msg = isDebug() ? "\(entry.name)(): \(error.localizedDescription)" : "Server function \(entry.name)() failed"
+            Profiler.failure.current = error.localizedDescription
+            if let report = store.withLock({ $0.errorReporter }) { report(error, entry.name) } else { ErrorLog.report(error, at: "\(entry.name)()", source: entry.sourceFile) }
+            let msg = ErrorDetails.message(error, request).map { "\(entry.name)(): \($0)" } ?? "Server function \(entry.name)() failed"
             return InvocationResult(ok: false, status: 500, result: .null, error: msg, data: nil)
         }
     }

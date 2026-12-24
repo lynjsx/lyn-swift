@@ -11,6 +11,41 @@ final class MailTests: ServerTestCase {
             .subject("Tea & milk = 1+1").html("<h1>Hi &amp; bye</h1><p>Two<br>lines</p>").header("X-Kind", "a&b").attach(MailAttachment(filename: "Grüße \"1\".pdf", mimeType: "application/pdf", data: Data("PDF".utf8)))
     }
 
+    // MARK: The file of caught mail
+
+    private func subjects(_ files: String...) throws -> [String] {
+        try files.flatMap { try String(contentsOfFile: $0, encoding: .utf8).split(whereSeparator: \.isNewline).filter { $0.hasPrefix("Subject: ") || $0.contains(" subject=") }.map { String($0.split(whereSeparator: { $0 == " " || $0 == "=" }).last!) } }
+    }
+
+    func testMailsAtOnceAllStayInTheFile() throws {
+        let log = try folder() + "/mail/log.txt", failures = Locked<[String]>([])
+        DispatchQueue.concurrentPerform(iterations: 40) { i in
+            // (each its own, as in several processes)
+            do { try LogMailTransport(logPath: log, summaryOnly: false, limit: i % 2 == 0 ? nil : 1_000_000).send(MailMessage().from("a@b.example").to("c@d.example").subject("n\(i)").text(String(repeating: "x", count: 9000)), defaultFrom: nil) } catch { failures.withLock { $0.append("\(error)") } }
+        }
+        XCTAssertEqual(failures.current, []); XCTAssertEqual(Set(try subjects(log)), Set((0..<40).map { "n\($0)" })); XCTAssertEqual(try subjects(log).count, 40)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: log)[.posixPermissions] as? Int, 0o600, "there may be links in it that sign somebody in")
+        XCTAssertThrowsError(try LogMailTransport(logPath: try folder()).send(try full(), defaultFrom: nil)) { XCTAssertTrue($0.localizedDescription.hasPrefix("The mail can't be written to "), $0.localizedDescription) }
+    }
+
+    /// An app in development runs for months, and nobody empties the file.
+    func testTheFileOfCaughtMailDoesntGrowForEver() throws {
+        let dir = try folder() + "/mail", log = dir + "/log.txt", failures = Locked<[String]>([])
+        @Sendable func send(_ i: Int) { do { try LogMailTransport(logPath: log, summaryOnly: true, limit: 2000).send(MailMessage().from("a@b.example").to("c@d.example").subject("n\(i)").text("t"), defaultFrom: nil) } catch { failures.withLock { $0.append("\(error)") } } }
+        for i in 0..<200 { send(i) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir).sorted(), ["log.txt", "log.txt.1"])
+        let kept = try subjects(log + ".1", log)
+        XCTAssertEqual(kept, (200 - kept.count..<200).map { "n\($0)" }, "the newest, in their order"); XCTAssertTrue((30...90).contains(kept.count), "\(kept.count)")
+        DispatchQueue.concurrentPerform(iterations: 200, execute: send)
+        XCTAssertEqual(failures.current, [])
+        for file in [log, log + ".1"] { XCTAssertLessThan(try Data(contentsOf: URL(fileURLWithPath: file)).count, 2100) }
+        // The one of an app that chose none
+        let own = FilePermissions.temporary("lyn-swift-mail") + "/mail.log"
+        try FilePermissions.writePrivateFile(Data(repeating: 0x2E, count: Mailer.logLimit + 1), to: own)
+        try Mailer.send(MailMessage().from("a@b.example").to("c@d.example").subject("new").text("Hi"))
+        XCTAssertEqual(try subjects(own), ["new"]); XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: own + ".1")).count, Mailer.logLimit + 1)
+    }
+
     /// A worker is another process: it knows the job without having made one, and gets all of the mail.
     func testAQueuedMailArrivesWhole() throws {
         try Db.connect("sqlite::memory:")
@@ -54,6 +89,28 @@ final class MailTests: ServerTestCase {
         XCTAssertEqual(form.files["attachment"]?.data, Data("PDF".utf8))
         Outbound.mock { _, _, _, _ in Outbound.HTTPResult(status: 422, body: Data("no such domain".utf8)) }
         XCTAssertThrowsError(try Mailer.send(full())) { XCTAssertTrue($0.localizedDescription.contains("no such domain")) }
+    }
+
+    /// Who is named in a header gets the mail, and a Bcc stays hidden, whichever way it is sent.
+    func testPeopleGivenAsAHeader() throws {
+        XCTAssertEqual(try MailAddress.list("\"Jo <other@y.example>\" <me@x.example>").map(\.email), ["me@x.example"], "a name isn't an address")
+        let m = try MailMessage().from("shop@example.com").to("ann@example.com").subject("Hi").text("t").header("BCC", "hidden@example.com, \"Bo \\\"B\\\", jr\" <bo@example.com>").header("cc", "Cy <cy@example.com>").header("Reply-To", "help@example.com").header("X-Kind", "a")
+        let mime = try m.buildMime()
+        XCTAssertFalse(mime.contains("hidden@example.com") || mime.lowercased().contains("bcc:"), mime)
+        XCTAssertTrue(mime.contains("Cc: \"Cy\" <cy@example.com>\r\n") && mime.contains("Reply-To: help@example.com\r\n") && mime.contains("X-Kind: a\r\n"), mime)
+        let sent = Mailer.fake()
+        try Mailer.send(m)
+        XCTAssertEqual(sent.sent.current[0].bcc.map { $0.formatted() }, ["hidden@example.com", "\"Bo \\\"B\\\", jr\" <bo@example.com>"]); XCTAssertEqual(sent.sent.current[0].customHeaders.map(\.0), ["X-Kind"])
+        Mailer.reset()
+        let asked = Locked<[String]>([])
+        Outbound.mock { _, _, _, body in asked.withLock { $0.append(String(decoding: body ?? Data(), as: UTF8.self)) }; return Outbound.HTTPResult(status: 200) }
+        Mailer.useResend(apiKey: "k"); try Mailer.send(m)
+        let resend = try LynValue.parseJSON(asked.current[0])
+        XCTAssertEqual(resend["bcc"]?.arrayValue?.count, 2); XCTAssertEqual(resend["headers"], ["X-Kind": "a"]); XCTAssertEqual(resend["reply_to"], "help@example.com")
+        for bad in ["\"open <a@b.example>", "a@b.example, <c", "not an address at all", "a b <c d@e>"] { XCTAssertThrowsError(try Mailer.send(MailMessage().from("a@b.example").to("c@d.example").header("Bcc", bad)), bad) }
+        XCTAssertEqual(try MailAddress.list(" , ").count, 0)
+        let own = try MailMessage().to("c@d.example").header("From", "Shop <s@d.example>").header("Subject", "Of a header").addressed()
+        XCTAssertEqual(own.from?.email, "s@d.example"); XCTAssertEqual(own.subject, "Of a header")
     }
 
     func testAMailsParts() throws {

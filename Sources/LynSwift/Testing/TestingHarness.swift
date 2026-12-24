@@ -443,7 +443,7 @@ public final class BrowserSession: @unchecked Sendable {
         })().catch(e => { process.stderr.write(String(e.stack || e)); process.exit(1); });
         """
 
-        let specFile = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-browser-spec-\(UUID().uuidString).json")
+        let specFile = (FilePermissions.temporaryFolder.current as NSString).appendingPathComponent("lyn-browser-spec-\(UUID().uuidString).json")
         try spec.toJSONData().write(to: URL(fileURLWithPath: specFile))
         defer { try? FileManager.default.removeItem(atPath: specFile) }
 

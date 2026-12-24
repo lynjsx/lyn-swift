@@ -24,6 +24,7 @@ public enum ServiceAuth {
         var allowedServices: Set<String>?
         var replayProtectionEnabled: Bool = true
         var customReplayStore: ReplayStore?
+        var swept = 0.0
         var replayDir: String = FilePermissions.temporary("lyn-service-jti")
     }
 
@@ -236,6 +237,14 @@ public enum ServiceAuth {
         let data = Data("\(Int64(until))".utf8)
         data.withUnsafeBytes { p in if let base = p.baseAddress { _ = write(fd, base, data.count) } }
         _ = close(fd)
+        // At the first use, and then once a minute, forget the tokens whose time is over: they are refused anyway
+        let now = Date().timeIntervalSince1970
+        if config.withLock({ let due = now - $0.swept > 60; if due { $0.swept = now }; return due }) {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] {
+                let old = (dir as NSString).appendingPathComponent(name)
+                if let text = try? String(contentsOfFile: old, encoding: .utf8), let until = Double(text), until < now { unlink(old) }
+            }
+        }
         return true
     }
 }
@@ -404,12 +413,12 @@ public enum Mesh {
                     Thread.sleep(forTimeInterval: 0.02 * Double(attempt + 1))
                     continue
                 }
-                let parsed = try LynValue.parseJSON(res.body)
-                if parsed["ok"]?.boolValue == true {
+                let parsed = try? LynValue.parseJSON(res.body) // (a proxy's page isn't JSON: the service's mistake, not the visitor's)
+                if let parsed, parsed["ok"]?.boolValue == true {
                     return parsed["result"] ?? .null
                 }
-                let errMsg = parsed["error"]?.stringValue ?? "Remote service error"
-                throw RpcError(errMsg, status: res.status >= 400 ? res.status : 502, data: parsed["data"]?.dictionaryValue)
+                let errMsg = parsed?["error"]?.stringValue ?? "Service '\(service)' call to \(fn)() failed (HTTP \(res.status))"
+                throw RpcError(errMsg, status: (400...599).contains(res.status) ? res.status : 502, data: parsed?["data"]?.dictionaryValue)
             } catch let err as RpcError {
                 throw err
             } catch {
@@ -419,7 +428,8 @@ public enum Mesh {
                 }
             }
         }
-        let msg = ServerRegistry.isDebug() ? (lastError?.localizedDescription ?? "Remote service unreachable") : "Remote service '\(service)' unavailable"
+        if let lastError { ErrorLog.report(lastError, at: "calling \(fn)() of the service '\(service)'") }
+        let msg = lastError.flatMap { ErrorDetails.message($0) } ?? "Remote service '\(service)' unavailable"
         throw RpcError(msg, status: 502)
     }
 }

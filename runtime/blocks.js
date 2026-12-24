@@ -5,7 +5,7 @@
  * markers. A page brings this module with its components when one of them has such markup (see
  * Lyn\Runtime\BrowserRuntime).
  */
-__lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPlainObject, raw, writes, mount, unmount }) => {
+__lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPlainObject, raw, writes, mount, unmount, closestOf, parentElementOf }) => {
   const VOID_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
     'link', 'meta', 'param', 'source', 'track', 'wbr'
@@ -59,7 +59,40 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
   }
 
+  // Elements never made here, whatever gives their name, in any case and in SVG too: a <script> made and added
+  // runs its text as code, and a <base> sends the page's relative URLs (the RPC endpoint, the scripts navigation
+  // loads) to another site. The rest stay: what could run in them (srcdoc, on* attributes, javascript: and data:
+  // URLs) is already left out by applyAttr(), as the server does, and <style> text is CSS, which the server renders
+  // too. Compiled markup names its tags in its source, but a port could pass one from data: such an element renders
+  // nothing, and is reported once.
+  const REFUSED_TAGS = new Set(['script', 'base']);
+  const refusals = new Set();
+  const allowedTags = new Set(); // the names already checked and fine (h() is called for every element)
+
+  /** Whether tag is no element to make here (see REFUSED_TAGS, or not a tag name at all); reports it the first time. */
+  function refused(tag) {
+    if (allowedTags.has(tag)) return false;
+    const name = typeof tag === 'string' ? tag.toLowerCase() : '';
+    const local = name.slice(name.lastIndexOf(':') + 1); // svg:script is an SVG script
+    if (local !== '' && local.charAt(0) !== '#' && !REFUSED_TAGS.has(local)) {
+      allowedTags.add(tag);
+      return false;
+    }
+    const comp = activeContext ? activeContext.component : null;
+    const seen = (comp || '') + ' ' + name;
+    if (!refusals.has(seen)) {
+      refusals.add(seen);
+      const what = REFUSED_TAGS.has(local)
+        ? 'a <' + local + '> element made in the browser could run data as code, so it is not rendered'
+        : String(tag) + ' is not a tag name, so nothing is rendered for it';
+      report(new Error(what), comp, 'rendering <' + String(tag) + '>');
+    }
+    return true;
+  }
+
+  // The only maker of element VNodes: a refused tag gives none (null renders nothing)
   const h = function (tag, attrs) {
+    if (refused(tag)) return null;
     const children = [];
     for (let i = 2; i < arguments.length; i++) add(children, arguments[i]);
     const key = attrs && attrs.key !== undefined && attrs.key !== null ? attrs.key : undefined;
@@ -177,6 +210,12 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (typeof node === 'string') return document.createTextNode(node);
     if (node === 0) return document.createTextNode(''); // a hole
     const tag = node[0];
+    if (refused(tag)) {
+      // A <template> in its place keeps the template's shape (its parts' paths) and never renders or runs
+      const inert = document.createElement('template');
+      for (let i = 2; i < node.length; i++) inert.appendChild(build(node[i], false));
+      return inert;
+    }
     const ns = svg || tag === 'svg';
     const el = ns ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
     const attrs = node[1];
@@ -349,6 +388,31 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return v.tag === 'select' || v.tag === 'SELECT';
   }
 
+  /** Whether v is a <textarea value={...}>: its value is its text, as on the server, and children don't count. */
+  function isFilledTextarea(v) {
+    return (v.tag === 'textarea' || v.tag === 'TEXTAREA') && v.attrs && own(v.attrs, 'value');
+  }
+
+  /** What value={val} shows (see applyAttr in lyn.js). */
+  function valueText(val) {
+    return val === null || val === undefined || val === false ? '' : php.strval(val);
+  }
+
+  /**
+   * Whether the server wrote this <input> for the same value (or checked) as val: then it stays as it is, with what
+   * a visitor typed or chose before this, or the browser filled in after a reload.
+   */
+  function servedInput(node, name, val) {
+    if (node.tagName !== 'INPUT') return false;
+    if (name === 'checked') return node.defaultChecked === php.bool(val);
+    return name === 'value' && !hasChoice(node) && node.defaultValue === valueText(val);
+  }
+
+  /** Whether an <input> is a checkbox or a radio button: a visitor changes its checked, not its value. */
+  function hasChoice(node) {
+    return node.type === 'checkbox' || node.type === 'radio';
+  }
+
   function create(v, mounts) {
     if (v.tag === null) return (v.el = document.createTextNode(v.text));
     if (v.tag === '#tpl') return createTpl(v, mounts);
@@ -370,7 +434,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       }
     }
     const children = v.children;
-    if (children.length > 0 && !VOID_TAGS.has(tag.toLowerCase())) {
+    if (children.length > 0 && !VOID_TAGS.has(tag.toLowerCase()) && !isFilledTextarea(v)) {
       const outer = svgNs;
       svgNs = svg && tag !== 'foreignObject';
       for (let i = 0; i < children.length; i++) el.appendChild(create(children[i], mounts));
@@ -435,6 +499,9 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       // (data-pe-html: the server's mark of html={...}, as applyAttr makes it)
       if (!own(attrs, name) && !(name === 'data-pe-html' && own(attrs, 'html'))) node.removeAttribute(name);
     }
+    // The text of a filled <textarea> is its value until something sets one: it stays, and so does what a visitor
+    // typed before this, when the server wrote the text for the same value
+    const filled = isFilledTextarea(v);
     let selectValue;
     for (const name of Object.keys(attrs)) {
       const val = attrs[name];
@@ -443,15 +510,18 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         setHandler(node, name, val, v.ctx);
       } else if (name === 'value' && isSelect(v)) {
         selectValue = val;
+      } else if (name === 'value' && filled) {
+        node.__lynAttr_value = true;
+        if (node.defaultValue !== valueText(val).replace(/\r\n?/g, '\n')) applyAttr(node, name, val);
       } else if (name === 'html') {
-        node.__lynHtml = val === null || val === undefined || val === false ? '' : php.strval(val); // the server put it in
+        node.__lynHtml = valueText(val); // the server put it in
       } else {
         // The server writes value and checked as attributes: keep those in step on later patches too
         if ((name === 'value' || name === 'checked') && node.hasAttribute(name)) node['__lynAttr_' + name] = true;
-        applyAttr(node, name, val);
+        if (!servedInput(node, name, val)) applyAttr(node, name, val);
       }
     }
-    if (attrs.html === undefined && !VOID_TAGS.has(v.tag.toLowerCase())) {
+    if (attrs.html === undefined && !filled && !VOID_TAGS.has(v.tag.toLowerCase())) {
       adoptChildren(node, null, null, v.children, mounts);
     }
     if (selectValue !== undefined) applyAttr(node, 'value', selectValue);
@@ -463,7 +533,12 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     let cur = after ? after.nextSibling : parent.firstChild;
     for (let i = 0; i < vnodes.length; i++) {
       const v = vnodes[i];
-      if (cur && cur !== end && canAdopt(cur, v)) {
+      if (v.tag === null) {
+        let to = i + 1;
+        while (to < vnodes.length && vnodes[to].tag === null) to++;
+        cur = adoptText(parent, cur, end, vnodes, i, to);
+        i = to - 1;
+      } else if (cur && cur !== end && canAdopt(cur, v)) {
         const next = cur.nextSibling; // (a component may put its own node in cur's place)
         adopt(cur, v, mounts);
         cur = next;
@@ -487,12 +562,41 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
   }
 
+  /**
+   * Matches the text vnodes from to to (exclusive), next to each other, with the server's node cur. The server
+   * writes them as one text node, or none when they are all empty: each vnode gets a node of its own, split from
+   * it, so a later change patches only its piece. Returns the node after theirs.
+   */
+  function adoptText(parent, cur, end, vnodes, from, to) {
+    let shown = '';
+    for (let i = from; i < to; i++) shown += vnodes[i].text;
+    if (cur && cur !== end && cur.nodeType === 3) {
+      if (cur.nodeValue !== shown) cur.nodeValue = shown;
+      let node = cur;
+      for (let i = from; i < to - 1; i++) {
+        vnodes[i].el = node;
+        node = node.splitText(vnodes[i].text.length);
+      }
+      vnodes[to - 1].el = node;
+      return node.nextSibling;
+    }
+    for (let i = from; i < to; i++) parent.insertBefore(create(vnodes[i], null), cur);
+    // Text where the server wrote an element (a page out of date): the text takes the element's place
+    if (shown === '' || !cur || cur === end) return cur;
+    const next = cur.nextSibling;
+    parent.removeChild(cur);
+    unmount(cur);
+    return next;
+  }
+
   function same(a, b) {
     if (a.tag !== b.tag || a.key !== b.key) return false;
     if (a.tag === null) return true;
     if (a.tag === '#node') return a.el === b.el;
     if (a.tag === '#tpl') return a.tpl.src === b.tpl.src; // b's may be built for elsewhere (see createTpl)
     if (a.tag === '#comp') return a.tpl.name === b.tpl.name; // (a hot reload brings new code for the same one)
+    // What a <textarea> shows once a value was set isn't its children any more: without value={...} it is another one
+    if (!isFilledTextarea(a) !== !isFilledTextarea(b)) return false;
     const ta = a.attrs && a.attrs.type !== undefined ? a.attrs.type : undefined;
     const tb = b.attrs && b.attrs.type !== undefined ? b.attrs.type : undefined;
     return ta === tb;
@@ -540,18 +644,23 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         if (name === 'key' || (b && own(b, name))) continue;
         if (isEvent(name, a[name])) dropHandler(el, name);
         else applyAttr(el, name, null);
+        if (name === 'html') el.removeAttribute('data-pe-html'); // its children are the component's again
       }
     }
     // With html={...} the string is the content; without it (again), the children are
-    if (!(b && b.html !== undefined)) patchChildren(el, old.children, v.children, null, null, mounts);
+    if (!(b && b.html !== undefined) && !isFilledTextarea(v)) patchChildren(el, old.children, v.children, null, null, mounts);
     if (props) {
       if (selectValue !== undefined) {
         applyAttr(el, 'value', selectValue);
       } else if (own(b, 'value')) {
         applyAttr(el, 'value', b.value);
         if (el.__lynAttr_value) {
-          const next = b.value === null || b.value === undefined || b.value === false ? '' : php.strval(b.value);
-          if (el.getAttribute('value') !== next) el.setAttribute('value', next);
+          const next = valueText(b.value);
+          if (isFilledTextarea(v)) {
+            if (el.defaultValue !== next) el.defaultValue = next; // what a form's reset brings back
+          } else if (el.getAttribute('value') !== next) {
+            el.setAttribute('value', next);
+          }
         }
       }
       if (own(b, 'checked')) {
@@ -580,7 +689,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       return;
     }
     if (hasKeys(oldCh) || hasKeys(newCh)) {
-      if (patchKeyed(parent, oldCh, newCh, start, before, mounts)) return;
+      if (keepingFocus(parent, () => patchKeyed(parent, oldCh, newCh, start, before, mounts))) return;
     }
     // By position
     const common = Math.min(oldCh.length, newCh.length);
@@ -633,6 +742,32 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       if (list[i].key !== undefined) return true;
     }
     return false;
+  }
+
+  /**
+   * Runs fn, which moves rows inside parent, keeping the focus where it was. A browser takes the focus away from an
+   * element that is moved (or that a moved row holds), and a keyed row keeps its focus and caret when it moves.
+   */
+  function keepingFocus(parent, fn) {
+    const active = document.activeElement;
+    if (!active || active === document.body || typeof parent.contains !== 'function' || !parent.contains(active)) return fn();
+    let caret = null;
+    try {
+      if (typeof active.selectionStart === 'number') caret = [active.selectionStart, active.selectionEnd, active.selectionDirection];
+    } catch (_) { /* (an input type without a caret) */ }
+    try {
+      return fn();
+    } finally {
+      // Not a row that went away: nothing else takes its focus
+      if (document.activeElement !== active && active.isConnected && typeof active.focus === 'function') {
+        active.focus({ preventScroll: true });
+        if (caret && typeof active.setSelectionRange === 'function') {
+          try {
+            active.setSelectionRange(caret[0], caret[1], caret[2] || undefined);
+          } catch (_) { /* (as above) */ }
+        }
+      }
+    }
   }
 
   /** key={...} lists: rows keep their elements and move with their data. False if keys repeat. */
@@ -864,11 +999,18 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     'scroll', 'load', 'error'
   ]);
 
-  // The listener is only added with its map, and an event's target and the nodes above it are elements
+  // The listener is only added with its map, and an event's target and the nodes above it are elements.
+  // data-pe-re inside html={...} content came with that HTML, which sanitizers keep, not from Lyn: the walk starts at
+  // the outermost element that holds such content, or a click there could run any handler of the row (its delete)
   function delegatedDispatch(e) {
     const parent = e.currentTarget;
     const map = parent.__lynDel.get(e.type);
     let cur = e.target;
+    for (let up = closestOf(cur, '[data-pe-html]'); up && up !== parent && parent.contains(up);) {
+      cur = up;
+      const above = parentElementOf(up);
+      up = above ? closestOf(above, '[data-pe-html]') : null;
+    }
     while (cur && cur !== parent && !e.cancelBubble) {
       const attr = cur.getAttribute('data-pe-re');
       if (attr) {
@@ -890,14 +1032,14 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
           }
         }
       }
-      cur = cur.parentNode;
+      cur = parentElementOf(cur);
     }
   }
 
   /** Runs the handler of the row targetEl is in: of the list (slots showing this template here) that has it. */
   function invokeRowHandler(parent, targetEl, slots, hIdx, e) {
     let rowEl = targetEl;
-    while (rowEl.parentNode !== parent) rowEl = rowEl.parentNode;
+    while (parentElementOf(rowEl) !== parent) rowEl = parentElementOf(rowEl);
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
       const idx = slot.els ? slot.els.indexOf(rowEl) : -1; // els is null once the block shows something else
@@ -1537,7 +1679,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
               slot.holes = null;
               slot.rowNodes = null;
             }
-            patchList(parent, slot, res, mounts);
+            keepingFocus(parent, () => patchList(parent, slot, res, mounts));
           }
         } else {
           if (slot.list) {

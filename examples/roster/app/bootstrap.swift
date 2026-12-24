@@ -23,7 +23,7 @@ func bootstrap(_ app: LynApp) throws {
 
     // /_lyn/admin (its panels are in ui/api/admin.lyns): open on this machine in development, and in production only with a password
     Admin.group("Roster Overview", icon: "dashboard", order: 1, description: "ShiftGrid health and the weekly budget forecast.")
-    if !Env.isProduction() || Env.get("ADMIN_PASSWORD") != nil { try app.enableAdmin(AdminPanelConfig(title: "ShiftGrid Admin", requireLogin: Env.isProduction())) }
+    if !Env.isProduction() || Env.get("ADMIN_PASSWORD") != nil { try app.enableAdmin(AdminPanelConfig(requireLogin: Env.isProduction())) }
 }
 
 private func configureAuth() {

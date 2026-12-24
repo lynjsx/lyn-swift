@@ -2,7 +2,7 @@ import XCTest
 import Foundation
 @testable import LynSwift
 
-final class FullStackBatteriesTests: XCTestCase {
+final class FullStackBatteriesTests: LynTestCase {
     override func setUp() {
         super.setUp()
         Env.reset()
@@ -177,6 +177,11 @@ final class FullStackBatteriesTests: XCTestCase {
         let z1 = ZIndex.next("modal")
         XCTAssertEqual(z1, 501)
         XCTAssertTrue(ZIndex.release("modal", value: z1))
+        // A component's body asks once for each page view, and nothing on the server gives the number back
+        ZIndex.reset()
+        for i in 0..<500 { XCTAssertEqual(ZIndex.next("modal"), 501 + i % 99) }
+        XCTAssertLessThanOrEqual(ZIndex.stack("modal").count, 99)
+        ZIndex.reset()
     }
 
     func testAdminConsoleRbacLspUiKitAndLiveTcpHttpServer() throws {
@@ -206,12 +211,14 @@ final class FullStackBatteriesTests: XCTestCase {
         let app = LynApp(routes: routes)
         _ = try app.enableStudio()
         _ = try app.enableAdmin(AdminPanelConfig(requireLogin: true))
+        _ = try Db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password TEXT, role TEXT)")
+        _ = try Db.execute("INSERT INTO users VALUES (42, 'Ann', 'ann@example.com', '-', 'admin')")
 
         let tester = AppTester(app)
         // Unauthenticated API -> 401
         try tester.get("/_lyn/admin/api/schema", headers: ["X-Lyn-Admin": "1"]).assertUnauthorized()
         // Localhost Quick Dev Login -> 200 + session cookie
-        try tester.postJson("/_lyn/admin/api/dev-login", .object([:]), headers: ["X-Lyn-Admin": "1"]).assertOk()
+        try tester.postJson("/_lyn/admin/api/dev-login", .object(["id": 42]), headers: ["X-Lyn-Admin": "1"]).assertOk()
         // Fetch schema & invoke stats + CSV import + RBAC inspect
         let schema = tester.get("/_lyn/admin/api/schema", headers: ["X-Lyn-Admin": "1"])
         try schema.assertOk()
@@ -227,7 +234,7 @@ final class FullStackBatteriesTests: XCTestCase {
 
         let inspect = tester.get("/_lyn/admin/api/rbac/inspect?userId=42&check=orders.view", headers: ["X-Lyn-Admin": "1"])
         try inspect.assertOk()
-        try inspect.assertJsonPath("testAllowed", .bool(true))
+        try inspect.assertJsonPath("check.allowed", .bool(true))
 
         // LSP 3.17 server verification
         let lsp = LspServer()
@@ -245,11 +252,13 @@ final class FullStackBatteriesTests: XCTestCase {
         XCTAssertTrue((compReply?["result"]?["items"]?.arrayValue?.count ?? 0) >= 5)
 
         // UIKit portable bundle export/install
-        let tmpProj = (NSTemporaryDirectory() as NSString).appendingPathComponent("lyn-uikit-\(LynCrypto.randomHex(6))")
+        let tmpProj = (TestFolders.all as NSString).appendingPathComponent("lyn-uikit-\(LynCrypto.randomHex(6))")
         try FileManager.default.createDirectory(atPath: tmpProj, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: tmpProj) }
         let dtPath = try UiKit.add("DataTable", toProjectDir: tmpProj)
         let bundle = try UiKit.exportBundle(sourceFile: dtPath, name: "CustomTable")
+        XCTAssertThrowsError(try UiKit.installBundle(jsonString: bundle, toProjectDir: tmpProj), "two files would declare DataTable")
+        try FileManager.default.removeItem(atPath: dtPath)
         let installedPath = try UiKit.installBundle(jsonString: bundle, toProjectDir: tmpProj)
         XCTAssertTrue(FileManager.default.fileExists(atPath: installedPath))
 

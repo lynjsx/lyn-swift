@@ -39,7 +39,7 @@ func bootstrap(_ app: LynApp) throws {
 | `.component(name, props:)`, `.html(text)` | The HTML. The plain text is made from it, unless you set it |
 | `.text(text)` | The plain text |
 | `.attach(MailAttachment(filename:, mimeType:, data:))` | |
-| `.header(name, value)` | Another header |
+| `.header(name, value)` | Another header. `To`, `Cc`, `Bcc`, `From`, `Reply-To` and `Subject` do what the calls above do: a `Bcc` gets the mail, and nobody sees the address |
 
 Write the URLs in a mail in full. A mail has no state and no handlers: use a [static component](components.md#static-and-interactive). Styles go in
 `style={…}`, as most mail programs ignore style sheets.
@@ -49,7 +49,8 @@ headers.
 
 ## Where mail goes
 
-Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's folder for temporary files while developing (on Linux `/tmp/lyn-swift-mail-1000/mail.log`, with your user's number), and is an error in production:
+Without a choice, mail is written to `lyn-swift-mail/mail.log` in the system's folder for temporary files while developing (on Linux, or with a `TMPDIR` of your own, to
+`lyn-swift-mail-1000/mail.log`, with your user's number). At 5 MB a new file begins, and the one before is `mail.log.1`. In production it is an error:
 `Mailer transport is not configured in production`. Choose in the bootstrap file:
 
 | | |
@@ -68,6 +69,8 @@ The mail server's certificate must be for its host name and one this computer tr
 ```swift
 Mailer.useSmtp(host: "smtp.example.com", username: "shop", password: env("SMTP_PASSWORD"))
 ```
+
+While developing, [Lyn Studio](studio.md#activity) shows the last mails under Activity, Sent Mail, wherever they went.
 
 ## In the background
 

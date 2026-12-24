@@ -6,7 +6,7 @@ public enum LynResources {
     private static let embedded = Locked<[String: String]>([:])
 
     static let names = ["lyn", "nav", "hmr", "blocks", "components", "context", "live", "call", "server"].map { "runtime/\($0).js" }
-        + ["runtime/swift.json", "ui/studio.html", "ui/studio-graph.js", "ui/admin.html", "ui/admin_login.html", "ui/admin_forbidden.html"]
+        + ["runtime/swift.json", "ui/studio.html", "ui/studio-graph.js", "ui/admin.html", "ui/admin-login.html", "ui/admin-forbidden.html", "ui/admin-docs.json"]
 
     public static func embed(_ files: [String: String]) { embedded.current = files }
 
