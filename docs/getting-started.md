@@ -40,7 +40,7 @@ git clone https://github.com/lynjsx/lyn-swift
 cd lyn-swift && swift build -c release
 export PATH="$PWD/bin:$PATH"
 lyns version
-# lyn-swift 0.6.0 (.lyns)
+# lyn-swift 0.7.0 (.lyns)
 ```
 
 The `export` counts for this terminal: put the line, with the whole path, into `~/.zshrc` or `~/.bashrc` to keep it, or link the command into a folder that is on your `PATH`:

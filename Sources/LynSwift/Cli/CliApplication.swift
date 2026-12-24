@@ -2,7 +2,7 @@ import Foundation
 
 /// The `lyns` command: `usage` lists what it does, and `CommandOptions` the options of each command.
 public enum CliApplication {
-    public static let version = "0.6.0"
+    public static let version = "0.7.0"
 
     @discardableResult
     public static func run(args rawArgs: [String]) -> Int32 {
