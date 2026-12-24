@@ -793,6 +793,8 @@ public final class QueryBuilder: @unchecked Sendable {
         let clampedPage = Swift.max(1, Swift.min(Int.max / clampedPerPage, page))
         let total = try count()
         let lastPage = Swift.max(1, Int(ceil(Double(total) / Double(clampedPerPage))))
+        let own = (limitVal, offsetVal)
+        defer { (limitVal, offsetVal) = own } // the query may be used again, for an update() for example
         let items = try limit(clampedPerPage).offset((clampedPage - 1) * clampedPerPage).get()
         return [
             "data": .array(items.map { .object($0) }),
@@ -817,8 +819,17 @@ public final class QueryBuilder: @unchecked Sendable {
         return id
     }
 
+    /// Refuses what an UPDATE or DELETE would leave out of its SQL: it would change every row that the conditions match.
+    private func onlyWheres(_ what: String) throws {
+        let part: String? = !joins.isEmpty ? "join" : !groupCols.isEmpty ? "groupBy" : limitVal != nil ? "limit" : offsetVal != nil ? "offset" : nil
+        if let part { throw LynFrameworkError("\(what)() can't follow \(part)(), which it would ignore: read the ids of the rows first, then use whereIn(\"id\", ids)") }
+    }
+
+    /// Changes the rows that the conditions match and says how many. After `join`, `groupBy`, `limit` or `offset` it throws,
+    /// and so do `increment`, `decrement` and `delete`.
     @discardableResult
     public func update(_ values: [String: LynValue]) throws -> Int {
+        try onlyWheres("update")
         guard !values.isEmpty else { return 0 }
         let conn = try Db.connection(connectionName)
         let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
@@ -857,6 +868,16 @@ public final class QueryBuilder: @unchecked Sendable {
 
     @discardableResult
     public func increment(_ column: String, by amount: Int64 = 1) throws -> Int {
+        try add("increment", column, amount)
+    }
+
+    @discardableResult
+    public func decrement(_ column: String, by amount: Int64 = 1) throws -> Int {
+        try add("decrement", column, -amount)
+    }
+
+    private func add(_ what: String, _ column: String, _ amount: Int64) throws -> Int {
+        try onlyWheres(what)
         let conn = try Db.connection(connectionName)
         let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
         let qCol = try Db.quoteIdentifier(column, dialect: conn.dialect)
@@ -867,12 +888,8 @@ public final class QueryBuilder: @unchecked Sendable {
     }
 
     @discardableResult
-    public func decrement(_ column: String, by amount: Int64 = 1) throws -> Int {
-        try increment(column, by: -amount)
-    }
-
-    @discardableResult
     public func delete() throws -> Int {
+        try onlyWheres("delete")
         let conn = try Db.connection(connectionName)
         let qTable = try Db.quoteIdentifier(tableName, dialect: conn.dialect)
         let (whereSql, binds) = try buildWhereSql()
