@@ -10,11 +10,17 @@ struct CrudPage {
     let table: String
     let source: String
     let file: String
+    enum Access { case everyone, signedIn, admins }
+    let access: Access
+    /// Whether the database has the table
+    let isThere: Bool
 
     /// - model: a model's name (Post, BlogPost) or a table's. A table that is there is used as it is, whatever its name.
     /// - fields: what the form asks for, as (name, type), where the type may end with `:nullable`. Empty: the table's columns.
+    /// - guardsAccounts: the table of the accounts is for admins, also with isPublic
     /// - virtual: one list that scrolls instead of pages
-    init(model given: String, fields: [(name: String, type: String)], pagesDir: String, fileExtension: String, isPublic: Bool, virtual: Bool) throws {
+    /// - makesTable: asked for a table that isn't there: whether a migration is written for it
+    init(model given: String, fields: [(name: String, type: String)], pagesDir: String, fileExtension: String, isPublic: Bool, guardsAccounts: Bool = false, virtual: Bool, makesTable: (String) -> Bool = { _ in false }) throws {
         for name in [given] + fields.map(\.name) where name.utf8.count > Self.maxName {
             throw LynFrameworkError("A name is \(name.utf8.count) characters long: \(Self.maxName) is the most")
         }
@@ -57,9 +63,12 @@ struct CrudPage {
         } else {
             for f in fields where f.name != "id" {
                 guard Self.isPlain(f.name) else { throw LynFrameworkError("'\(f.name.prefix(60))' isn't a column's name") }
+                guard MigrationFile.sql(f.type) != nil else { throw LynFrameworkError("Unknown type '\(f.type.prefix(60))' of the field \(f.name). There are \(MigrationFile.types), each with :nullable too") }
+                if all.contains(where: { $0.name.lowercased() == f.name.lowercased() }) { throw LynFrameworkError("The field \(f.name) is named twice") }
                 all.append(Field(f.name, f.type.lowercased(), needed: !f.type.lowercased().hasSuffix("nullable")))
             }
             if all.isEmpty { throw LynFrameworkError("Name a field besides id") }
+            if there == nil, makesTable(table), !all.contains(where: { $0.name.lowercased() == "updated_at" }) { stamps.append(("updated_at", "clean[\"updated_at\"] = .string(ISO8601DateFormatter().string(from: Date()))")) }
         }
         // An id that the database makes is a number; any other is a field of a new row
         let isText = id.map { !$0.type.lowercased().contains("int") } ?? false
@@ -72,7 +81,11 @@ struct CrudPage {
         func lines(_ fields: [Field], _ indent: Int, _ line: (Field) -> String) -> String {
             fields.map(line).joined(separator: "\n" + String(repeating: " ", count: indent))
         }
-        let auth = isPublic ? "" : "@Auth\n"
+        isThere = there != nil
+        // (who may see and change the accounts may sign in as anyone)
+        let isAccounts = table.lowercased() == Auth.tableName.lowercased()
+        access = isPublic && !(guardsAccounts && isAccounts) ? .everyone : isAccounts ? .admins : .signedIn
+        let auth = access == .everyone ? "" : access == .admins ? "@Auth(\"admin\")\n" : "@Auth\n"
         let texts = all.filter { $0.kind == .text || $0.kind == .long }
         let rules = name.prefix(1).lowercased() + name.dropFirst() + "Rules"
         let search = texts.isEmpty ? "query.where(\"id\", search)" : texts.enumerated().map { "\($0.offset == 0 ? "query.where" : ".orWhere")(\"\($0.element.name)\", \"LIKE\", \"%\\(search)%\")" }.joined()
@@ -125,7 +138,7 @@ struct CrudPage {
         import LynSwift
 
         // Made by `lyns make:crud \(name)\(virtual ? " --virtual" : "")`. It is yours now: change it as you like.
-        // \(isPublic ? "Everyone can change the rows: put @Auth or @Permission on the functions and the page before others can reach it." : "@Auth lets in whoever is signed in. For fewer people, put @Permission(\"\(table).edit\") in its place.")\(hidden.isEmpty ? "" : "\n// Left out: \(hidden.map { String($0.name.map { $0.isNewline ? " " : $0 }) + ($0.needed ? " (can't be empty)" : "") }.joined(separator: ", ")). Columns that hold secrets or rights by their names, or files.")\(hidden.contains(where: \.needed) ? "\n// A new row needs a value for what can't be empty: give it one in save\(name)." : "")
+        // \(access == .everyone ? "Everyone can change the rows: put @Auth or @Permission on the functions and the page before others can reach it." : access == .admins ? "@Auth(\"admin\") lets in admins only: the bootstrap file says who that is, with Auth.defineGate(\"admin\")." : "@Auth lets in whoever is signed in. For fewer people, put @Permission(\"\(table).edit\") in its place.")\(hidden.isEmpty ? "" : "\n// Left out: \(hidden.map { String($0.name.map { $0.isNewline ? " " : $0 }) + ($0.needed ? " (can't be empty)" : "") }.joined(separator: ", ")). Columns that hold secrets or rights by their names, or files.")\(hidden.contains(where: \.needed) ? "\n// A new row needs a value for what can't be empty: give it one in save\(name)." : "")
 
         private let \(rules): [String: String] = [
             \(lines(all, 4) { "\"\($0.name)\": \"\($0.rules)\"\($0.name == all.last?.name ? "" : ",")" })

@@ -28,6 +28,7 @@ public final class LynApp: @unchecked Sendable {
         self.routes = routes ?? project?.routes ?? RouteTable()
         if let p = project {
             self.navigation = p.config.navigation
+            self.routes.appName.current = p.appName
         }
     }
 

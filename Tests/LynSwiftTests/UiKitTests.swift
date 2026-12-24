@@ -20,6 +20,7 @@ final class UiKitTests: ServerTestCase {
             "app/bootstrap.swift": """
             import LynSwift
             func bootstrap(_ app: LynApp) throws {
+                Auth.defineGate("admin") { _, _ in true } // (the page of the accounts is for admins)
                 try Migrator.migrate(directory: "database/migrations")
                 for (id, name, seen) in [(9_007_199_254_740_992, "even", 1), (9_007_199_254_740_993, "odd", Int.max), (7, "kept", -9_007_199_254_740_993)] { try db("order").insert(["id": .int(Int64(id)), "name": .string(name), "seen": .int(Int64(seen))]) }
                 for i in 1...47 { try db("products").insert(["title": .string("Tea \\(i)"), "price": .double(Double(i) / 2), "key_hash": .string("HID" + "DEN"), "created_at": 1]) }

@@ -29,12 +29,19 @@ public final class LynProject: @unchecked Sendable {
     }
     private let compiled = Locked(false)
     /// The permissions a compiled app's code names, for the admin console
+    let builtName = Locked<String?>(nil)
     let namedPermissions = Locked<[(key: String, kind: String, file: String, line: Int)]>([])
 
     /// Each thing that lyn.json's reader has to say, once for each program that runs.
     private static let said = Locked<Set<String>>([])
 
     /// Says what is wrong with lyn.json's keys and which old folders have new names, on the command line or in the web server's log.
+    /// The app's name: lyn.json's, or the one it was built with, or APP_NAME, or its folder's.
+    var appName: String {
+        func said(_ name: String?) -> String? { name.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } }
+        return said(config.name) ?? said(builtName.current) ?? said(Env.get("APP_NAME")) ?? (config.rootDir as NSString).lastPathComponent
+    }
+
     func announce() {
         let config = config
         for line in config.notices.map({ "lyn.json: \($0)" }) + config.wrongKeys.map({ "\($0.errorDescription ?? $0.message). Its default is used" }) {

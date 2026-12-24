@@ -17,6 +17,14 @@ enum Files {
         return try body()
     }
 
+    /// Writes a file that isn't there yet, with these rights from its first byte on.
+    static func writeNew(_ text: String, to path: String, mode: mode_t) throws {
+        let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
+        guard fd >= 0 else { throw LynFrameworkError("Can't write \(path): \(problem())") }
+        defer { close(fd) }
+        guard Array(text.utf8).withUnsafeBytes({ Foundation.write(fd, $0.baseAddress, $0.count) }) == text.utf8.count else { throw LynFrameworkError("Can't write \(path): \(problem())") }
+    }
+
     static func makeFolder(_ path: String) throws {
         do { try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true) } catch {
             throw LynFrameworkError("Can't make the folder \(path): \(problem())")

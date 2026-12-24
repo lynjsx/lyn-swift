@@ -109,6 +109,8 @@ public final class RouteTable: @unchecked Sendable {
     public var notFoundComponent: String?
     public var rootLayoutComponent: String?
     public var navigationMode: String = "spa"
+    /// The title of a page that has none of its own
+    let appName = Locked<String?>(nil)
 
     private let lock = NSRecursiveLock()
 
@@ -470,7 +472,7 @@ public final class RouteTable: @unchecked Sendable {
                 let pageState = Page.snapshot()
                 let assets = ComponentRegistry.collectRenderedAssets()
                 let doc = PageRenderer.renderDocument(PageRenderer.DocumentOptions(
-                    title: pageState.title ?? componentName,
+                    title: pageState.title ?? self.appName.current ?? componentName,
                     headTags: pageState.headTags,
                     bodyHtml: html,
                     componentScript: assets.script,
