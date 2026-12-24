@@ -5,7 +5,10 @@
 ```bash
 lyns build
 # Building /Users/ann/shop (optimized: this takes a minute or two the first time)
-# Built /Users/ann/shop/dist/app. Run it in the project's folder, or with --dir: LYN_ENV=production /Users/ann/shop/dist/app --port 8080
+# Built /Users/ann/shop/dist/app
+# Next, in the folder of the app (or with --dir; .env or the environment needs an APP_KEY):
+#   LYN_ENV=production /Users/ann/shop/dist/app migrate
+#   LYN_ENV=production /Users/ann/shop/dist/app --port 8080
 ```
 
 The first build takes about a minute, later ones a few seconds. On a Mac the program is about 6 MB and needs nothing but macOS 14 or newer: no Swift, no `lyns`, no Node.js. `--out=release` puts it into
@@ -37,8 +40,10 @@ Copy `lyn.json` too if it has `navigation` or `public` in it. Not needed: `ui/`,
 
 ```bash
 rsync -a dist/app public database/migrations server:/srv/shop/ --relative
-ssh server 'cd /srv/shop && mv dist/app app && LYN_ENV=production ./app --port 8080'
+ssh server 'cd /srv/shop && mv dist/app app && LYN_ENV=production ./app migrate && LYN_ENV=production ./app --port 8080'
 ```
+
+`./app migrate` makes the tables, those of the accounts too. No account is made in advance: the first one signs up at `/register`.
 
 The folder that the program is started in is the app's folder: there it looks for `public/` and `.env` and keeps `database/`. `--dir /srv/shop` names another one.
 
@@ -57,7 +62,7 @@ With a command it does something else than serve: `./app queue:work`, `./app sch
 
 `LYN_ENV=production` (or `APP_ENV`, or `prod`) turns it on. Set it wherever others can reach the app, on test sites too.
 
-Only `development`, `dev`, `local`, `test` and `testing` are development, in capitals too, and so is an app without either variable. Any other name counts as production, `staging` and a
+Only `development`, `dev`, `local`, `test` and `testing` are development, in capitals too, and so is `lyns serve` without either variable. A program that `lyns build` made is for production without them. Any other name counts as production, `staging` and a
 misspelled `prodution` too, and the app says so once:
 
 ```
@@ -69,11 +74,11 @@ misspelled `prodution` too, and the app says so once:
 | Errors | `Internal Server Error`, without details |
 | [Studio](studio.md), hot reloading | Off, and calling `app.hot()` or `app.enableStudio()` is an error |
 | [Admin console](admin.md#who-gets-in) | Doesn't start unless you said who gets in |
-| Secrets such as `APP_KEY` | At least 32 bytes, or what needs them fails: `Auth signing secret (APP_KEY) must be at least 32 bytes in production` |
+| Secrets such as `APP_KEY` | At least 32 bytes. Without them the program warns when it starts, and what needs them fails: `Auth signing secret (APP_KEY) must be at least 32 bytes in production` |
 | Session cookie | `Secure`, so signing in needs HTTPS |
 | Mail | Must be [set up](mail.md#where-mail-goes) |
 
-What the program is started with wins over `.env`, which `lyns new` makes with `APP_ENV=development`. The program says which it is when it starts:
+What the program is started with wins over `.env`, which `lyns new` makes with `APP_ENV=development`: in the app's own folder, `./dist/app` alone is in development mode. The program says which it is when it starts:
 `Lyn-Swift serving /srv/shop at http://127.0.0.1:8080 (production)`.
 
 ## Behind a web server

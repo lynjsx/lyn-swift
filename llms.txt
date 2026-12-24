@@ -7,13 +7,14 @@
 
 ```bash
 export PATH="/path/to/lyn-swift/bin:$PATH"     # clone the repository and run `swift build -c release` in it first
-lyns new my-app && cd my-app                   # --minimal, --api
+lyns new my-app && cd my-app                   # with sign-up (/register), /login and /dashboard; --saas (projects, settings too), --minimal, --api
 lyns check --format=json                       # markup, guards and browser code; exit code 1 on errors. Swift's own type errors only show in a build
-lyns serve --port 8080 --admin                 # builds and runs the app, again on changes; /_lyn/studio, /_lyn/admin
+lyns serve --port 8080                         # builds and runs the app, again on changes; /_lyn/studio, /_lyn/admin
 lyns build                                     # dist/app: one program, for the system and processor it is built on. Run it with LYN_ENV=production, next to public/ and .env
 lyns compile ui/pages/index.lyns               # the Swift a file becomes
 lyns migrate                                   # database/migrations/*.sql; ./dist/app migrate
-lyns make:crud Post                            # ui/pages/PostManager.lyns: list, search, add, change and delete rows of `posts`
+lyns make:crud Post --fields=title,price:float # ui/pages/PostManager.lyns: list, search, add, change and delete rows of `posts`, for who is signed in (--public: everyone), and the table's migration
+lyns make:page blog/[slug]; lyns make:component Card
 lyns queue:work                                # the app's jobs, until stopped; lyns schedule:work for its tasks. ./dist/app takes both too
 ```
 

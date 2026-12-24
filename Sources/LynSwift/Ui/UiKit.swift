@@ -246,9 +246,18 @@ public enum UiKit {
         try generate(model: model, fields: fields, in: LynProject(rootDir: projectDir), isPublic: isPublic, virtual: virtual, force: force).file
     }
 
-    static func generate(model: String, fields: [(name: String, type: String)], in project: LynProject, isPublic: Bool, virtual: Bool, force: Bool) throws -> CrudPage {
+    /// The page, and the migration for its table when there is no such table.
+    static func generateWithTable(model: String, fields: [(name: String, type: String)], in project: LynProject, isPublic: Bool, guardsAccounts: Bool = false, virtual: Bool, force: Bool) throws -> MadeCrud {
+        var waiting: String?
+        let page = try generate(model: model, fields: fields, in: project, isPublic: isPublic, guardsAccounts: guardsAccounts, virtual: virtual, force: force) { waiting = project.migration(making: $0); return waiting == nil }
+        if page.isThere || waiting != nil { return MadeCrud(page: page, migration: nil, waiting: page.isThere ? nil : waiting) }
+        return MadeCrud(page: page, migration: try project.newMigration("create_\(page.table)_table", MigrationFile.create(page.table, fields)), waiting: nil)
+    }
+
+    /// - makesTable: asked for a table that isn't there: whether a migration is written for it
+    static func generate(model: String, fields: [(name: String, type: String)], in project: LynProject, isPublic: Bool, guardsAccounts: Bool = false, virtual: Bool, force: Bool, makesTable: (String) -> Bool = { _ in false }) throws -> CrudPage {
         guard let pages = project.config.pagesDir else { throw LynFrameworkError("lyn.json says that this project has no pages (\"pages\": false)") }
-        let page = try CrudPage(model: model, fields: fields, pagesDir: project.path(pages), fileExtension: project.config.fileExtension, isPublic: isPublic, virtual: virtual)
+        let page = try CrudPage(model: model, fields: fields, pagesDir: project.path(pages), fileExtension: project.config.fileExtension, isPublic: isPublic, guardsAccounts: guardsAccounts, virtual: virtual, makesTable: makesTable)
         return try project.whileChanging {
             if !force, FileManager.default.fileExists(atPath: page.file) { throw LynFrameworkError("CRUD page already exists: \(page.file) (pass --force to overwrite)") }
             try project.checkFits(page.file, page.source, url: page.path)

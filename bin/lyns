@@ -1,15 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The file itself, when this is a link to it
+SELF="${BASH_SOURCE[0]}"
+while [[ -L "$SELF" ]]; do
+  LINK="$(readlink "$SELF")"
+  case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
+done
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd -P)"
 BIN_RELEASE="$ROOT/.build/release/lyns"
 BIN_DEBUG="$ROOT/.build/debug/lyns"
+export LYNS_COMMAND="$ROOT/bin/lyns" # (what `lyns new` prints to run next)
 
 # (the newer of the two: an old release build would hide what a newer debug build does)
 if [[ -x "$BIN_RELEASE" && ( ! -x "$BIN_DEBUG" || ! "$BIN_DEBUG" -nt "$BIN_RELEASE" ) ]]; then
   exec "$BIN_RELEASE" "$@"
 elif [[ -x "$BIN_DEBUG" ]]; then
   exec "$BIN_DEBUG" "$@"
-else
-  (cd "$ROOT" && swift build -c release >/dev/null)
-  exec "$BIN_RELEASE" "$@"
 fi
+
+if ! command -v swift >/dev/null; then
+  echo "lyns: the Swift compiler isn't here, or not on the PATH. Install Swift 6 or newer: https://www.swift.org/install/ (on a Mac: xcode-select --install)" >&2
+  exit 1
+fi
+if [[ "$(uname)" == Linux ]] && ! echo '#include <openssl/opensslv.h>
+#include <sqlite3.h>' | "$(command -v clang || command -v cc)" -E - >/dev/null 2>&1; then
+  echo "lyns: the header files of OpenSSL or SQLite are missing. On Ubuntu or Debian: sudo apt install libssl-dev libsqlite3-dev libcurl4-openssl-dev" >&2
+  exit 1
+fi
+echo "lyns: building it (once, about a minute)" >&2
+if ! LOG="$(cd "$ROOT" && swift build -c release 2>&1)"; then
+  echo "$LOG" >&2
+  exit 1
+fi
+exec "$BIN_RELEASE" "$@"

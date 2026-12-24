@@ -5,6 +5,8 @@ import Foundation
 public final class AppBuilder {
     public let project: LynProject
     public let release: Bool
+    /// For `lyns build`: the program is for production, unless its environment says otherwise
+    var isBuild = false
     /// Where `swift build` keeps what it made: apps that share one compile the framework once (the tests do)
     private let scratch: String?
     /// The package's and the program's name. Two in one scratch folder need names of their own
@@ -57,7 +59,20 @@ public final class AppBuilder {
         try project.whileChanging { try write(root) }
     }
 
+    /// The package's file, and the line in it that says whose it is.
+    private var manifest: String { (dir as NSString).appendingPathComponent("Package.swift") }
+    private var about: String { "// Written by lyns: the app of \(project.rootDir.replacingOccurrences(of: "\n", with: " "))\n" }
+
+    /// An app that was moved or copied: what the compiler kept there names the files where they were, and it can't go on from that.
+    private func forgetOtherFolder(_ root: String) throws {
+        let own = (dir as NSString).appendingPathComponent(".build")
+        guard fm.fileExists(atPath: own), let was = try? String(contentsOfFile: manifest, encoding: .utf8), !was.contains(about) || !was.contains("path: \(swiftLiteral(root)))") else { return }
+        print("[lyns] the app or Lyn-Swift is in another folder now: all of it is compiled again")
+        try fm.removeItem(atPath: own)
+    }
+
     private func write(_ root: String) throws {
+        try forgetOtherFolder(root)
         project.reloadConfig()
         project.announce()
         let errors = project.codeProblems()
@@ -88,8 +103,7 @@ public final class AppBuilder {
         for (n, text) in files { try put(text, (sources as NSString).appendingPathComponent(n)) }
         try put("""
         // swift-tools-version: 6.0
-        // Written by lyns: the app of \(project.rootDir.replacingOccurrences(of: "\n", with: " "))
-        import PackageDescription
+        \(about)import PackageDescription
 
         let package = Package(
             name: "\(product)",
@@ -105,7 +119,7 @@ public final class AppBuilder {
             ]
         )
 
-        """, (dir as NSString).appendingPathComponent("Package.swift"))
+        """, manifest)
     }
 
     private func put(_ text: String, _ path: String) throws {
@@ -147,7 +161,7 @@ public final class AppBuilder {
 
             static func main() {
                 \(release ? "LynResources.embed(lynEmbeddedResources)" : "")
-                exit(CompiledApp.main(permissions: permissions, register: register\(boot ? ", bootstrap: bootstrap" : "")))
+                exit(CompiledApp.main(name: \(swiftLiteral(project.appName)), isBuilt: \(isBuild), permissions: permissions, register: register\(boot ? ", bootstrap: bootstrap" : "")))
             }
         }
 
@@ -175,11 +189,18 @@ public final class AppBuilder {
             #endif
         }
         let (status, output) = try runner(["swift", "build"] + how + ["--product", product])
+        if status == 127 { throw Failure(errors: [], output: "The Swift compiler isn't here: `swift` isn't on the PATH. \(Self.swiftSource)") }
         if status != 0 { throw Failure(errors: Self.errors(output), output: "swift build failed:\n" + output.split(separator: "\n").suffix(40).joined(separator: "\n")) }
         let (_, bin) = try runner(["swift", "build"] + how + ["--show-bin-path"])
         let path = (bin.split(separator: "\n").last.map(String.init) ?? "")
         return (path as NSString).appendingPathComponent(product)
     }
+
+    #if os(Linux)
+    static let swiftSource = "Install it as https://www.swift.org/install/linux/ says, and open a new terminal"
+    #else
+    static let swiftSource = "Install it with: xcode-select --install"
+    #endif
 
     /// swiftc's errors, which point at the project's files. (Their columns are those of the generated Swift: left out.)
     static func errors(_ output: String) -> [CompileError] {

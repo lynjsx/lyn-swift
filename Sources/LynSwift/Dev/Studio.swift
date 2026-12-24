@@ -515,14 +515,19 @@ public final class Studio: @unchecked Sendable {
 
     private func crud(_ body: JsonBody) throws -> LynValue {
         let model = try body.trimmed("model"), fields = try body.trimmed("fields")
-        let isVirtual = try body.flag("virtual"), needsAuth = try body.flag("auth"), force = try body.flag("force")
+        let isVirtual = try body.flag("virtual"), needsAuth = try !body.has("auth") || body.flag("auth"), force = try body.flag("force")
         if model.isEmpty { throw RpcError("Model or table name is required", status: 400) }
         let project = try theProject()
-        let page = try UiKit.generate(model: model, fields: CrudPage.fields(fields), in: project, isPublic: !needsAuth, virtual: isVirtual, force: force)
-        return [
-            "ok": true, "path": .string(project.relativePath(page.file)), "component": .string(page.component), "table": .string(page.table), "route": .string(page.path),
-            "mode": isVirtual ? "VirtualList" : "Paginated DataTable"
-        ]
+        // (the accounts are for admins, whatever the box says)
+        let made = try UiKit.generateWithTable(model: model, fields: CrudPage.fields(fields), in: project, isPublic: !needsAuth, guardsAccounts: true, virtual: isVirtual, force: force), page = made.page
+        // Who may open it, and what is left to do, stand in `mode`: the answer has the same keys in every port
+        let access = switch page.access { case .signedIn: ""; case .admins: ", for admins only"; case .everyone: ", which everyone can open and change: put @Auth on it before others can reach the app" }
+        let migration = (made.migration ?? made.waiting).map { ", with the migration \(project.relativePath($0)) to run" } ?? ""
+        let out = OrderedMap([
+            ("ok", true), ("path", .string(project.relativePath(page.file))), ("component", .string(page.component)), ("table", .string(page.table)), ("route", .string(page.path)),
+            ("mode", .string((isVirtual ? "VirtualList" : "Paginated DataTable") + access + migration))
+        ])
+        return .object(out)
     }
 
     private func export(_ body: JsonBody) throws -> LynValue {

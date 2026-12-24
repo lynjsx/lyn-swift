@@ -3,7 +3,7 @@
 The admin console is a place for an app's own admin functions at `/_lyn/admin`: lists, forms, CSV imports and actions, and the management of roles and **Permission Objects**. It works in
 production too.
 
-Turn it on with the option `--admin`, of `lyns serve` and of a built app, or in the bootstrap file, where you can say who gets in:
+While developing it is there. For production, turn it on with the option `--admin` of a built app, or in the bootstrap file, where you can say who gets in:
 
 ```swift
 // app/bootstrap.swift
@@ -161,7 +161,7 @@ environment, a `guard` and an `authenticate` need no table, so they go on.
 
 While developing, on this machine:
 
-- Without the table `users` and without a password, `lyns serve --admin` opens the console without asking.
+- Without the table `users` and without a password, `lyns serve` opens the console without asking.
 - With the table it asks who you are, and the sign-in page has a button for each admin in it. `requireLogin: false` opens the console without that, also while there is no admin yet.
 - The buttons are gone once there is a password, an `ability`, a `guard` or an `authenticate`: then those say who gets in.
 

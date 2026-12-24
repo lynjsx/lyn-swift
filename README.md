@@ -5,7 +5,7 @@ are translated to JavaScript, and a handler that calls a server function makes t
 
 **[Lyn Swift on lynjsx.com](https://lynjsx.com/swift)** · [Guides](https://lynjsx.com/swift/docs) · [Live demos](https://lynjsx.com/swift/demo)
 
-Lyn Swift runs on macOS 14 or newer and on Linux (tested on Ubuntu 24.04, x86-64). It needs Swift 6 or newer, and has no package dependencies. On Linux it uses the system's OpenSSL 3 and SQLite:
+Lyn Swift runs on macOS 14 or newer and on Linux (tested on Ubuntu 24.04). It needs Swift 6 or newer, and has no package dependencies. On Linux it uses the system's OpenSSL 3 and SQLite:
 see [Getting Started](docs/getting-started.md#linux). Node.js isn't needed, except for its own tests.
 
 **Version 0.6.0 is a preview.** Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app online.
@@ -79,13 +79,27 @@ With `{ "bootstrap": "app/bootstrap.swift" }` in `lyn.json` this is a whole app:
 
 ## Quickstart
 
+You need Swift 6 or newer. On a Mac: `xcode-select --install`. On Ubuntu, [Swift's own installer](https://www.swift.org/install/linux/) (it isn't in the system's packages) and these:
+
+```bash
+sudo apt install binutils git gnupg2 libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libncurses-dev libpython3-dev \
+  libsqlite3-0 libstdc++-13-dev libxml2-dev libz3-dev pkg-config tzdata zip unzip zlib1g-dev libssl-dev libsqlite3-dev
+```
+
 ```bash
 git clone https://github.com/lynjsx/lyn-swift
 cd lyn-swift && swift build -c release
 export PATH="$PWD/bin:$PATH"
 
-lyns new hello && cd hello
-lyns serve            # http://127.0.0.1:8080, built again when you save a file
+cd .. && lyns new hello && cd hello
+lyns migrate          # the table of the accounts
+lyns serve            # http://127.0.0.1:8080, built again when you save a file. Sign up at /register
+```
+
+And later:
+
+```bash
+lyns make:crud Tea --fields=name:string,price:float   # a page over a table, and its migration
 lyns check            # mistakes in markup and browser code
 lyns build            # one program: dist/app
 LYN_ENV=production ./dist/app --port 8080
